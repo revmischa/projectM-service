@@ -12,6 +12,7 @@ image is built).
 | --------------- | ------------------------------------------------------------------------- |
 | `renderer/`     | The container image that renders                                          |
 | `src/api/`      | HTTP routes, schemas for OpenAPI, `llms.txt`. No logic                    |
+| `src/payments/` | Selling credits: Stripe, and a fake for local use                         |
 | `src/presets/`  | Preset catalog: ids, filters, seeded random picks, blocklists             |
 | `presets/`      | Blocklists                                                                |
 | `src/render/`   | What to render and how                                                    |

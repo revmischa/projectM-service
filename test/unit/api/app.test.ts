@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
 import { fileRoutes, thumbnailRoutes } from '../../../src/api/files.ts';
+import { FakePayments } from '../../../src/payments/fake.ts';
 import { harness, id } from '../service/harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
@@ -10,14 +11,20 @@ const logged: string[] = [];
 
 beforeEach(async () => {
   h = await harness({ startingCredits: 1 });
+  const payments = new FakePayments('http://x');
   app = createApp({
     service: h.service,
+    payments,
     clientIp: () => '192.0.2.5',
     log: (message) => logged.push(message),
   });
   app.route(
     '/',
     fileRoutes(h.storage, () => h.clock.now),
+  );
+  app.route(
+    '/',
+    payments.routes((purchase) => h.service.addPurchase(purchase)),
   );
   app.route('/', thumbnailRoutes(h.catalog, h.dir));
   key = '';
@@ -85,6 +92,30 @@ describe('API', () => {
     });
   });
 
+  it('sells credits, once per payment', async () => {
+    const { status, body } = await call('POST', '/v1/checkout');
+    expect({ status, body }).toMatchObject({ status: 201, body: { credits: 5, usdCents: 500 } });
+    expect(await (await app.request(body.url)).text()).toContain('5 credits for $5.00');
+    for (let i = 0; i < 2; i++) {
+      expect((await app.request(body.url, { method: 'POST' })).status).toBe(303);
+    }
+    expect((await call('GET', '/v1/account')).body.credits).toBe(6);
+
+    const forged = body.url.replace('%22credits%22%3A5', '%22credits%22%3A500');
+    expect(forged).not.toBe(body.url);
+    expect((await app.request(forged, { method: 'POST' })).status).toBe(400);
+    expect(await call('POST', '/webhooks/payments', { credits: 9 })).toMatchObject({ status: 400 });
+    expect((await call('GET', '/v1/account')).body.credits).toBe(6);
+  });
+
+  it('says so when nothing is for sale', async () => {
+    app = createApp({ service: h.service, clientIp: () => '', log: () => {} });
+    expect(await call('POST', '/v1/checkout')).toMatchObject({
+      status: 503,
+      body: { error: { code: 'payments_unavailable' } },
+    });
+  });
+
   it('serves parts of a video', async () => {
     const { body } = await call('POST', '/v1/renders', { uploadId: await upload() });
     await h.worker.runOnce();
@@ -120,7 +151,7 @@ describe('API', () => {
     ['GET', '/nope', undefined, {}, 404, 'not_found'],
     ['POST', '/v1/renders', {}, {}, 400, 'invalid_request'],
     ['POST', '/v1/renders', { uploadId: 'x', quality: '8k' }, {}, 400, 'invalid_request'],
-    ['POST', '/v1/renders', { uploadId: 'x'.repeat(200_000) }, {}, 400, 'invalid_request'],
+    ['POST', '/v1/renders', { uploadId: 'x'.repeat(2_000_000) }, {}, 400, 'invalid_request'],
     ['PUT', '/files/uploads/x?expires=9&signature=00', {}, {}, 401, 'unauthorized'],
   ])('answers %s %s with a useful error', async (method, path, body, headers, status, code) => {
     const response = await call(method, path, body, headers);
@@ -156,6 +187,7 @@ describe('API', () => {
       'get /v1/renders',
       'get /v1/renders/{id}',
       'post /v1/accounts',
+      'post /v1/checkout',
       'post /v1/renders',
       'post /v1/renders/{id}/retry',
       'post /v1/uploads',

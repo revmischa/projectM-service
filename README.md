@@ -14,7 +14,7 @@ Needs Docker, Node 24 and pnpm.
 pnpm install
 pnpm renderer:build    # a few minutes the first time
 pnpm presets:fetch
-STARTING_CREDITS=10 pnpm start
+PAYMENTS=fake pnpm start
 ```
 
 The API is then at http://localhost:8080, described by `/openapi.json`, with a short guide for agents
@@ -36,6 +36,19 @@ curl -s -H "$auth" $api/v1/renders | jq '.renders[0]'   # has videoUrl once it i
 
 Everything is stored in `data/`. Settings are environment variables, listed in
 [`src/config.ts`](src/config.ts).
+
+### Payments
+
+Credits pay for 1080p, 4K and 60 fps. `PAYMENTS=fake` sells them on a pretend payment page, and by
+default nothing is for sale. For Stripe Checkout, use a sandbox and forward its webhooks:
+
+```shell
+stripe listen --forward-to localhost:8080/webhooks/payments   # prints the webhook secret
+PAYMENTS=stripe STRIPE_SECRET_KEY=sk_test_... STRIPE_WEBHOOK_SECRET=whsec_... pnpm start
+```
+
+When deployed, the webhook needs the events `checkout.session.completed` and
+`checkout.session.async_payment_succeeded`.
 
 ## Render one video without the service
 

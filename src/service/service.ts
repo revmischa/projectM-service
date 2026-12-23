@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
+import type { Purchase } from '../payments/payments.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import type { RenderSpec } from '../render/spec.ts';
 import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
@@ -87,6 +88,12 @@ export class RenderService {
     return account;
   }
 
+  /** Safe to call again for the same purchase. */
+  addPurchase({ accountId, credits, reference }: Purchase): void {
+    if (!this.#store.account(accountId)) throw new ServiceError('not_found', 'No such account');
+    this.#store.addCredits(accountId, credits, reference, this.#now());
+  }
+
   freeRendersLeft(account: Account): number {
     const used = this.#store.freeRendersSince({ accountId: account.id }, this.#now() - DAY_MS);
     return Math.max(0, FREE_RENDERS_PER_DAY - used);
@@ -164,7 +171,7 @@ export class RenderService {
     if (credits > 0) {
       const available = this.#store.account(accountId)?.credits ?? 0;
       if (available < credits) {
-        const message = `This costs ${credits} credits and you have ${available}`;
+        const message = `This costs ${credits} credits and you have ${available}. POST /v1/checkout returns a page where a person can buy more`;
         throw new ServiceError('insufficient_credits', message, { cost: credits, available });
       }
       return;

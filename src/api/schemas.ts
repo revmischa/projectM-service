@@ -55,6 +55,14 @@ export const createRenderSchema = z
   })
   .openapi('CreateRender');
 
+export const checkoutSchema = z
+  .object({
+    url: z.url().openapi({ description: 'Open this in a browser to pay' }),
+    credits: z.number().int(),
+    usdCents: z.number().int(),
+  })
+  .openapi('Checkout');
+
 const presetIds = z.array(presetSchema.shape.id).max(500);
 export const retrySchema = z
   .object({
