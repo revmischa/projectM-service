@@ -21,8 +21,10 @@ const envSchema = z.object({
   PAYMENTS: z.enum(['off', 'fake', 'stripe']).default('off'),
   STRIPE_SECRET_KEY: z.string().startsWith('sk_').optional(),
   STRIPE_WEBHOOK_SECRET: z.string().startsWith('whsec_').optional(),
-  /** Credits every new account gets, to try paid qualities locally. */
+  /** Free credits for new accounts, once a day per IP address. For previews and trying things out. */
   STARTING_CREDITS: z.coerce.number().int().min(0).default(0),
+  /** Everyone's renders together. Set this wherever rendering costs money. */
+  MAX_RENDERS_PER_DAY: z.coerce.number().int().min(0).optional(),
 });
 
 export type Config = ReturnType<typeof loadConfig>;
@@ -47,5 +49,6 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     linkSecret: values.LINK_SECRET ?? randomBytes(32).toString('hex'),
     trustProxy: values.TRUST_PROXY,
     startingCredits: values.STARTING_CREDITS,
+    maxRendersPerDay: values.MAX_RENDERS_PER_DAY,
   };
 }

@@ -21,6 +21,7 @@
     "test:web": "vitest run --project web",
     "test:render": "vitest run --project render",
     "render": "node scripts/render.ts",
+    "benchmark": "node scripts/benchmark.ts",
     "presets:fetch": "scripts/fetch-presets.sh",
     "presets:screen": "node scripts/screen-presets.ts"
   },
