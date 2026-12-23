@@ -12,7 +12,7 @@ image is built).
 | --------------- | ------------------------------------------------------------------------- |
 | `renderer/`     | The container image that renders                                          |
 | `public/`       | The website: plain HTML, CSS and one module. No build                     |
-| `src/api/`      | HTTP routes, schemas for OpenAPI, `llms.txt`. No logic                    |
+| `src/api/`      | HTTP routes, MCP tools, schemas for OpenAPI, `llms.txt`. No logic         |
 | `src/payments/` | Selling credits: Stripe, and a fake for local use                         |
 | `src/presets/`  | Preset catalog: ids, filters, seeded random picks, blocklists             |
 | `presets/`      | Blocklists                                                                |
