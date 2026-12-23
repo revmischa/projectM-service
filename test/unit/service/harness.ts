@@ -1,0 +1,70 @@
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { type Preset, PresetCatalog } from '../../../src/presets/catalog.ts';
+import type { RenderInput, RenderResult } from '../../../src/render/render.ts';
+import type { RenderSpec } from '../../../src/render/spec.ts';
+import { RenderService } from '../../../src/service/service.ts';
+import { Store } from '../../../src/service/store.ts';
+import { Worker } from '../../../src/service/worker.ts';
+import { LocalStorage } from '../../../src/storage/local.ts';
+import { uploadKey } from '../../../src/storage/storage.ts';
+
+export const id = (n: number) => n.toString(16).padStart(12, '0');
+export const FREE_SPEC: RenderSpec = { quality: '720p', fps: 30, presetSeconds: 30 };
+export const PAID_SPEC: RenderSpec = { quality: '4k', fps: 30, presetSeconds: 30 };
+export const DAY = 24 * 60 * 60 * 1000;
+
+/** Presets 0-9 are in A, 10-19 in B. */
+const presets = Array.from({ length: 20 }, (_, n): Preset => {
+  const category = n < 10 ? 'A' : 'B';
+  return { id: id(n), name: `p${n}`, category, path: `${category}/p${n}.milk` };
+});
+
+/** The whole service in a temporary directory, with a renderer that only pretends. */
+export async function harness(options: { startingCredits?: number } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), 'service-'));
+  const clock = { now: 1_800_000_000_000 };
+  const now = () => clock.now;
+  const store = new Store(join(dir, 'db.sqlite'));
+  const storage = new LocalStorage({ dir: join(dir, 'files'), baseUrl: 'http://x', secret: 's' });
+  const catalog = new PresetCatalog(presets);
+  const service = new RenderService({ store, storage, catalog, now, ...options });
+
+  const rendered: { presets: string[]; input: RenderInput }[] = [];
+  const renderer = {
+    durationSeconds: 90,
+    /** Throw to fail a render. */
+    before: (_attempt: number): void => {},
+  };
+  const render = async (input: RenderInput): Promise<RenderResult> => {
+    const { durationSeconds } = renderer;
+    rendered.push({ presets: await input.choosePresets(durationSeconds), input });
+    renderer.before(rendered.length);
+    await writeFile(input.outputPath, `video of ${await readFile(input.audioPath, 'utf8')}`);
+    return { durationSeconds, renderSeconds: 1 };
+  };
+  const worker = new Worker({
+    ...{ store, storage, catalog, render, now },
+    presetPath: (path) => path,
+    workDir: join(dir, 'work'),
+    log: () => {},
+  });
+
+  const { account } = service.createAccount();
+  const upload = async (owner = account) => {
+    const created = service.createUpload(owner);
+    const body = new Blob(['song']).stream();
+    await storage.receive(uploadKey(created.id), body, created.maxBytes);
+    return created.id;
+  };
+  const caller = { account, ip: '192.0.2.1' };
+  const close = async () => {
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  };
+  return {
+    ...{ dir, clock, store, storage, catalog, service, rendered, renderer, worker },
+    ...{ account, caller, upload, close },
+  };
+}

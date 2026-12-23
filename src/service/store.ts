@@ -1,0 +1,355 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import type { RenderSpec } from '../render/spec.ts';
+import type { PresetSelection } from './selection.ts';
+
+export interface Account {
+  id: string;
+  credits: number;
+}
+
+export interface Upload {
+  id: string;
+  accountId: string;
+  createdAt: number;
+}
+
+export type RenderStatus = 'queued' | 'rendering' | 'done' | 'failed';
+
+export interface Render {
+  id: string;
+  accountId: string;
+  uploadId: string;
+  spec: RenderSpec;
+  selection: PresetSelection;
+  /** Ids in the order shown. Null until the song's length is known. */
+  presets: string[] | null;
+  status: RenderStatus;
+  error: { code: string; message: string } | null;
+  credits: number;
+  /** How often a worker has started on it. */
+  attempts: number;
+  durationSeconds: number | null;
+  createdAt: number;
+  finishedAt: number | null;
+  /** When the video gets deleted. */
+  expiresAt: number | null;
+}
+
+export interface NewRender
+  extends Pick<
+    Render,
+    'id' | 'accountId' | 'uploadId' | 'spec' | 'selection' | 'credits' | 'createdAt'
+  > {
+  ip: string;
+  idempotencyKey: string | null;
+}
+
+const MIGRATIONS = [
+  `CREATE TABLE accounts (
+     id TEXT PRIMARY KEY,
+     key_hash TEXT NOT NULL UNIQUE,
+     credits INTEGER NOT NULL DEFAULT 0 CHECK (credits >= 0),
+     created_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE TABLE credit_entries (
+     -- Doubles as protection against applying the same thing twice.
+     reference TEXT PRIMARY KEY,
+     account_id TEXT NOT NULL REFERENCES accounts (id),
+     amount INTEGER NOT NULL,
+     created_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE TABLE uploads (
+     id TEXT PRIMARY KEY,
+     account_id TEXT NOT NULL REFERENCES accounts (id),
+     created_at INTEGER NOT NULL,
+     deleted_at INTEGER
+   ) STRICT;
+   CREATE INDEX uploads_by_account ON uploads (account_id, created_at);
+   CREATE TABLE renders (
+     id TEXT PRIMARY KEY,
+     account_id TEXT NOT NULL REFERENCES accounts (id),
+     upload_id TEXT NOT NULL REFERENCES uploads (id),
+     spec TEXT NOT NULL,
+     selection TEXT NOT NULL,
+     presets TEXT,
+     status TEXT NOT NULL DEFAULT 'queued'
+       CHECK (status IN ('queued', 'rendering', 'done', 'failed')),
+     error TEXT,
+     credits INTEGER NOT NULL,
+     attempts INTEGER NOT NULL DEFAULT 0,
+     duration_seconds REAL,
+     ip TEXT NOT NULL,
+     idempotency_key TEXT,
+     created_at INTEGER NOT NULL,
+     finished_at INTEGER,
+     expires_at INTEGER,
+     UNIQUE (account_id, idempotency_key)
+   ) STRICT;
+   CREATE INDEX renders_by_account ON renders (account_id, created_at);
+   CREATE INDEX renders_by_status ON renders (status, created_at);
+   CREATE INDEX renders_by_ip ON renders (ip, created_at);`,
+];
+
+type Row = Record<string, SQLInputValue>;
+
+/** All SQL lives here. Calls are synchronous, so each method is atomic within the process. */
+export class Store {
+  readonly #db: DatabaseSync;
+
+  constructor(path: string) {
+    this.#db = new DatabaseSync(path);
+    this.#db.exec(
+      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
+    );
+    this.#migrate();
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  #migrate(): void {
+    const version = Number(this.#get('PRAGMA user_version')?.user_version ?? 0);
+    for (const [i, sql] of MIGRATIONS.entries()) {
+      if (i < version) continue;
+      this.transaction(() => this.#db.exec(`${sql} PRAGMA user_version = ${i + 1};`));
+    }
+  }
+
+  /** Can be nested: only the outermost one commits. */
+  transaction<T>(work: () => T): T {
+    if (this.#db.isTransaction) return work();
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = work();
+      this.#db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  #get(sql: string, ...values: SQLInputValue[]): Row | undefined {
+    return this.#db.prepare(sql).get(...values) as Row | undefined;
+  }
+
+  #all(sql: string, ...values: SQLInputValue[]): Row[] {
+    return this.#db.prepare(sql).all(...values) as Row[];
+  }
+
+  #run(sql: string, ...values: SQLInputValue[]): number {
+    return Number(this.#db.prepare(sql).run(...values).changes);
+  }
+
+  #count(sql: string, ...values: SQLInputValue[]): number {
+    return Number(this.#get(`SELECT count(*) AS n FROM ${sql}`, ...values)?.n);
+  }
+
+  // Accounts
+
+  createAccount(id: string, keyHash: string, now: number): void {
+    this.#run('INSERT INTO accounts (id, key_hash, created_at) VALUES (?, ?, ?)', id, keyHash, now);
+  }
+
+  accountByKeyHash(keyHash: string): Account | undefined {
+    return this.#get('SELECT id, credits FROM accounts WHERE key_hash = ?', keyHash) as
+      | Account
+      | undefined;
+  }
+
+  account(id: string): Account | undefined {
+    return this.#get('SELECT id, credits FROM accounts WHERE id = ?', id) as Account | undefined;
+  }
+
+  /**
+   * Adds or takes credits. Each reference counts once: applying it again does
+   * nothing and returns false. Going below zero throws.
+   */
+  addCredits(accountId: string, amount: number, reference: string, now: number): boolean {
+    return this.transaction(() => {
+      const added = this.#run(
+        'INSERT OR IGNORE INTO credit_entries (reference, account_id, amount, created_at) VALUES (?, ?, ?, ?)',
+        ...[reference, accountId, amount, now],
+      );
+      if (added === 0) return false;
+      this.#run('UPDATE accounts SET credits = credits + ? WHERE id = ?', amount, accountId);
+      return true;
+    });
+  }
+
+  // Uploads
+
+  createUpload({ id, accountId, createdAt }: Upload): void {
+    this.#run(
+      'INSERT INTO uploads (id, account_id, created_at) VALUES (?, ?, ?)',
+      ...[id, accountId, createdAt],
+    );
+  }
+
+  upload(id: string, accountId: string): Upload | undefined {
+    const row = this.#get(
+      'SELECT * FROM uploads WHERE id = ? AND account_id = ? AND deleted_at IS NULL',
+      ...[id, accountId],
+    );
+    return row && { id, accountId, createdAt: Number(row.created_at) };
+  }
+
+  uploadsSince(accountId: string, since: number): number {
+    return this.#count('uploads WHERE account_id = ? AND created_at > ?', accountId, since);
+  }
+
+  /** Uploads past their time that nothing in the queue still needs. */
+  staleUploads(createdBefore: number): string[] {
+    return this.#all(
+      `SELECT id FROM uploads WHERE created_at < ? AND deleted_at IS NULL AND NOT EXISTS (
+         SELECT 1 FROM renders WHERE upload_id = uploads.id AND status IN ('queued', 'rendering'))`,
+      createdBefore,
+    ).map((row) => String(row.id));
+  }
+
+  markUploadDeleted(id: string, now: number): void {
+    this.#run('UPDATE uploads SET deleted_at = ? WHERE id = ?', now, id);
+  }
+
+  // Renders
+
+  createRender(render: NewRender): void {
+    this.#run(
+      `INSERT INTO renders
+         (id, account_id, upload_id, spec, selection, credits, ip, idempotency_key, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ...[render.id, render.accountId, render.uploadId],
+      ...[JSON.stringify(render.spec), JSON.stringify(render.selection), render.credits],
+      ...[render.ip, render.idempotencyKey, render.createdAt],
+    );
+  }
+
+  render(id: string, accountId: string): Render | undefined {
+    const row = this.#get('SELECT * FROM renders WHERE id = ? AND account_id = ?', id, accountId);
+    return row && toRender(row);
+  }
+
+  renderByIdempotencyKey(accountId: string, key: string): Render | undefined {
+    const row = this.#get(
+      'SELECT * FROM renders WHERE account_id = ? AND idempotency_key = ?',
+      ...[accountId, key],
+    );
+    return row && toRender(row);
+  }
+
+  renders(accountId: string, limit: number): Render[] {
+    return this.#all(
+      'SELECT * FROM renders WHERE account_id = ? ORDER BY created_at DESC, id LIMIT ?',
+      ...[accountId, limit],
+    ).map(toRender);
+  }
+
+  activeRenders(accountId: string): number {
+    return this.#count(
+      "renders WHERE account_id = ? AND status IN ('queued', 'rendering')",
+      accountId,
+    );
+  }
+
+  queuedRenders(): number {
+    return this.#count("renders WHERE status = 'queued'");
+  }
+
+  /** How many renders are ahead of this one. */
+  queuePosition({ credits, createdAt }: Render): number {
+    return this.#count(
+      `renders WHERE status = 'queued'
+         AND ((credits > 0) > ? OR ((credits > 0) = ? AND created_at < ?))`,
+      ...[Number(credits > 0), Number(credits > 0), createdAt],
+    );
+  }
+
+  /** Failed ones don't count against the daily limit. */
+  freeRendersSince(by: { accountId: string } | { ip: string }, since: number): number {
+    const [column, value] =
+      'ip' in by ? (['ip', by.ip] as const) : (['account_id', by.accountId] as const);
+    return this.#count(
+      `renders WHERE ${column} = ? AND credits = 0 AND status != 'failed' AND created_at > ?`,
+      ...[value, since],
+    );
+  }
+
+  /** Hands the next render to a worker, paid ones first. */
+  claimRender(): Render | undefined {
+    const row = this.#get(
+      `UPDATE renders SET status = 'rendering', attempts = attempts + 1 WHERE id = (
+         SELECT id FROM renders WHERE status = 'queued'
+         ORDER BY credits > 0 DESC, created_at, id LIMIT 1
+       ) RETURNING *`,
+    );
+    return row && toRender(row);
+  }
+
+  setPresets(id: string, presets: string[], durationSeconds: number): void {
+    this.#run(
+      'UPDATE renders SET presets = ?, duration_seconds = ? WHERE id = ?',
+      ...[JSON.stringify(presets), durationSeconds, id],
+    );
+  }
+
+  finishRender(id: string, now: number, expiresAt: number): void {
+    this.#run(
+      "UPDATE renders SET status = 'done', finished_at = ?, expires_at = ? WHERE id = ?",
+      ...[now, expiresAt, id],
+    );
+  }
+
+  /** Marks it failed and gives the credits back. */
+  failRender(render: Render, error: { code: string; message: string }, now: number): void {
+    this.transaction(() => {
+      this.#run(
+        "UPDATE renders SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
+        ...[JSON.stringify(error), now, render.id],
+      );
+      if (render.credits > 0) {
+        this.addCredits(render.accountId, render.credits, `refund:${render.id}`, now);
+      }
+    });
+  }
+
+  requeueRender(id: string): void {
+    this.#run("UPDATE renders SET status = 'queued' WHERE id = ? AND status = 'rendering'", id);
+  }
+
+  /** Left over from a worker that died. */
+  interruptedRenders(): Render[] {
+    return this.#all("SELECT * FROM renders WHERE status = 'rendering'").map(toRender);
+  }
+
+  expiredRenders(now: number): string[] {
+    return this.#all('SELECT id FROM renders WHERE expires_at <= ?', now).map((r) => String(r.id));
+  }
+
+  markVideoDeleted(id: string): void {
+    this.#run('UPDATE renders SET expires_at = NULL WHERE id = ?', id);
+  }
+}
+
+function toRender(row: Row): Render {
+  const json = (value: SQLInputValue | undefined) =>
+    value === null || value === undefined ? null : JSON.parse(String(value));
+  const number = (value: SQLInputValue | undefined) =>
+    value === null || value === undefined ? null : Number(value);
+  return {
+    id: String(row.id),
+    accountId: String(row.account_id),
+    uploadId: String(row.upload_id),
+    spec: json(row.spec),
+    selection: json(row.selection),
+    presets: json(row.presets),
+    status: row.status as RenderStatus,
+    error: json(row.error),
+    credits: Number(row.credits),
+    attempts: Number(row.attempts),
+    durationSeconds: number(row.duration_seconds),
+    createdAt: Number(row.created_at),
+    finishedAt: number(row.finished_at),
+    expiresAt: number(row.expires_at),
+  };
+}

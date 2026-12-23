@@ -1,0 +1,187 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { PresetSelection } from '../../../src/service/selection.ts';
+import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
+import { DAY, FREE_SPEC, harness, id, PAID_SPEC } from './harness.ts';
+
+let h: Awaited<ReturnType<typeof harness>>;
+beforeEach(async () => {
+  h = await harness({ startingCredits: 5 });
+});
+afterEach(() => h.close());
+
+const random: PresetSelection = { mode: 'random', seed: 1, filter: {} };
+const credits = () => h.store.account(h.account.id)?.credits;
+const code = (code: string) => expect.objectContaining({ code });
+
+async function finished(spec = FREE_SPEC, selection = random) {
+  const uploadId = await h.upload();
+  const { id } = await h.service.createRender(h.caller, { uploadId, spec, selection });
+  await h.worker.runOnce();
+  return h.service.getRender(h.account, id);
+}
+
+describe('accounts', () => {
+  it('authenticates with the key it handed out', () => {
+    const { account, apiKey } = h.service.createAccount();
+    expect(h.service.authenticate(apiKey)).toEqual(account);
+    expect(() => h.service.authenticate(`${apiKey}x`)).toThrow(code('unauthorized'));
+  });
+
+  it("hides other people's uploads and videos", async () => {
+    const { account: other } = h.service.createAccount();
+    const render = await finished();
+    expect(() => h.service.getRender(other, render.id)).toThrow(code('not_found'));
+    await expect(h.service.deleteVideo(other, render.id)).rejects.toThrow(code('not_found'));
+    const request = { uploadId: render.uploadId, spec: FREE_SPEC, selection: random };
+    await expect(h.service.createRender({ ...h.caller, account: other }, request)).rejects.toThrow(
+      code('not_found'),
+    );
+  });
+});
+
+describe('createRender', () => {
+  it('needs the file to be uploaded', async () => {
+    const { id: uploadId } = h.service.createUpload(h.account);
+    const request = { uploadId, spec: FREE_SPEC, selection: random };
+    await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('upload_missing'));
+  });
+
+  it.each<[string, PresetSelection]>([
+    ['an unknown preset', { mode: 'list', ids: [id(1), id(99)], filter: {} }],
+    ['a filter without matches', { mode: 'random', seed: 1, filter: { categories: ['C'] } }],
+  ])('refuses %s', async (_name, selection) => {
+    const request = { uploadId: await h.upload(), spec: FREE_SPEC, selection };
+    await expect(h.service.createRender(h.caller, request)).rejects.toThrow(
+      code('invalid_request'),
+    );
+  });
+
+  it('takes credits, and refuses when there are too few', async () => {
+    const request = { uploadId: await h.upload(), spec: PAID_SPEC, selection: random };
+    await h.service.createRender(h.caller, request);
+    expect(credits()).toBe(2);
+    await expect(h.service.createRender(h.caller, request)).rejects.toThrow(
+      expect.objectContaining({
+        code: 'insufficient_credits',
+        details: { cost: 3, available: 2 },
+      }),
+    );
+    expect(credits()).toBe(2);
+  });
+
+  it('charges once for a repeated idempotency key, even at the same moment', async () => {
+    const request = { uploadId: await h.upload(), spec: PAID_SPEC, selection: random };
+    const caller = { ...h.caller, idempotencyKey: 'abc' };
+    const [a, b] = await Promise.all([
+      h.service.createRender(caller, request),
+      h.service.createRender(caller, request),
+    ]);
+    const c = await h.service.createRender(caller, request);
+    expect(new Set([a.id, b.id, c.id]).size).toBe(1);
+    expect(credits()).toBe(2);
+  });
+
+  it('allows one free render at a time and three a day', async () => {
+    const request = { uploadId: await h.upload(), spec: FREE_SPEC, selection: random };
+    await h.service.createRender(h.caller, request);
+    await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('rate_limited'));
+    await h.worker.runOnce();
+    await finished();
+    expect(h.service.freeRendersLeft(h.account)).toBe(1);
+    const last = await finished();
+    await expect(finished()).rejects.toThrow(code('rate_limited'));
+
+    await h.service.deleteVideo(h.account, last.id);
+    expect(h.service.freeRendersLeft(h.account)).toBe(0);
+    h.clock.now += DAY + 1;
+    expect(h.service.freeRendersLeft(h.account)).toBe(3);
+  });
+
+  it('limits free renders per IP address across accounts', async () => {
+    const tryOne = async () => {
+      const { account } = h.service.createAccount();
+      const request = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
+      return h.service.createRender({ account, ip: '192.0.2.9' }, request);
+    };
+    for (let i = 0; i < 10; i++) await tryOne();
+    await expect(tryOne()).rejects.toThrow(code('rate_limited'));
+  });
+
+  it('limits uploads', () => {
+    for (let i = 0; i < 30; i++) h.service.createUpload(h.account);
+    expect(() => h.service.createUpload(h.account)).toThrow(code('rate_limited'));
+  });
+});
+
+describe('retryRender', () => {
+  const inA: PresetSelection = { mode: 'random', seed: 1, filter: { categories: ['A'] } };
+
+  async function retry(from: string, request: { keep?: string[]; drop?: string[] }) {
+    const { id } = await h.service.retryRender(h.caller, from, request);
+    await h.worker.runOnce();
+    return h.service.getRender(h.account, id);
+  }
+
+  it('replaces everything by default', async () => {
+    const first = await finished(FREE_SPEC, inA);
+    const second = await retry(first.id, {});
+    expect(second.presets).toHaveLength(3);
+    expect(second.presets?.some((p) => first.presets?.includes(p))).toBe(false);
+  });
+
+  it('keeps the rest in place, stays in the filter and never brings back a dropped one', async () => {
+    let render = await finished(FREE_SPEC, inA);
+    const dropped = new Set<string>();
+    for (let i = 0; i < 2; i++) {
+      const [first, second, third] = render.presets ?? [];
+      dropped.add(second ?? '');
+      render = await retry(render.id, { drop: [second ?? ''] });
+      expect(render.presets?.[0]).toBe(first);
+      expect(render.presets?.[2]).toBe(third);
+      expect(dropped).not.toContain(render.presets?.[1]);
+      expect(h.catalog.get(render.presets?.[1] ?? '')?.category).toBe('A');
+    }
+    const kept = render.presets?.[0] ?? '';
+    h.clock.now += DAY + 1;
+    expect((await retry(render.id, { keep: [kept] })).presets?.[0]).toBe(kept);
+  });
+
+  it('refuses while the first is unfinished or when nothing is left', async () => {
+    const uploadId = await h.upload();
+    const request = { uploadId, spec: FREE_SPEC, selection: random };
+    const { id: waiting } = await h.service.createRender(h.caller, request);
+    expect(() => h.service.retryRender(h.caller, waiting, {})).toThrow(code('conflict'));
+    await expect(h.service.deleteVideo(h.account, waiting)).rejects.toThrow(code('conflict'));
+    await h.worker.runOnce();
+    const only = await finished(FREE_SPEC, {
+      mode: 'random',
+      seed: 1,
+      filter: { search: 'p13' },
+    });
+    expect(() => h.service.retryRender(h.caller, only.id, {})).toThrow(code('invalid_request'));
+  });
+});
+
+describe('videos', () => {
+  it('links to the video until it is deleted', async () => {
+    const render = await finished();
+    expect(h.service.videoUrl(render)).toContain(videoKey(render.id));
+    await h.service.deleteVideo(h.account, render.id);
+    expect(h.service.videoUrl(h.service.getRender(h.account, render.id))).toBeNull();
+    expect(await h.storage.exists(videoKey(render.id))).toBe(false);
+  });
+
+  it('cleans up expired videos and uploads, but not ones still needed', async () => {
+    const old = await finished();
+    const uploadId = await h.upload();
+    h.clock.now += 3 * DAY + 1;
+    expect(h.service.videoUrl(old)).toBeNull();
+    await h.service.createRender(h.caller, { uploadId, spec: FREE_SPEC, selection: random });
+    await h.service.cleanUp();
+    expect(await h.storage.exists(videoKey(old.id))).toBe(false);
+    expect(await h.storage.exists(uploadKey(old.uploadId))).toBe(false);
+    expect(await h.storage.exists(uploadKey(uploadId))).toBe(true);
+    const request = { uploadId: old.uploadId, spec: FREE_SPEC, selection: random };
+    await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('not_found'));
+  });
+});

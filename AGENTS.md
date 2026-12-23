@@ -8,10 +8,12 @@ image is built).
 
 ## Layout
 
-| Path          | What                         |
-| ------------- | ---------------------------- |
-| `src/render/` | What to render and how       |
-| `test/unit/`  | Fast tests, mirroring `src/` |
+| Path           | What                                                                      |
+| -------------- | ------------------------------------------------------------------------- |
+| `src/render/`  | What to render and how                                                    |
+| `src/service/` | Accounts, limits, credits, render queue, worker. All SQL is in `store.ts` |
+| `src/storage/` | Where files live. `LocalStorage` signs URLs like a bucket does            |
+| `test/unit/`   | Fast tests, mirroring `src/`                                              |
 
 ## Conventions
 
@@ -22,6 +24,8 @@ image is built).
 - Media tools only touch uploads through a `Sandbox`: no network, read-only root, always a timeout.
 - A finished render isn't trusted until `verify.ts` has checked it. The tools can exit 0 and still
   write a broken file.
+- Credits only move through `Store.addCredits` with a unique reference, so nothing is charged or
+  refunded twice.
 - Coverage thresholds are in `vitest.config.ts`. Raise coverage, don't lower the threshold.
 - Keep pull requests small, and update the docs in the same change.
 - This repo is public. No secrets, account ids or personal details.
