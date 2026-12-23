@@ -22,13 +22,19 @@ async function finished(spec = FREE_SPEC, selection = random) {
 
 describe('accounts', () => {
   it('authenticates with the key it handed out', () => {
-    const { account, apiKey } = h.service.createAccount();
+    const { account, apiKey } = h.service.createAccount('192.0.2.7');
     expect(h.service.authenticate(apiKey)).toEqual(account);
     expect(() => h.service.authenticate(`${apiKey}x`)).toThrow(code('unauthorized'));
   });
 
+  it('limits new accounts per IP address', () => {
+    for (let i = 0; i < 20; i++) h.service.createAccount('192.0.2.8');
+    expect(() => h.service.createAccount('192.0.2.8')).toThrow(code('rate_limited'));
+    h.service.createAccount('192.0.2.7');
+  });
+
   it("hides other people's uploads and videos", async () => {
-    const { account: other } = h.service.createAccount();
+    const { account: other } = h.service.createAccount('192.0.2.7');
     const render = await finished();
     expect(() => h.service.getRender(other, render.id)).toThrow(code('not_found'));
     await expect(h.service.deleteVideo(other, render.id)).rejects.toThrow(code('not_found'));
@@ -99,7 +105,7 @@ describe('createRender', () => {
 
   it('limits free renders per IP address across accounts', async () => {
     const tryOne = async () => {
-      const { account } = h.service.createAccount();
+      const { account } = h.service.createAccount('192.0.2.7');
       const request = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
       return h.service.createRender({ account, ip: '192.0.2.9' }, request);
     };

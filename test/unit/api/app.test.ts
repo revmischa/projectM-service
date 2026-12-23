@@ -1,0 +1,166 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../../../src/api/app.ts';
+import { fileRoutes, thumbnailRoutes } from '../../../src/api/files.ts';
+import { harness, id } from '../service/harness.ts';
+
+let h: Awaited<ReturnType<typeof harness>>;
+let app: ReturnType<typeof createApp>;
+let key: string;
+const logged: string[] = [];
+
+beforeEach(async () => {
+  h = await harness({ startingCredits: 1 });
+  app = createApp({
+    service: h.service,
+    clientIp: () => '192.0.2.5',
+    log: (message) => logged.push(message),
+  });
+  app.route(
+    '/',
+    fileRoutes(h.storage, () => h.clock.now),
+  );
+  app.route('/', thumbnailRoutes(h.catalog, h.dir));
+  key = '';
+  key = (await call('POST', '/v1/accounts')).body.apiKey;
+});
+afterEach(() => h.close());
+
+async function call(method: string, path: string, body?: unknown, headers = {}) {
+  const response = await app.request(path, {
+    method,
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const text = await response.text();
+  return { status: response.status, body: text ? JSON.parse(text) : null };
+}
+
+async function upload() {
+  const { body } = await call('POST', '/v1/uploads');
+  const put = await app.request(body.url, { method: 'PUT', body: 'song' });
+  expect(put.status).toBe(204);
+  return body.id as string;
+}
+
+describe('API', () => {
+  it('goes from upload to video, retry and delete', async () => {
+    const uploadId = await upload();
+    const created = await call('POST', '/v1/renders', { uploadId });
+    expect(created).toMatchObject({
+      status: 202,
+      body: { status: 'queued', queuePosition: 0, quality: '720p', presets: null, videoUrl: null },
+    });
+    const path = `/v1/renders/${created.body.id}`;
+    await h.worker.runOnce();
+
+    const { body: done } = await call('GET', path);
+    expect(done).toMatchObject({ status: 'done', durationSeconds: 90, queuePosition: null });
+    expect(done.presets.map((p: { startSeconds: number }) => p.startSeconds)).toEqual([
+      0, 20, 40, 60, 80,
+    ]);
+    const video = await app.request(done.videoUrl);
+    expect(video.headers.get('content-type')).toBe('video/mp4');
+    expect(await video.text()).toBe('video of song');
+
+    const retried = await call('POST', `${path}/retry`, { drop: [done.presets[0].id] });
+    expect(retried.status).toBe(202);
+    const { body: list } = await call('GET', '/v1/renders');
+    expect(list.renders).toHaveLength(2);
+
+    expect((await call('DELETE', path)).status).toBe(204);
+    expect((await call('GET', path)).body.videoUrl).toBeNull();
+    expect((await app.request(done.videoUrl)).status).toBe(404);
+  });
+
+  it('charges once per idempotency key', async () => {
+    const request = { uploadId: await upload(), quality: '1080p' };
+    const headers = { 'idempotency-key': 'k' };
+    const first = await call('POST', '/v1/renders', request, headers);
+    const second = await call('POST', '/v1/renders', request, headers);
+    expect(second.body.id).toBe(first.body.id);
+    expect((await call('GET', '/v1/account')).body).toMatchObject({ credits: 0 });
+    expect(await call('POST', '/v1/renders', request)).toMatchObject({
+      status: 402,
+      body: { error: { code: 'insufficient_credits', details: { cost: 1, available: 0 } } },
+    });
+  });
+
+  it('serves parts of a video', async () => {
+    const { body } = await call('POST', '/v1/renders', { uploadId: await upload() });
+    await h.worker.runOnce();
+    const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;
+    const part = async (range: string) => {
+      const response = await app.request(videoUrl, { headers: { range } });
+      return [response.status, response.headers.get('content-range'), await response.text()];
+    };
+    expect(await part('bytes=0-4')).toEqual([206, 'bytes 0-4/13', 'video']);
+    expect(await part('bytes=9-')).toEqual([206, 'bytes 9-12/13', 'song']);
+    expect(await part('bytes=-4')).toEqual([206, 'bytes 9-12/13', 'song']);
+    expect(await part('bytes=9-999')).toEqual([206, 'bytes 9-12/13', 'song']);
+    expect(await part('bytes=13-')).toEqual([416, 'bytes */13', '']);
+    expect((await part('lines=1-2'))[0]).toBe(200);
+  });
+
+  it('searches presets', async () => {
+    const { body } = await call('GET', '/v1/presets?category=A,B&search=p1&limit=2&offset=1');
+    expect(body.total).toBe(11);
+    expect(body.presets[0]).toEqual({
+      ...{ id: id(10), name: 'p10', category: 'B' },
+      thumbnailUrl: `/v1/presets/${id(10)}/thumbnail.jpg`,
+    });
+    expect(body.presets).toHaveLength(2);
+    expect((await call('GET', '/v1/preset-categories')).body.categories).toHaveLength(2);
+    expect((await app.request(`/v1/presets/${id(99)}/thumbnail.jpg`)).status).toBe(404);
+  });
+
+  it.each([
+    ['GET', '/v1/account', undefined, { authorization: '' }, 401, 'unauthorized'],
+    ['GET', '/v1/renders/x', undefined, { authorization: 'Bearer no' }, 401, 'unauthorized'],
+    ['GET', '/v1/renders/x', undefined, {}, 404, 'not_found'],
+    ['GET', '/nope', undefined, {}, 404, 'not_found'],
+    ['POST', '/v1/renders', {}, {}, 400, 'invalid_request'],
+    ['POST', '/v1/renders', { uploadId: 'x', quality: '8k' }, {}, 400, 'invalid_request'],
+    ['POST', '/v1/renders', { uploadId: 'x'.repeat(200_000) }, {}, 400, 'invalid_request'],
+    ['PUT', '/files/uploads/x?expires=9&signature=00', {}, {}, 401, 'unauthorized'],
+  ])('answers %s %s with a useful error', async (method, path, body, headers, status, code) => {
+    const response = await call(method, path, body, headers);
+    expect(response).toMatchObject({ status, body: { error: { code } } });
+    expect(response.body.error.message).toMatch(/\w/);
+  });
+
+  it('answers broken JSON with an error', async () => {
+    const headers = { authorization: `Bearer ${key}`, 'content-type': 'application/json' };
+    const response = await app.request('/v1/renders', { method: 'POST', headers, body: '{' });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: 'invalid_request' } });
+  });
+
+  it('logs unexpected errors without showing them', async () => {
+    h.store.close();
+    const { status, body } = await call('GET', '/v1/account');
+    expect([status, body.error.code]).toEqual([500, 'internal']);
+    expect(logged).toContain('request failed');
+    h = await harness();
+  });
+
+  it('describes every route', async () => {
+    const { paths, components } = (await call('GET', '/openapi.json')).body;
+    const routes = Object.entries(paths).flatMap(([path, methods]) =>
+      Object.keys(methods as object).map((method) => `${method} ${path}`),
+    );
+    expect(routes.sort()).toEqual([
+      'delete /v1/renders/{id}',
+      'get /v1/account',
+      'get /v1/preset-categories',
+      'get /v1/presets',
+      'get /v1/renders',
+      'get /v1/renders/{id}',
+      'post /v1/accounts',
+      'post /v1/renders',
+      'post /v1/renders/{id}/retry',
+      'post /v1/uploads',
+    ]);
+    expect(components.securitySchemes.apiKey.scheme).toBe('bearer');
+    expect(await (await app.request('/llms.txt')).text()).toContain('/openapi.json');
+  });
+});

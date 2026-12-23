@@ -6,6 +6,7 @@ import { ServiceError } from './errors.ts';
 import { type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
 import type { Account, Render, Store } from './store.ts';
 import {
+  ACCOUNTS_PER_DAY_PER_IP,
   creditCost,
   FREE_RENDERS_PER_DAY,
   FREE_RENDERS_PER_DAY_PER_IP,
@@ -64,12 +65,15 @@ export class RenderService {
     this.#now = options.now ?? Date.now;
   }
 
-  createAccount(): { account: Account; apiKey: string } {
+  createAccount(ip: string): { account: Account; apiKey: string } {
+    if (this.#store.accountsSince(ip, this.#now() - DAY_MS) >= ACCOUNTS_PER_DAY_PER_IP) {
+      throw new ServiceError('rate_limited', 'Too many new accounts from this address today');
+    }
     const id = newId('acc');
     // Only a hash is stored, so a leaked database doesn't leak keys.
     const apiKey = newId('pm');
     this.#store.transaction(() => {
-      this.#store.createAccount(id, hashKey(apiKey), this.#now());
+      this.#store.createAccount({ id, keyHash: hashKey(apiKey), ip, createdAt: this.#now() });
       if (this.#startingCredits > 0) {
         this.#store.addCredits(id, this.#startingCredits, `starting:${id}`, this.#now());
       }

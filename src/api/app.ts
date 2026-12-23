@@ -1,0 +1,250 @@
+import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
+import type { Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { createMiddleware } from 'hono/factory';
+import { HTTPException } from 'hono/http-exception';
+import { secureHeaders } from 'hono/secure-headers';
+import { ServiceError } from '../service/errors.ts';
+import type { RenderService } from '../service/service.ts';
+import type { Account } from '../service/store.ts';
+import { llmsTxt } from './llms.ts';
+import {
+  accountSchema,
+  createRenderSchema,
+  errorSchema,
+  newAccountSchema,
+  presetQuerySchema,
+  presetViewSchema,
+  renderSchema,
+  retrySchema,
+  toPresetView,
+  toRenderView,
+  uploadSchema,
+} from './schemas.ts';
+
+export interface AppOptions {
+  service: RenderService;
+  /** The caller's address, for the free limits. */
+  clientIp: (c: Context) => string;
+  log: (message: string, details: Record<string, unknown>) => void;
+}
+
+type Env = { Variables: { account: Account } };
+
+const json = <T extends z.ZodType>(schema: T, description: string) => ({
+  content: { 'application/json': { schema } },
+  description,
+});
+const body = <T extends z.ZodType>(schema: T) => ({
+  body: { content: { 'application/json': { schema } }, required: true },
+});
+const errors = { default: json(errorSchema, 'Something went wrong, see `error.code`') };
+const security = [{ apiKey: [] }];
+const idParam = { params: z.object({ id: z.string() }) };
+const idempotency = z.object({
+  'idempotency-key': z.string().min(1).max(200).optional().openapi({
+    description: 'Any unique text. Repeating a request with the same key returns the first render',
+  }),
+});
+
+const routes = {
+  createAccount: createRoute({
+    method: 'post',
+    path: '/v1/accounts',
+    summary: 'Create an account and get an API key',
+    responses: { 201: json(newAccountSchema, 'The account and its key'), ...errors },
+  }),
+  account: createRoute({
+    method: 'get',
+    path: '/v1/account',
+    summary: 'Credits and free renders left',
+    security,
+    responses: { 200: json(accountSchema, 'The account'), ...errors },
+  }),
+  createUpload: createRoute({
+    method: 'post',
+    path: '/v1/uploads',
+    summary: 'Get a URL to upload an audio file to',
+    security,
+    responses: { 201: json(uploadSchema, 'Where to PUT the file'), ...errors },
+  }),
+  createRender: createRoute({
+    method: 'post',
+    path: '/v1/renders',
+    summary: 'Start making a video',
+    security,
+    request: { headers: idempotency, ...body(createRenderSchema) },
+    responses: { 202: json(renderSchema, 'Queued'), ...errors },
+  }),
+  listRenders: createRoute({
+    method: 'get',
+    path: '/v1/renders',
+    summary: 'Your latest 50 videos',
+    security,
+    responses: {
+      200: json(z.object({ renders: z.array(renderSchema) }), 'Newest first'),
+      ...errors,
+    },
+  }),
+  getRender: createRoute({
+    method: 'get',
+    path: '/v1/renders/{id}',
+    summary: 'Check on a video',
+    security,
+    request: idParam,
+    responses: { 200: json(renderSchema, 'The render'), ...errors },
+  }),
+  retryRender: createRoute({
+    method: 'post',
+    path: '/v1/renders/{id}/retry',
+    summary: 'Make it again with some or all presets replaced',
+    security,
+    request: { ...idParam, headers: idempotency, ...body(retrySchema) },
+    responses: { 202: json(renderSchema, 'The new render'), ...errors },
+  }),
+  deleteVideo: createRoute({
+    method: 'delete',
+    path: '/v1/renders/{id}',
+    summary: 'Delete a video now',
+    security,
+    request: idParam,
+    responses: { 204: { description: 'Deleted' }, ...errors },
+  }),
+  presets: createRoute({
+    method: 'get',
+    path: '/v1/presets',
+    summary: 'Search presets',
+    request: { query: presetQuerySchema },
+    responses: {
+      200: json(
+        z.object({ total: z.number().int(), presets: z.array(presetViewSchema) }),
+        'Matching presets',
+      ),
+      ...errors,
+    },
+  }),
+  categories: createRoute({
+    method: 'get',
+    path: '/v1/preset-categories',
+    summary: 'Preset categories',
+    responses: {
+      200: json(
+        z.object({ categories: z.array(z.object({ name: z.string(), count: z.number().int() })) }),
+        'Every category',
+      ),
+      ...errors,
+    },
+  }),
+};
+
+export function createApp({ service, clientIp, log }: AppOptions) {
+  const app = new OpenAPIHono<Env>({
+    defaultHook: (result) => {
+      if (!result.success) throw new ServiceError('invalid_request', z.prettifyError(result.error));
+    },
+  });
+  app.use(secureHeaders({ crossOriginResourcePolicy: 'same-origin' }));
+  app.use(
+    '/v1/*',
+    bodyLimit({
+      maxSize: 100 * 1024,
+      onError: () => {
+        throw new ServiceError('invalid_request', 'The request is too big');
+      },
+    }),
+  );
+  app.onError((error, c) => {
+    if (error instanceof ServiceError) {
+      const { code, message, details, status } = error;
+      return c.json({ error: { code, message, ...(details ? { details } : {}) } }, status);
+    }
+    if (error instanceof HTTPException) {
+      return c.json({ error: { code: 'invalid_request', message: error.message } }, error.status);
+    }
+    log('request failed', { path: c.req.path, error: error.stack ?? String(error) });
+    return c.json(
+      { error: { code: 'internal', message: 'Something went wrong on our side' } },
+      500,
+    );
+  });
+  app.notFound((c) =>
+    c.json({ error: { code: 'not_found', message: 'No such page. See /openapi.json' } }, 404),
+  );
+
+  const authenticate = createMiddleware<Env>(async (c, next) => {
+    const key = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+    if (!key) {
+      const message = 'Send your API key as "Authorization: Bearer <key>"';
+      throw new ServiceError('unauthorized', message);
+    }
+    c.set('account', service.authenticate(key));
+    await next();
+  });
+  for (const path of ['/v1/account', '/v1/uploads', '/v1/renders', '/v1/renders/*']) {
+    app.use(path, authenticate);
+  }
+
+  const accountView = (account: Account) => ({
+    ...account,
+    freeRendersLeft: service.freeRendersLeft(account),
+  });
+  const caller = (c: Context<Env>) => ({
+    account: c.get('account'),
+    ip: clientIp(c),
+    idempotencyKey: c.req.header('idempotency-key'),
+  });
+
+  app.openapi(routes.createAccount, (c) => {
+    const { account, apiKey } = service.createAccount(clientIp(c));
+    return c.json({ account: accountView(account), apiKey }, 201);
+  });
+  app.openapi(routes.account, (c) => c.json(accountView(c.get('account')), 200));
+  app.openapi(routes.createUpload, (c) => {
+    const upload = service.createUpload(c.get('account'));
+    return c.json({ ...upload, expiresAt: new Date(upload.expiresAt).toISOString() }, 201);
+  });
+  app.openapi(routes.createRender, async (c) => {
+    const { uploadId, presets: selection, ...spec } = c.req.valid('json');
+    const render = await service.createRender(caller(c), { uploadId, spec, selection });
+    return c.json(toRenderView(service, render), 202);
+  });
+  app.openapi(routes.listRenders, (c) => {
+    const renders = service.listRenders(c.get('account'), 50);
+    return c.json({ renders: renders.map((render) => toRenderView(service, render)) }, 200);
+  });
+  app.openapi(routes.getRender, (c) => {
+    const render = service.getRender(c.get('account'), c.req.valid('param').id);
+    return c.json(toRenderView(service, render), 200);
+  });
+  app.openapi(routes.retryRender, async (c) => {
+    const { id } = c.req.valid('param');
+    const render = await service.retryRender(caller(c), id, c.req.valid('json'));
+    return c.json(toRenderView(service, render), 202);
+  });
+  app.openapi(routes.deleteVideo, async (c) => {
+    await service.deleteVideo(c.get('account'), c.req.valid('param').id);
+    return c.body(null, 204);
+  });
+  app.openapi(routes.presets, (c) => {
+    const { category, search, offset, limit } = c.req.valid('query');
+    const found = service.catalog.filter({ categories: category?.split(','), search });
+    const page = found.slice(offset, offset + limit);
+    return c.json({ total: found.length, presets: page.map(toPresetView) }, 200);
+  });
+  app.openapi(routes.categories, (c) => c.json({ categories: service.catalog.categories() }, 200));
+
+  app.openAPIRegistry.registerComponent('securitySchemes', 'apiKey', {
+    type: 'http',
+    scheme: 'bearer',
+  });
+  app.doc31('/openapi.json', {
+    openapi: '3.1.0',
+    info: {
+      title: 'projectM service',
+      version: '1',
+      description: 'Turns an audio file into a projectM music visualization video.',
+    },
+  });
+  app.get('/llms.txt', (c) => c.text(llmsTxt));
+  return app;
+}

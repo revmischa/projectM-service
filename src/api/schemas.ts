@@ -1,0 +1,128 @@
+import { z } from '@hono/zod-openapi';
+import { type Preset, presetFilterSchema, presetSchema } from '../presets/catalog.ts';
+import { renderSpecSchema } from '../render/spec.ts';
+import { selectionSchema } from '../service/selection.ts';
+import type { RenderService } from '../service/service.ts';
+import type { Render } from '../service/store.ts';
+
+export const errorSchema = z
+  .object({
+    error: z.object({
+      code: z.string().openapi({ example: 'insufficient_credits' }),
+      message: z.string().openapi({ description: 'What went wrong and what to do about it' }),
+      details: z.record(z.string(), z.unknown()).optional(),
+    }),
+  })
+  .openapi('Error');
+
+const time = z.iso.datetime();
+
+export const accountSchema = z
+  .object({
+    id: z.string(),
+    credits: z.number().int(),
+    freeRendersLeft: z.number().int().openapi({ description: 'In the last 24 hours' }),
+  })
+  .openapi('Account');
+
+export const newAccountSchema = z
+  .object({
+    account: accountSchema,
+    apiKey: z.string().openapi({ description: 'Shown once. Send it as a bearer token' }),
+  })
+  .openapi('NewAccount');
+
+export const uploadSchema = z
+  .object({
+    id: z.string(),
+    url: z.url().openapi({ description: 'PUT the audio file here, as the raw request body' }),
+    maxBytes: z.number().int(),
+    expiresAt: time,
+  })
+  .openapi('Upload');
+
+export const createRenderSchema = z
+  .object({
+    uploadId: z.string(),
+    quality: renderSpecSchema.shape.quality.default('720p'),
+    fps: renderSpecSchema.shape.fps.default(30),
+    presetSeconds: renderSpecSchema.shape.presetSeconds.default(20).openapi({
+      description: 'How long each preset is shown',
+    }),
+    presets: selectionSchema.prefault({ mode: 'random' }).openapi({
+      description: 'Random presets, optionally filtered, or a list of ids to show in order',
+    }),
+  })
+  .openapi('CreateRender');
+
+const presetIds = z.array(presetSchema.shape.id).max(500);
+export const retrySchema = z
+  .object({
+    keep: presetIds.optional().openapi({ description: 'Keep these, replace the others' }),
+    drop: presetIds.optional().openapi({ description: 'Replace these, keep the others' }),
+  })
+  .openapi('Retry', { description: 'Leave both out to replace every preset' });
+
+export const renderSchema = z
+  .object({
+    id: z.string(),
+    uploadId: z.string(),
+    status: z.enum(['queued', 'rendering', 'done', 'failed']),
+    queuePosition: z.number().int().nullable().openapi({ description: 'How many are ahead of it' }),
+    quality: renderSpecSchema.shape.quality,
+    fps: renderSpecSchema.shape.fps,
+    presetSeconds: z.number(),
+    durationSeconds: z.number().nullable(),
+    presets: z
+      .array(z.object({ id: z.string(), name: z.string().nullable(), startSeconds: z.number() }))
+      .nullable()
+      .openapi({ description: 'In the order shown. Null until rendering starts' }),
+    credits: z.number().int().openapi({ description: 'What it cost' }),
+    error: z.object({ code: z.string(), message: z.string() }).nullable(),
+    videoUrl: z.url().nullable().openapi({ description: 'Works for an hour, then ask again' }),
+    createdAt: time,
+    expiresAt: time.nullable().openapi({ description: 'When the video gets deleted' }),
+  })
+  .openapi('Render');
+
+export const presetViewSchema = presetSchema
+  .omit({ path: true })
+  .extend({ thumbnailUrl: z.string() })
+  .openapi('Preset');
+
+export const presetQuerySchema = z.object({
+  category: z.string().optional().openapi({ description: 'One or more, separated by commas' }),
+  search: presetFilterSchema.shape.search,
+  offset: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+export const toPresetView = ({ path: _, ...preset }: Preset) => ({
+  ...preset,
+  thumbnailUrl: `/v1/presets/${preset.id}/thumbnail.jpg`,
+});
+
+const iso = (ms: number) => new Date(ms).toISOString();
+
+export function toRenderView(service: RenderService, render: Render): z.infer<typeof renderSchema> {
+  const { spec } = render;
+  return {
+    id: render.id,
+    uploadId: render.uploadId,
+    status: render.status,
+    queuePosition: service.queuePosition(render),
+    ...spec,
+    durationSeconds: render.durationSeconds,
+    presets:
+      render.presets?.map((id, i) => ({
+        id,
+        name: service.catalog.get(id)?.name ?? null,
+        startSeconds: i * spec.presetSeconds,
+      })) ?? null,
+    credits: render.credits,
+    error: render.error,
+    videoUrl: service.videoUrl(render),
+    createdAt: iso(render.createdAt),
+    expiresAt: render.expiresAt === null ? null : iso(render.expiresAt),
+  };
+}

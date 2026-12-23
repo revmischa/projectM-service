@@ -49,8 +49,10 @@ const MIGRATIONS = [
      id TEXT PRIMARY KEY,
      key_hash TEXT NOT NULL UNIQUE,
      credits INTEGER NOT NULL DEFAULT 0 CHECK (credits >= 0),
+     ip TEXT NOT NULL,
      created_at INTEGER NOT NULL
    ) STRICT;
+   CREATE INDEX accounts_by_ip ON accounts (ip, created_at);
    CREATE TABLE credit_entries (
      -- Doubles as protection against applying the same thing twice.
      reference TEXT PRIMARY KEY,
@@ -148,8 +150,15 @@ export class Store {
 
   // Accounts
 
-  createAccount(id: string, keyHash: string, now: number): void {
-    this.#run('INSERT INTO accounts (id, key_hash, created_at) VALUES (?, ?, ?)', id, keyHash, now);
+  createAccount(account: { id: string; keyHash: string; ip: string; createdAt: number }): void {
+    this.#run(
+      'INSERT INTO accounts (id, key_hash, ip, created_at) VALUES (?, ?, ?, ?)',
+      ...[account.id, account.keyHash, account.ip, account.createdAt],
+    );
+  }
+
+  accountsSince(ip: string, since: number): number {
+    return this.#count('accounts WHERE ip = ? AND created_at > ?', ip, since);
   }
 
   accountByKeyHash(keyHash: string): Account | undefined {
