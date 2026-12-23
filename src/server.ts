@@ -63,7 +63,7 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
     presetPath: (path) => join(presets, 'pack', path),
     workDir: join(config.dataDir, 'work'),
   });
-  worker.recover();
+  await worker.recover();
   const stopping = new AbortController();
   const working = worker.run(stopping.signal);
   const cleaning = setInterval(() => {

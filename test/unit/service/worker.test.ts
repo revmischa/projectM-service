@@ -1,4 +1,4 @@
-import { readdir } from 'node:fs/promises';
+import { mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
@@ -89,10 +89,12 @@ describe('Worker', () => {
   it('starts over once after a crash, then gives up and refunds', async () => {
     const renderId = await start(PAID_SPEC);
     h.store.claimRender();
-    h.worker.recover();
+    await mkdir(join(h.dir, 'work/job-old'), { recursive: true });
+    await h.worker.recover();
     expect(fresh(renderId).status).toBe('queued');
+    expect(await readdir(h.dir)).not.toContain('work');
     h.store.claimRender();
-    h.worker.recover();
+    await h.worker.recover();
     expect(fresh(renderId).status).toBe('failed');
     expect(credits()).toBe(5);
   });
