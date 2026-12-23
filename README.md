@@ -84,7 +84,7 @@ pack is updated. Two lists of id to reason keep presets out of the service:
 - `presets/removed.json` is edited by hand, for authors who ask and for anything unsuitable.
 - `presets/screened-out.json` is written by `pnpm presets:screen`. It renders 8 seconds of every
   preset to find the ones that crash, stay black or white, or don't move, and saves a thumbnail of
-  the rest to `data/presets/thumbnails`. That takes a couple of hours and picks up where it stopped.
+  the rest to `data/presets/thumbnails`. That takes about an hour on 24 threads and picks up where it stopped.
 
 ## Development
 
