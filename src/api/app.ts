@@ -154,7 +154,13 @@ export function createApp({ service, payments, clientIp, log }: AppOptions) {
       if (!result.success) throw new ServiceError('invalid_request', z.prettifyError(result.error));
     },
   });
-  app.use(secureHeaders({ crossOriginResourcePolicy: 'same-origin' }));
+  app.use(
+    secureHeaders({
+      crossOriginResourcePolicy: 'same-origin',
+      // Once files are in a bucket, its address goes in connectSrc and mediaSrc.
+      contentSecurityPolicy: { defaultSrc: ["'self'"], frameAncestors: ["'none'"] },
+    }),
+  );
   const limit = bodyLimit({
     maxSize: 1024 * 1024,
     onError: () => {

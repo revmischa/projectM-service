@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { ServiceError } from '../service/errors.ts';
@@ -28,6 +29,11 @@ export function fileRoutes(storage: LocalStorage, now: () => number = Date.now) 
         'content-disposition': `inline; filename="${request.extra}"`,
       });
     });
+}
+
+/** The website. */
+export function pageRoutes() {
+  return new Hono().get('/*', serveStatic({ root: join(import.meta.dirname, '../../public') }));
 }
 
 export function thumbnailRoutes(catalog: PresetCatalog, dir: string) {

@@ -18,6 +18,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --project unit --coverage",
     "renderer:build": "docker build -t projectm-renderer renderer",
+    "test:web": "vitest run --project web",
     "test:render": "vitest run --project render",
     "render": "node scripts/render.ts",
     "presets:fetch": "scripts/fetch-presets.sh",
@@ -34,6 +35,7 @@
     "@biomejs/biome": "^2.6.11",
     "@types/node": "^24.19.5",
     "@vitest/coverage-v8": "^5.1.2",
+    "playwright-core": "^1.66.1",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
