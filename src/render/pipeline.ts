@@ -68,7 +68,10 @@ export function renderArgv(options: PipelineOptions): Argv {
     ...`! video/x-raw,width=${width},height=${height},framerate=${fps}/1`.split(' '),
     ...`! ${smallQueue} ! videoconvert !`.split(' '),
     ...encoder(maxKbps, fps, options.gpu),
-    ...'! h264parse ! mp4mux name=mux faststart=true ! filesink'.split(' '),
+    ...'! h264parse ! mp4mux name=mux faststart=true'.split(' '),
+    // Holds the whole video until the end. The default is in /tmp, which is small.
+    `faststart-file=${options.output}.partial`,
+    ...['!', 'filesink'],
     `location=${options.output}`,
   ];
 }

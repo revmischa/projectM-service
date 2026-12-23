@@ -9,6 +9,11 @@ import type { RenderSpec } from '../../src/render/spec.ts';
 import { parseProbe } from '../../src/render/verify.ts';
 
 const sandbox = new DockerSandbox({ image: process.env.RENDERER_IMAGE ?? 'projectm-renderer' });
+/** For checking that nothing puts the video in /tmp, where a long one doesn't fit. */
+const tinyTmp = new DockerSandbox({
+  image: process.env.RENDERER_IMAGE ?? 'projectm-renderer',
+  tmpMb: 0.1,
+});
 const preset = (name: string) => join(import.meta.dirname, 'presets', `${name}.milk`);
 const spec: RenderSpec = { quality: '720p', fps: 30, presetSeconds: 3 };
 
@@ -48,7 +53,7 @@ async function colorAt(video: string, second: number): Promise<string | undefine
 describe.concurrent('renderVideo', () => {
   it('shows the presets in the given order for the given time', async () => {
     const outputPath = join(dir, 'order.mp4');
-    const result = await renderVideo(sandbox, {
+    const result = await renderVideo(tinyTmp, {
       audioPath: audio,
       choosePresets: () => [preset('green'), preset('blue'), preset('red')],
       outputPath,
