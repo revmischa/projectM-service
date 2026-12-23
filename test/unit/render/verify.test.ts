@@ -41,6 +41,7 @@ describe('checkPicture', () => {
 
   it.each([
     ['mostly black', frames(0, 1, 0, 1, 0, 80)],
+    ['mostly white', frames(0, 255, 250, 255, 250, 255)],
     ['mostly frozen', frames(0, 80, 80, 80, 80, 80)],
     ['no decodable frames', frames()],
   ])('reports %s', (problem, thumbnails) => {

@@ -17,7 +17,9 @@
     "test": "vitest run --project unit --coverage",
     "renderer:build": "docker build -t projectm-renderer renderer",
     "test:render": "vitest run --project render",
-    "render": "node scripts/render.ts"
+    "render": "node scripts/render.ts",
+    "presets:fetch": "scripts/fetch-presets.sh",
+    "presets:screen": "node scripts/screen-presets.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"
