@@ -1,7 +1,10 @@
 # Working in this repo
 
 `pnpm check` is the gate. It runs lint, types and unit tests in a few seconds, needs no network,
-Docker or credentials, and is exactly what CI runs. Run it before every commit.
+Docker or credentials, and is what CI runs first. Run it before every commit.
+
+After touching `renderer/` or `src/render/`, also run `pnpm test:render` (about 10 seconds once the
+image is built).
 
 ## Layout
 
@@ -16,6 +19,18 @@ Docker or credentials, and is exactly what CI runs. Run it before every commit.
   that needs compiling (enums, parameter properties, namespaces) is a type error.
 - Validate anything from outside with a zod schema at the boundary, then trust the type.
 - Uploads are hostile input. Never build a shell string: pass argument arrays to `spawn`.
+- Media tools only touch uploads through a `Sandbox`: no network, read-only root, always a timeout.
+- A finished render isn't trusted until `verify.ts` has checked it. The tools can exit 0 and still
+  write a broken file.
 - Coverage thresholds are in `vitest.config.ts`. Raise coverage, don't lower the threshold.
 - Keep pull requests small, and update the docs in the same change.
 - This repo is public. No secrets, account ids or personal details.
+
+## Renderer notes
+
+- The plugin plays a preset directory in name order. `renderVideo` numbers the files, which is how a
+  recorded preset sequence can be rendered again.
+- Two renders of the same job are not identical. projectM picks colors and transitions at random and
+  has no seed for them. Order and timing are exact.
+- `xvfb-run` isn't needed. The image renders through surfaceless EGL, on the CPU or an NVIDIA GPU.
+- `renderer/patches/` holds fixes that aren't upstream yet. Each `COPY` says what it is for.

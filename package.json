@@ -14,7 +14,10 @@
     "lint": "biome check --error-on-warnings .",
     "fix": "biome check --write .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --project unit --coverage"
+    "test": "vitest run --project unit --coverage",
+    "renderer:build": "docker build -t projectm-renderer renderer",
+    "test:render": "vitest run --project render",
+    "render": "node scripts/render.ts"
   },
   "dependencies": {
     "zod": "^4.6.7"

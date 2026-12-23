@@ -1,0 +1,170 @@
+import { copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { normalizeArgv, probeArgv, renderArgv, thumbnailArgv } from './pipeline.ts';
+import { type Mount, type Sandbox, SandboxTimeoutError } from './sandbox.ts';
+import { type RenderSpec, videoFormat } from './spec.ts';
+import { checkPicture, checkStreams, parseProbe } from './verify.ts';
+
+export type RenderErrorCode =
+  /** The upload has no audio we can decode. */
+  | 'bad_audio'
+  | 'audio_too_long'
+  /** The output looks broken because of the presets. Try others. */
+  | 'bad_picture'
+  | 'timeout'
+  | 'render_failed';
+
+export class RenderError extends Error {
+  override name = 'RenderError';
+  readonly code: RenderErrorCode;
+
+  constructor(code: RenderErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.code = code;
+  }
+}
+
+export interface RenderInput {
+  audioPath: string;
+  /** Preset files in the order to show them. Repeats from the start if the song outlasts them. */
+  presetPaths: string[];
+  outputPath: string;
+  spec: RenderSpec;
+  maxDurationSeconds: number;
+}
+
+export interface RenderResult {
+  durationSeconds: number;
+  renderSeconds: number;
+}
+
+const PREPARE_TIMEOUT_MS = 120_000;
+
+export async function renderVideo(sandbox: Sandbox, input: RenderInput): Promise<RenderResult> {
+  if (input.presetPaths.length === 0) throw new RenderError('render_failed', 'No presets given');
+
+  // Next to the output, so the finished file can be moved into place atomically.
+  const work = await mkdtemp(join(dirname(input.outputPath), '.render-'));
+  try {
+    const { wav, durationSeconds } = await prepareAudio(sandbox, input, work);
+    const presets = await copyPresets(input.presetPaths, work);
+
+    const started = performance.now();
+    const video = await render(sandbox, input, { work, wav, presets, durationSeconds });
+    const renderSeconds = (performance.now() - started) / 1000;
+
+    await verify(sandbox, input.spec, video, durationSeconds);
+    await rename(video, input.outputPath);
+    return { durationSeconds, renderSeconds };
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
+}
+
+async function prepareAudio(sandbox: Sandbox, input: RenderInput, work: string) {
+  const dir = join(work, 'audio');
+  await mkdir(dir);
+  const mounts: Mount[] = [
+    { host: input.audioPath, container: '/in/upload' },
+    { host: dir, container: '/out', writable: true },
+  ];
+  // Decode one second more than allowed, to tell "too long" from "exactly at the limit".
+  const argv = normalizeArgv('/in/upload', '/out/audio.wav', input.maxDurationSeconds + 1);
+  const decoded = await sandbox.run({ argv, mounts, timeoutMs: PREPARE_TIMEOUT_MS });
+  if (decoded.exitCode !== 0) {
+    throw new RenderError('bad_audio', 'Could not decode any audio', { cause: decoded.stderr });
+  }
+
+  const wav = join(dir, 'audio.wav');
+  const durationSeconds = (await probe(sandbox, wav)).format.duration ?? 0;
+  if (durationSeconds < 1) throw new RenderError('bad_audio', 'The audio is under a second long');
+  if (durationSeconds > input.maxDurationSeconds) {
+    throw new RenderError(
+      'audio_too_long',
+      `The audio is longer than ${input.maxDurationSeconds} seconds`,
+    );
+  }
+  return { wav, durationSeconds };
+}
+
+/** The plugin plays a directory in name order, so the names carry the sequence. */
+async function copyPresets(paths: string[], work: string): Promise<string> {
+  const dir = join(work, 'presets');
+  await mkdir(dir);
+  await Promise.all(
+    paths.map((path, i) => copyFile(path, join(dir, `${String(i).padStart(5, '0')}.milk`))),
+  );
+  return dir;
+}
+
+interface Prepared {
+  work: string;
+  wav: string;
+  presets: string;
+  durationSeconds: number;
+}
+
+async function render(sandbox: Sandbox, { spec, presetPaths }: RenderInput, files: Prepared) {
+  const dir = join(files.work, 'video');
+  await mkdir(dir);
+  const argv = renderArgv({
+    audio: '/in/audio.wav',
+    presetDir: '/in/presets',
+    output: '/out/video.mp4',
+    format: videoFormat(spec),
+    presetSeconds: presetPaths.length > 1 ? spec.presetSeconds : 0,
+    gpu: sandbox.gpu,
+  });
+  const mounts: Mount[] = [
+    { host: files.wav, container: '/in/audio.wav' },
+    { host: files.presets, container: '/in/presets' },
+    { host: dir, container: '/out', writable: true },
+  ];
+  const timeoutMs = renderTimeoutMs(spec, files.durationSeconds);
+  try {
+    const result = await sandbox.run({ argv, mounts, timeoutMs });
+    if (result.exitCode !== 0) {
+      throw new RenderError('render_failed', `Renderer exited with ${result.exitCode}`, {
+        cause: result.stderr,
+      });
+    }
+  } catch (error) {
+    if (!(error instanceof SandboxTimeoutError)) throw error;
+    throw new RenderError('timeout', 'Rendering took too long', { cause: error });
+  }
+  return join(dir, 'video.mp4');
+}
+
+/** Around four times what eight CPU threads need, so only a hang gets here. */
+export function renderTimeoutMs({ quality, fps }: RenderSpec, durationSeconds: number): number {
+  const perSecond = { '720p': 4, '1080p': 8, '4k': 32 }[quality] * (fps / 30);
+  return Math.round((120 + durationSeconds * perSecond) * 1000);
+}
+
+async function verify(sandbox: Sandbox, spec: RenderSpec, video: string, durationSeconds: number) {
+  const problems = checkStreams(await probe(sandbox, video), {
+    format: videoFormat(spec),
+    durationSeconds,
+  });
+  if (problems.length > 0) throw new RenderError('render_failed', problems.join('; '));
+
+  const thumbnails = await sandbox.run({
+    argv: thumbnailArgv('/in/file'),
+    mounts: [{ host: video, container: '/in/file' }],
+    timeoutMs: PREPARE_TIMEOUT_MS,
+  });
+  const defects = checkPicture(thumbnails.stdout);
+  if (defects.length > 0) throw new RenderError('bad_picture', defects.join('; '));
+}
+
+async function probe(sandbox: Sandbox, file: string) {
+  const { exitCode, stdout, stderr } = await sandbox.run({
+    argv: probeArgv('/in/file'),
+    mounts: [{ host: file, container: '/in/file' }],
+    timeoutMs: PREPARE_TIMEOUT_MS,
+  });
+  if (exitCode !== 0) {
+    throw new RenderError('render_failed', 'Could not read the file', { cause: stderr });
+  }
+  return parseProbe(stdout.toString());
+}

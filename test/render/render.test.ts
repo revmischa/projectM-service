@@ -1,0 +1,127 @@
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { probeArgv } from '../../src/render/pipeline.ts';
+import { renderVideo } from '../../src/render/render.ts';
+import { DockerSandbox, SandboxTimeoutError } from '../../src/render/sandbox.ts';
+import type { RenderSpec } from '../../src/render/spec.ts';
+import { parseProbe } from '../../src/render/verify.ts';
+
+const sandbox = new DockerSandbox({ image: process.env.RENDERER_IMAGE ?? 'projectm-renderer' });
+const preset = (name: string) => join(import.meta.dirname, 'presets', `${name}.milk`);
+const spec: RenderSpec = { quality: '720p', fps: 30, presetSeconds: 3 };
+
+let dir: string;
+let audio: string;
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'render-test-'));
+  // The name checks that nothing on the way treats it as shell or CSV.
+  audio = join(dir, `it's a "song", $(live) .mp3`);
+  const made = await sandbox.run({
+    argv: [
+      ...(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=110:duration=9'] as const),
+      ...['-af', 'tremolo=f=2:d=0.9', '-ac', '1', '-f', 'mp3', '-'],
+    ],
+    mounts: [],
+    timeoutMs: 30_000,
+  });
+  await writeFile(audio, made.stdout);
+});
+afterAll(() => rm(dir, { recursive: true, force: true }));
+
+/** Which of red, green and blue is strongest at a given second. */
+async function colorAt(video: string, second: number): Promise<string | undefined> {
+  const { stdout } = await sandbox.run({
+    argv: [
+      ...(['ffmpeg', '-v', 'error', '-ss', String(second), '-i', '/in/video'] as const),
+      ...['-frames:v', '1', '-vf', 'scale=1:1,format=rgb24', '-f', 'rawvideo', '-'],
+    ],
+    mounts: [{ host: video, container: '/in/video' }],
+    timeoutMs: 30_000,
+  });
+  const strongest = [...stdout].indexOf(Math.max(...stdout));
+  return ['red', 'green', 'blue'][strongest];
+}
+
+describe.concurrent('renderVideo', () => {
+  it('shows the presets in the given order for the given time', async () => {
+    const outputPath = join(dir, 'order.mp4');
+    const result = await renderVideo(sandbox, {
+      audioPath: audio,
+      presetPaths: [preset('green'), preset('blue'), preset('red')],
+      outputPath,
+      spec,
+      maxDurationSeconds: 60,
+    });
+
+    expect(result.durationSeconds).toBeCloseTo(9, 0);
+    const colors = await Promise.all([2, 5, 8].map((second) => colorAt(outputPath, second)));
+    expect(colors).toEqual(['green', 'blue', 'red']);
+  });
+
+  it('shows a single preset for the whole song', async () => {
+    const outputPath = join(dir, 'single.mp4');
+    await renderVideo(sandbox, {
+      audioPath: audio,
+      presetPaths: [preset('blue')],
+      outputPath,
+      spec: { ...spec, fps: 60 },
+      maxDurationSeconds: 60,
+    });
+
+    expect(await Promise.all([1, 4, 8].map((s) => colorAt(outputPath, s)))).toEqual([
+      'blue',
+      'blue',
+      'blue',
+    ]);
+    const probed = await sandbox.run({
+      argv: probeArgv('/in/video'),
+      mounts: [{ host: outputPath, container: '/in/video' }],
+      timeoutMs: 30_000,
+    });
+    const streams = parseProbe(probed.stdout.toString()).streams;
+    expect(streams.map((s) => s.codec_name).sort()).toEqual(['aac', 'h264']);
+  });
+
+  it('refuses audio over the limit', async () => {
+    const input = { audioPath: audio, presetPaths: [preset('red')], spec, maxDurationSeconds: 5 };
+    await expect(
+      renderVideo(sandbox, { ...input, outputPath: join(dir, 'long.mp4') }),
+    ).rejects.toMatchObject({ code: 'audio_too_long' });
+  });
+
+  it('refuses a file that is not audio and leaves nothing behind', async () => {
+    const input = { presetPaths: [preset('red')], spec, maxDurationSeconds: 60 };
+    const junk = await mkdtemp(join(dir, 'junk-'));
+    await expect(
+      renderVideo(sandbox, {
+        ...input,
+        audioPath: preset('red'),
+        outputPath: join(junk, 'out.mp4'),
+      }),
+    ).rejects.toMatchObject({ code: 'bad_audio' });
+    expect(await readdir(junk)).toEqual([]);
+  });
+});
+
+describe.concurrent('DockerSandbox', () => {
+  it('has no network and a read-only root', async () => {
+    const { stdout } = await sandbox.run({
+      argv: ['sh', '-c', 'ls /sys/class/net; touch /opt/x 2>/dev/null || echo read-only; id -u'],
+      mounts: [],
+      timeoutMs: 30_000,
+    });
+    expect(stdout.toString().trim().split('\n')).toEqual([
+      'lo',
+      'read-only',
+      String(process.getuid?.()),
+    ]);
+  });
+
+  it('kills a command that hangs', async () => {
+    const hang = sandbox.run({ argv: ['sleep', '60'], mounts: [], timeoutMs: 1500 });
+    await expect(hang).rejects.toThrow(SandboxTimeoutError);
+  });
+});
