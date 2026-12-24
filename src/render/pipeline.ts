@@ -1,0 +1,91 @@
+import type { VideoFormat } from './spec.ts';
+
+type Argv = [string, ...string[]];
+
+/** Everything the plugin reads is 16-bit stereo at this rate. */
+const SAMPLE_RATE = 44_100;
+const KEYFRAME_SECONDS = 2;
+
+/** Decodes the first audio stream of whatever was uploaded to a plain WAV. */
+export function normalizeArgv(input: string, output: string, maxSeconds: number): Argv {
+  return [
+    'ffmpeg',
+    ...['-nostdin', '-v', 'error'],
+    // Playlists and the like could otherwise point at other files.
+    ...['-protocol_whitelist', 'file', '-i', input],
+    ...['-map', '0:a:0', '-map_metadata', '-1', '-t', String(maxSeconds)],
+    ...['-ac', '2', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le', '-f', 'wav', output],
+  ];
+}
+
+export function probeArgv(file: string): Argv {
+  const entries = 'format=duration:stream=codec_type,codec_name,width,height,nb_frames';
+  return ['ffprobe', '-v', 'error', '-show_entries', entries, '-of', 'json', file];
+}
+
+/** Dumps every keyframe as a tiny grayscale image to look for black or frozen video. */
+export const THUMBNAIL_BYTES = 64 * 36;
+export function thumbnailArgv(file: string): Argv {
+  return [
+    'ffmpeg',
+    ...['-nostdin', '-v', 'error', '-skip_frame', 'nokey', '-i', file],
+    ...['-an', '-fps_mode', 'passthrough', '-vf', 'scale=64:36,format=gray', '-f', 'rawvideo', '-'],
+  ];
+}
+
+export interface PipelineOptions {
+  audio: string;
+  presetDir: string;
+  output: string;
+  format: VideoFormat;
+  /** Zero never switches. */
+  presetSeconds: number;
+  gpu: boolean;
+}
+
+export function renderArgv(options: PipelineOptions): Argv {
+  const { width, height, fps, maxKbps } = options.format;
+  // The encoder holds back seconds of video, so the audio needs room to wait.
+  const unboundedQueue = 'queue max-size-buffers=0 max-size-bytes=0 max-size-time=0';
+  const smallQueue = 'queue max-size-buffers=4 max-size-bytes=0 max-size-time=0';
+  const softCut = Math.min(3, options.presetSeconds / 3);
+
+  return [
+    'gst-launch-1.0',
+    '-q',
+    ...`filesrc location=${options.audio} ! wavparse ! tee name=audio`.split(' '),
+    ...`audio. ! ${unboundedQueue} ! audioconvert ! avenc_aac bitrate=192000 ! aacparse ! mux.`.split(
+      ' ',
+    ),
+    ...`audio. ! ${unboundedQueue} ! audioconvert ! projectm`.split(' '),
+    `preset=${options.presetDir}`,
+    'texture-dir=/opt/projectm/textures',
+    'enable-playlist=true',
+    'shuffle-presets=false',
+    `preset-duration=${options.presetSeconds}`,
+    `soft-cut-duration=${softCut}`,
+    'mesh-size=64,36',
+    ...`! video/x-raw,width=${width},height=${height},framerate=${fps}/1`.split(' '),
+    ...`! ${smallQueue} ! videoconvert !`.split(' '),
+    ...encoder(maxKbps, fps, options.gpu),
+    ...'! h264parse ! mp4mux name=mux faststart=true ! filesink'.split(' '),
+    `location=${options.output}`,
+  ];
+}
+
+function encoder(maxKbps: number, fps: number, gpu: boolean): string[] {
+  const gop = fps * KEYFRAME_SECONDS;
+  // Constant quality with a ceiling: some presets are close to noise and would
+  // otherwise run to hundreds of megabits.
+  return gpu
+    ? [
+        ...['nvh264enc', 'preset=hq', 'rc-mode=vbr', 'const-quality=23', `gop-size=${gop}`],
+        ...[`bitrate=${Math.round((maxKbps * 2) / 3)}`, `max-bitrate=${maxKbps}`],
+        ...['!', 'video/x-h264,profile=high'],
+      ]
+    : [
+        ...['x264enc', 'speed-preset=veryfast', 'pass=qual', 'quantizer=20'],
+        ...[`key-int-max=${gop}`, `bitrate=${maxKbps}`, 'vbv-buf-capacity=2000'],
+        ...['!', 'video/x-h264,profile=high'],
+      ];
+}

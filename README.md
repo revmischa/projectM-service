@@ -6,6 +6,20 @@ visualizing it.
 This is being rebuilt from scratch. The 2024 prototype (a Rust Lambda deployed with CDK) is in the
 git history before this commit.
 
+## Render a video
+
+Needs Docker. The first image build takes a few minutes.
+
+```shell
+pnpm install
+pnpm renderer:build
+pnpm render song.mp3 video.mp4 --quality 1080p --preset one.milk --preset two.milk
+```
+
+Presets are shown in the order given, 15 seconds each by default (`--preset-seconds`), starting over
+if the song is longer. The [Cream of the Crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop)
+pack has about 9,800. `--gpu` renders on an NVIDIA GPU and needs the NVIDIA container toolkit.
+
 ## Development
 
 Needs Node 24 and pnpm (`corepack enable`).
@@ -14,6 +28,7 @@ Needs Node 24 and pnpm (`corepack enable`).
 pnpm install
 pnpm check   # lint, types and unit tests; CI runs the same command
 pnpm fix     # apply formatting and safe lint fixes
+pnpm test:render   # renders real videos, needs the image from pnpm renderer:build
 ```
 
 Conventions for people and coding agents are in [AGENTS.md](AGENTS.md).
