@@ -59,7 +59,7 @@ const BUSY_TIMEOUT_MS = 5000;
  * before this one keeps running for a moment during a deploy, so a migration may
  * only add things, and new columns are nullable or have a default.
  */
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `CREATE TABLE accounts (
      id TEXT PRIMARY KEY,
      key_hash TEXT NOT NULL UNIQUE,
@@ -124,6 +124,20 @@ const MIGRATIONS = [
   `ALTER TABLE renders ADD COLUMN owner TEXT;
    ALTER TABLE renders ADD COLUMN lease_until INTEGER;
    UPDATE renders SET owner = '', lease_until = 0 WHERE status = 'rendering';`,
+  // Each time something was rendered, for the limits on that. Replaces renders.tries, which
+  // didn't say when. The ones so far get the best guess.
+  `CREATE TABLE render_tries (
+     id INTEGER PRIMARY KEY,
+     render_id TEXT NOT NULL REFERENCES renders (id),
+     started_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX render_tries_by_time ON render_tries (started_at);
+   CREATE INDEX render_tries_by_render ON render_tries (render_id);
+   WITH RECURSIVE numbers (n) AS (
+     SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < (SELECT max(tries) FROM renders)
+   )
+   INSERT INTO render_tries (render_id, started_at)
+     SELECT renders.id, coalesce(finished_at, created_at) FROM renders JOIN numbers ON n <= tries;`,
 ];
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
@@ -160,16 +174,21 @@ export class Store {
   /**
    * The file remembers this mode, so it is only switched once. SQLite doesn't wait
    * for others while switching, so two processes creating a database need the loop.
+   * Where WAL doesn't work, SQLite may also just stay in the old mode without an error.
    */
   #useWal(): void {
     const deadline = Date.now() + BUSY_TIMEOUT_MS;
     while (this.#get('PRAGMA journal_mode')?.journal_mode !== 'wal') {
+      let failure: unknown;
       try {
-        this.#db.exec('PRAGMA journal_mode = WAL');
+        if (this.#get('PRAGMA journal_mode = WAL')?.journal_mode === 'wal') return;
       } catch (error) {
-        if (Date.now() > deadline) throw error;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        failure = error;
       }
+      if (Date.now() > deadline) {
+        throw failure ?? new Error('The database needs WAL, which does not work on this disk');
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
   }
 
@@ -378,14 +397,18 @@ export class Store {
     return this.#count(`uploads WHERE ${column} = ? AND created_at > ?`, value, since);
   }
 
-  /** Uploads past their time that nothing in the queue still needs. */
-  staleUploads(created: { usedBefore: number; unusedBefore: number }): string[] {
+  /**
+   * Marks uploads as deleted that are past their time and that nothing in the queue still needs.
+   * Their files have to go after this, so that no new render can take one of them.
+   */
+  deleteStaleUploads(created: { usedBefore: number; unusedBefore: number }, now: number): string[] {
     return this.#all(
-      `SELECT id FROM uploads WHERE deleted_at IS NULL AND (
+      `UPDATE uploads SET deleted_at = ? WHERE deleted_at IS NULL AND (
          (created_at < ? AND NOT EXISTS (
            SELECT 1 FROM renders WHERE upload_id = uploads.id AND status IN ('queued', 'rendering')))
-         OR (created_at < ? AND NOT EXISTS (SELECT 1 FROM renders WHERE upload_id = uploads.id)))`,
-      ...[created.usedBefore, created.unusedBefore],
+         OR (created_at < ? AND NOT EXISTS (SELECT 1 FROM renders WHERE upload_id = uploads.id)))
+       RETURNING id`,
+      ...[now, created.usedBefore, created.unusedBefore],
     ).map((row) => String(row.id));
   }
 
@@ -454,14 +477,17 @@ export class Store {
     return this.#count("renders WHERE status = 'queued'");
   }
 
-  /** How often something was or will be rendered. A file that couldn't be read doesn't count. */
-  renderTriesSince(since: number): number {
-    const row = this.#get(
-      `SELECT coalesce(sum(CASE status WHEN 'failed' THEN tries ELSE max(tries, 1) END), 0) AS n
-       FROM renders WHERE created_at > ?`,
-      since,
+  /** How often something was rendered. A file that couldn't be read doesn't count. */
+  triesSince(since: number): number {
+    return this.#count('render_tries WHERE started_at >= ?', since);
+  }
+
+  /** Renders that are sure to need another try. */
+  rendersBeforeTry(): number {
+    return this.#count(
+      `renders WHERE status = 'queued' OR (status = 'rendering'
+         AND NOT EXISTS (SELECT 1 FROM render_tries WHERE render_id = renders.id))`,
     );
-    return Number(row?.n);
   }
 
   /** Not counting the ones that were our fault or that were canceled. */
@@ -469,7 +495,7 @@ export class Store {
     const [column, value] = whose(by);
     return this.#count(
       `renders WHERE ${column} = ? AND status = 'failed' AND created_at > ?
-         AND json_extract(error, '$.code') NOT IN ('internal', 'canceled')`,
+         AND json_extract(error, '$.code') NOT IN ('internal', 'canceled', 'busy')`,
       ...[value, since],
     );
   }
@@ -511,8 +537,8 @@ export class Store {
   }
 
   /** Changes a render if the owner still has it, and returns whether it did. */
-  #updateOwned(id: string, owner: string, set: string, ...values: SQLInputValue[]): boolean {
-    const sql = `UPDATE renders SET ${set} WHERE id = ? AND owner = ? AND status = 'rendering'`;
+  #updateOwned(id: string, owner: string | null, set: string, ...values: SQLInputValue[]): boolean {
+    const sql = `UPDATE renders SET ${set} WHERE id = ? AND owner IS ? AND status = 'rendering'`;
     return this.#run(sql, ...values, id, owner) > 0;
   }
 
@@ -521,9 +547,20 @@ export class Store {
   }
 
   /** Called right before each time it is rendered. */
-  setPresets(id: string, owner: string, presets: string[], durationSeconds: number): boolean {
-    const set = 'presets = ?, duration_seconds = ?, tries = tries + 1';
-    return this.#updateOwned(id, owner, set, JSON.stringify(presets), durationSeconds);
+  startTry(
+    id: string,
+    owner: string,
+    { presets, durationSeconds }: { presets: string[]; durationSeconds: number },
+    now: number,
+  ): boolean {
+    return this.transaction(() => {
+      const set = 'presets = ?, duration_seconds = ?';
+      if (!this.#updateOwned(id, owner, set, JSON.stringify(presets), durationSeconds)) {
+        return false;
+      }
+      this.#run('INSERT INTO render_tries (render_id, started_at) VALUES (?, ?)', id, now);
+      return true;
+    });
   }
 
   finishRender(id: string, owner: string, now: number, expiresAt: number): boolean {
@@ -532,7 +569,7 @@ export class Store {
   }
 
   /** Marks it failed and gives the credits back. */
-  failRender(render: Render, owner: string, error: RenderFailure, now: number): boolean {
+  failRender(render: Render, owner: string | null, error: RenderFailure, now: number): boolean {
     return this.transaction(() => {
       const set = "status = 'failed', error = ?, finished_at = ?";
       if (!this.#updateOwned(render.id, owner, set, JSON.stringify(error), now)) return false;
@@ -560,7 +597,11 @@ export class Store {
   }
 
   /** Puts it back in the queue. An attempt that was only interrupted doesn't count. */
-  requeueRender(id: string, owner: string, { countAttempt }: { countAttempt: boolean }): boolean {
+  requeueRender(
+    id: string,
+    owner: string | null,
+    { countAttempt }: { countAttempt: boolean },
+  ): boolean {
     const attempts = countAttempt ? 'attempts' : 'attempts - 1';
     return this.#updateOwned(id, owner, `status = 'queued', attempts = ${attempts}`);
   }
@@ -570,14 +611,18 @@ export class Store {
    * have been tried often enough. Returns the ones it found.
    */
   releaseAbandoned(now: number, maxAttempts: number, error: RenderFailure): Render[] {
+    // The version before leases doesn't set one, or an owner.
     const abandoned = () =>
-      this.#all(`SELECT * FROM renders WHERE status = 'rendering' AND lease_until < ?`, now);
+      this.#all(
+        `SELECT * FROM renders WHERE status = 'rendering' AND coalesce(lease_until, 0) < ?`,
+        now,
+      );
     if (abandoned().length === 0) return [];
     // Again under the lock, since another worker may be doing the same.
     return this.transaction(() =>
       abandoned().map((row) => {
         const render = toRender(row);
-        const owner = String(row.owner);
+        const owner = row.owner === null ? null : String(row.owner);
         if (render.attempts >= maxAttempts) this.failRender(render, owner, error, now);
         else this.requeueRender(render.id, owner, { countAttempt: true });
         return render;

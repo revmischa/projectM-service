@@ -3,6 +3,7 @@ import type { PaymentEvent, Purchase } from '../payments/payments.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import type { RenderSpec } from '../render/spec.ts';
 import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
+import { RenderBudget } from './budget.ts';
 import { ServiceError } from './errors.ts';
 import { type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
 import type { Account, Render, Store } from './store.ts';
@@ -52,8 +53,7 @@ export interface RenderServiceOptions {
   catalog: PresetCatalog;
   /** Given to the first account from an IP address each day. */
   startingCredits?: number;
-  /** Everyone's renders together, to put a limit on what a day can cost. */
-  maxRendersPerDay?: number | undefined;
+  budget?: RenderBudget;
   creditsForSale?: boolean;
   now?: () => number;
 }
@@ -65,7 +65,7 @@ export class RenderService {
   readonly #storage: Storage;
   readonly creditsForSale: boolean;
   readonly #startingCredits: number;
-  readonly #maxRendersPerDay: number;
+  readonly #budget: RenderBudget;
   readonly #now: () => number;
 
   constructor(options: RenderServiceOptions) {
@@ -74,7 +74,7 @@ export class RenderService {
     this.#storage = options.storage;
     this.creditsForSale = options.creditsForSale ?? false;
     this.#startingCredits = options.startingCredits ?? 0;
-    this.#maxRendersPerDay = options.maxRendersPerDay ?? Number.POSITIVE_INFINITY;
+    this.#budget = options.budget ?? new RenderBudget(options.store);
     this.#now = options.now ?? Date.now;
   }
 
@@ -149,12 +149,7 @@ export class RenderService {
     const repeated = this.#findRepeat(account, idempotencyKey);
     if (repeated) return repeated;
 
-    if (!this.#store.upload(request.uploadId, account.id)) {
-      throw new ServiceError(
-        'not_found',
-        'No such upload, or it has been deleted. Upload it again',
-      );
-    }
+    this.#checkUpload(account, request.uploadId);
     if (!(await this.#storage.exists(uploadKey(request.uploadId)))) {
       throw new ServiceError('upload_missing', 'PUT the file to the upload URL first');
     }
@@ -166,6 +161,8 @@ export class RenderService {
       // Again, since another request may have got here while the file was checked.
       const raced = this.#findRepeat(account, idempotencyKey);
       if (raced) return raced;
+      // The upload may be gone too, on its own or with the whole account.
+      this.#checkUpload(account, request.uploadId);
       this.#checkLimits(account.id, ip, credits);
       const createdAt = this.#now();
       this.#store.createRender({
@@ -182,6 +179,15 @@ export class RenderService {
     return key ? this.#store.renderByIdempotencyKey(account.id, key) : undefined;
   }
 
+  #checkUpload(account: Account, id: string): void {
+    if (!this.#store.upload(id, account.id)) {
+      throw new ServiceError(
+        'not_found',
+        'No such upload, or it has been deleted. Upload it again',
+      );
+    }
+  }
+
   #checkSelection(selection: PresetSelection): void {
     if (selection.mode === 'list') {
       const unknown = selection.ids.filter((id) => !this.catalog.get(id));
@@ -195,9 +201,8 @@ export class RenderService {
 
   #checkLimits(accountId: string, ip: string, credits: number): void {
     const since = this.#now() - DAY_MS;
-    if (this.#store.renderTriesSince(since) >= this.#maxRendersPerDay) {
-      throw new ServiceError('busy', 'We have reached our limit for today. Try again tomorrow');
-    }
+    const refusal = this.#budget.refusal(this.#now(), this.#store.rendersBeforeTry());
+    if (refusal) throw new ServiceError('busy', refusal);
     if (
       this.#store.failedRendersSince({ accountId }, since) >= FAILED_RENDERS_PER_DAY ||
       this.#store.failedRendersSince({ ip }, since) >= FAILED_RENDERS_PER_DAY_PER_IP
@@ -293,10 +298,12 @@ export class RenderService {
     if (!this.#store.upload(id, account.id)) {
       throw new ServiceError('not_found', 'No such upload, or it has been deleted already');
     }
-    if (this.#store.isUploadInUse(id)) {
-      throw new ServiceError('conflict', 'A video is being made from it. Cancel that first');
-    }
-    this.#store.markUploadDeleted(id, this.#now());
+    this.#store.transaction(() => {
+      if (this.#store.isUploadInUse(id)) {
+        throw new ServiceError('conflict', 'A video is being made from it. Cancel that first');
+      }
+      this.#store.markUploadDeleted(id, this.#now());
+    });
     await this.#storage.delete(uploadKey(id));
   }
 
@@ -338,13 +345,13 @@ export class RenderService {
       await this.#storage.delete(videoKey(id));
       this.#store.markVideoDeleted(id);
     }
-    const stale = this.#store.staleUploads({
+    const created = {
       usedBefore: now - KEEP_UPLOAD_MS,
       unusedBefore: now - KEEP_UNUSED_UPLOAD_MS,
-    });
-    for (const id of stale) {
+    };
+    // A file that is left when this gets interrupted belongs to nothing, so it goes below.
+    for (const id of this.#store.deleteStaleUploads(created, now)) {
       await this.#storage.delete(uploadKey(id));
-      this.#store.markUploadDeleted(id, now);
     }
     await this.#storage.deleteLeftovers(
       (key) => this.#store.isFileKnown(key),

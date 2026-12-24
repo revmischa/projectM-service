@@ -13,6 +13,7 @@ import { StripePayments } from './payments/stripe.ts';
 import { loadCatalog } from './presets/pack.ts';
 import { renderVideo } from './render/render.ts';
 import { type Sandbox, sandboxFor } from './render/sandbox.ts';
+import { RenderBudget } from './service/budget.ts';
 import { RenderService } from './service/service.ts';
 import { Store } from './service/store.ts';
 import { Worker } from './service/worker.ts';
@@ -45,10 +46,10 @@ export async function startServer(
     baseUrl: config.publicUrl,
     secret: config.linkSecret,
   });
+  const budget = new RenderBudget(store, config.renderLimits);
   const service = new RenderService({
-    ...{ store, storage, catalog },
+    ...{ store, storage, catalog, budget },
     startingCredits: config.startingCredits,
-    maxRendersPerDay: config.maxRendersPerDay,
     creditsForSale: config.payments !== 'off',
   });
 
@@ -76,7 +77,7 @@ export async function startServer(
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
   const worker = new Worker({
-    ...{ store, storage, catalog, log, ...times },
+    ...{ store, storage, catalog, budget, log, ...times },
     render: (input, job) => renderVideo(sandboxFor(sandbox, job), input),
     presetPath: (path) => join(presets, 'pack', path),
     workDir: join(config.dataDir, 'work'),

@@ -31,8 +31,10 @@ const envSchema = z.object({
   STRIPE_WEBHOOK_SECRET: z.string().startsWith('whsec_').optional(),
   /** Free credits for new accounts, once a day per IP address. For previews and trying things out. */
   STARTING_CREDITS: z.coerce.number().int().min(0).default(0),
-  /** Everyone's renders together. Set this wherever rendering costs money. */
+  /** Everyone's renders together, in any 24 hours. Set this wherever rendering costs money. */
   MAX_RENDERS_PER_DAY: z.coerce.number().int().min(0).optional(),
+  /** The same for a calendar month in UTC. */
+  MAX_RENDERS_PER_MONTH: z.coerce.number().int().min(0).optional(),
   /** Everyone's downloads together. Set this wherever sending data costs money. */
   MAX_DOWNLOAD_GB_PER_DAY: z.coerce.number().min(0).optional(),
 });
@@ -42,7 +44,9 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 export type Config = ReturnType<typeof loadConfig>;
 
 export function loadConfig(env: NodeJS.ProcessEnv) {
-  const values = envSchema.parse(env);
+  // `NAME=` in an env file means that it isn't set. As a number it would be 0.
+  const set = Object.entries(env).filter(([, value]) => value?.trim());
+  const values = envSchema.parse(Object.fromEntries(set));
   const { STRIPE_SECRET_KEY: secretKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = values;
   if (values.PAYMENTS === 'stripe' && !(secretKey && webhookSecret)) {
     throw new Error('PAYMENTS=stripe needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
@@ -66,7 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     linkSecret: values.LINK_SECRET ?? randomBytes(32).toString('hex'),
     proxies: values.PROXIES,
     startingCredits: values.STARTING_CREDITS,
-    maxRendersPerDay: values.MAX_RENDERS_PER_DAY,
+    renderLimits: { perDay: values.MAX_RENDERS_PER_DAY, perMonth: values.MAX_RENDERS_PER_MONTH },
     maxDownloadBytesPerDay:
       values.MAX_DOWNLOAD_GB_PER_DAY === undefined
         ? undefined
