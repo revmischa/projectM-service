@@ -38,6 +38,12 @@ curl -s -H "$auth" -H 'content-type: application/json' $api/v1/renders \
 curl -s -H "$auth" $api/v1/renders | jq '.renders[0]'   # has videoUrl once it is done
 ```
 
+Agents can use it over MCP at `/mcp`, with the same key:
+
+```shell
+claude mcp add --transport http projectm $api/mcp --header "$auth"
+```
+
 Everything is stored in `data/`. Settings are environment variables, listed in
 [`src/config.ts`](src/config.ts).
 

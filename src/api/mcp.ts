@@ -1,0 +1,150 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { z } from 'zod';
+import { CREDIT_PACK, type Payments } from '../payments/payments.ts';
+import { ServiceError } from '../service/errors.ts';
+import type { Caller, RenderService } from '../service/service.ts';
+import {
+  createRenderSchema,
+  presetQuerySchema,
+  retrySchema,
+  toPresetView,
+  toRenderView,
+} from './schemas.ts';
+
+const instructions = `Turns songs into projectM music visualization videos.
+Order: create_upload, PUT the audio file to the URL it returns, create_render, then get_render every
+few seconds until it is done. Results vary a lot, so offer to retry_render the parts the person
+doesn't like. Try things in 720p, which is free, before spending credits on 1080p or 4k.`;
+
+const idempotencyKey = z
+  .string()
+  .min(1)
+  .max(200)
+  .optional()
+  .describe('Any unique text. Repeating a call with the same key returns the first render');
+const renderId = z.string().describe('The id of a render');
+
+/** Answers one MCP request. There are no sessions, so any instance can take the next one. */
+export async function handleMcp(
+  request: Request,
+  { service, caller, payments }: { service: RenderService; caller: Caller; payments?: Payments },
+): Promise<Response> {
+  const { account } = caller;
+  const server = new McpServer({ name: 'projectm-service', version: '1' }, { instructions });
+  const view = (render: Parameters<typeof toRenderView>[1]) => toRenderView(service, render);
+  const reading = { annotations: { readOnlyHint: true } };
+
+  server.registerTool(
+    'get_account',
+    { description: 'Credits and free renders left today', ...reading },
+    () => answer(() => ({ ...account, freeRendersLeft: service.freeRendersLeft(account) })),
+  );
+  server.registerTool(
+    'create_upload',
+    { description: 'Get a URL to PUT an audio file to, as the raw request body' },
+    () => answer(() => service.createUpload(account)),
+  );
+  server.registerTool(
+    'search_presets',
+    {
+      description: `Find presets, the visual styles. Categories: ${service.catalog
+        .categories()
+        .map(({ name }) => name)
+        .join(', ')}`,
+      inputSchema: presetQuerySchema.shape,
+      ...reading,
+    },
+    ({ category, search, offset, limit }) =>
+      answer(() => {
+        const found = service.catalog.filter({ categories: category?.split(','), search });
+        const presets = found.slice(offset, offset + limit).map(toPresetView);
+        return { total: found.length, presets };
+      }),
+  );
+  server.registerTool(
+    'create_render',
+    {
+      description:
+        'Start making a video from an upload. 1080p, 4k and 60 fps cost credits, 720p at 30 fps is free',
+      inputSchema: { ...createRenderSchema.shape, idempotencyKey },
+    },
+    ({ uploadId, presets: selection, idempotencyKey: key, ...spec }) =>
+      answer(async () =>
+        view(
+          await service.createRender(
+            { ...caller, idempotencyKey: key },
+            { uploadId, spec, selection },
+          ),
+        ),
+      ),
+  );
+  server.registerTool(
+    'get_render',
+    {
+      description: 'Status of a video, the presets in it, and a download link once it is done',
+      inputSchema: { id: renderId },
+      ...reading,
+    },
+    ({ id }) => answer(() => view(service.getRender(account, id))),
+  );
+  server.registerTool(
+    'list_renders',
+    { description: 'The latest 50 videos, newest first', ...reading },
+    () => answer(() => ({ renders: service.listRenders(account, 50).map(view) })),
+  );
+  server.registerTool(
+    'retry_render',
+    {
+      description:
+        'Make a video again with other presets. Give `keep` or `drop` to replace only some. Costs the same as the first one',
+      inputSchema: { id: renderId, ...retrySchema.shape, idempotencyKey },
+    },
+    ({ id, keep, drop, idempotencyKey: key }) =>
+      answer(async () =>
+        view(await service.retryRender({ ...caller, idempotencyKey: key }, id, { keep, drop })),
+      ),
+  );
+  server.registerTool(
+    'delete_video',
+    {
+      description: 'Delete a finished video. This cannot be undone',
+      inputSchema: { id: renderId },
+      annotations: { destructiveHint: true },
+    },
+    ({ id }) =>
+      answer(async () => {
+        await service.deleteVideo(account, id);
+        return { deleted: id };
+      }),
+  );
+  if (payments) {
+    const price = `${CREDIT_PACK.credits} credits for $${CREDIT_PACK.usdCents / 100}`;
+    server.registerTool(
+      'buy_credits',
+      {
+        description: `Get a link to a page where a person can buy ${price}. Nothing is charged yet`,
+      },
+      () => answer(() => payments.createCheckout(account.id)),
+    );
+  }
+
+  const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
+  await server.connect(transport);
+  return transport.handleRequest(request);
+}
+
+/** Problems the agent can fix are part of the answer. Anything else stays out of it. */
+async function answer(work: () => object | Promise<object>) {
+  const text = (value: object) => [{ type: 'text' as const, text: JSON.stringify(value) }];
+  try {
+    return { content: text(await work()) };
+  } catch (error) {
+    const known = error instanceof ServiceError ? error : undefined;
+    const { code, message } = known ?? {
+      code: 'internal',
+      message: 'Something went wrong on our side',
+    };
+    return { content: text({ error: { code, message, details: known?.details } }), isError: true };
+  }
+}

@@ -9,6 +9,7 @@ import { ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
 import type { Account } from '../service/store.ts';
 import { llmsTxt } from './llms.ts';
+import { handleMcp } from './mcp.ts';
 import {
   accountSchema,
   checkoutSchema,
@@ -168,6 +169,7 @@ export function createApp({ service, payments, clientIp, log }: AppOptions) {
     },
   });
   app.use('/v1/*', limit);
+  app.use('/mcp', limit);
   app.use('/webhooks/*', limit);
   app.onError((error, c) => {
     if (error instanceof ServiceError) {
@@ -202,6 +204,7 @@ export function createApp({ service, payments, clientIp, log }: AppOptions) {
     '/v1/uploads',
     '/v1/renders',
     '/v1/renders/*',
+    '/mcp',
   ]) {
     app.use(path, authenticate);
   }
@@ -275,6 +278,9 @@ export function createApp({ service, payments, clientIp, log }: AppOptions) {
     type: 'http',
     scheme: 'bearer',
   });
+  app.post('/mcp', (c) =>
+    handleMcp(c.req.raw, { service, caller: caller(c), ...(payments ? { payments } : {}) }),
+  );
   app.doc31('/openapi.json', {
     openapi: '3.1.0',
     info: {

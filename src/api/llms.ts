@@ -14,7 +14,8 @@ export const llmsTxt = `# projectM service
 
 > Turns an audio file into a projectM (Milkdrop) music visualization video, as MP4.
 
-The full API is described in [/openapi.json](/openapi.json).
+The full API is described in [/openapi.json](/openapi.json). The same things are available as MCP
+tools at \`/mcp\` (streamable HTTP, same bearer token).
 
 ## Make a video
 
