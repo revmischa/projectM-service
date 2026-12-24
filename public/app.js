@@ -73,6 +73,7 @@ async function signIn() {
 async function showAccount(account) {
   const { credits, creditsForSale, freeRendersLeft } =
     account ?? (await call('GET', '/v1/account'));
+  $('key').value = apiKey;
   const buy = el('button', { type: 'button', className: 'quiet', textContent: 'Buy credits' });
   buy.onclick = () => run(buy, buyCredits);
   $('account').replaceChildren(
@@ -328,9 +329,6 @@ function finished(card, render) {
 
 // Key and data
 
-$('yours').ontoggle = () => {
-  $('key').value = apiKey ?? '';
-};
 $('copy-key').onclick = () => run($('copy-key'), () => navigator.clipboard.writeText(apiKey));
 $('key-form').onsubmit = (event) => {
   event.preventDefault();
