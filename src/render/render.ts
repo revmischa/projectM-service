@@ -65,6 +65,10 @@ export async function renderVideo(sandbox: Sandbox, input: RenderInput): Promise
     await verify(sandbox, input.spec, video, durationSeconds);
     await rename(video, input.outputPath);
     return { durationSeconds, renderSeconds };
+  } catch (error) {
+    // Any of the tools can hang, not only the renderer.
+    if (!(error instanceof SandboxTimeoutError)) throw error;
+    throw new RenderError('timeout', 'A tool took too long', { cause: error });
   } finally {
     await rm(work, { recursive: true, force: true });
   }
@@ -132,16 +136,11 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
     { host: dir, container: '/out', writable: true },
   ];
   const timeoutMs = renderTimeoutMs(spec, files.durationSeconds);
-  try {
-    const result = await sandbox.run({ argv, mounts, timeoutMs });
-    if (result.exitCode !== 0) {
-      throw new RenderError('render_failed', `Renderer exited with ${result.exitCode}`, {
-        cause: result.stderr,
-      });
-    }
-  } catch (error) {
-    if (!(error instanceof SandboxTimeoutError)) throw error;
-    throw new RenderError('timeout', 'Rendering took too long', { cause: error });
+  const result = await sandbox.run({ argv, mounts, timeoutMs });
+  if (result.exitCode !== 0) {
+    throw new RenderError('render_failed', `Renderer exited with ${result.exitCode}`, {
+      cause: result.stderr,
+    });
   }
   const video = join(dir, 'video.mp4');
   if (!(await isPlainFile(video))) throw new RenderError('render_failed', 'There is no video');
