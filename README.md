@@ -3,8 +3,8 @@
 Upload an audio file, get back a video of [projectM](https://github.com/projectM-visualizer/projectm)
 visualizing it.
 
-This is being rebuilt from scratch. The 2024 prototype (a Rust Lambda deployed with CDK) is in the
-git history before this commit.
+This is being rebuilt from scratch, see [the plan](docs/PLAN.md). The 2024 prototype (a Rust Lambda
+deployed with CDK) is in the git history.
 
 ## Render a video
 
