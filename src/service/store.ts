@@ -1,10 +1,13 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import type { PaymentEvent, Purchase } from '../payments/payments.ts';
 import type { RenderSpec } from '../render/spec.ts';
 import type { PresetSelection } from './selection.ts';
 
 export interface Account {
   id: string;
   credits: number;
+  /** Spent before their payment was returned. The next credits go toward these. */
+  creditsOwed: number;
 }
 
 export interface Upload {
@@ -95,7 +98,19 @@ const MIGRATIONS = [
    CREATE INDEX uploads_by_ip ON uploads (ip, created_at);`,
   // How often rendering started, which can be several times for one video.
   `ALTER TABLE renders ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;`,
+  `ALTER TABLE accounts ADD COLUMN credits_owed INTEGER NOT NULL DEFAULT 0;
+   CREATE TABLE purchases (
+     payment TEXT PRIMARY KEY,
+     account_id TEXT NOT NULL REFERENCES accounts (id),
+     credits INTEGER NOT NULL,
+     -- Credits that belong to the part of the payment that was refunded.
+     refunded INTEGER NOT NULL DEFAULT 0,
+     disputed INTEGER NOT NULL DEFAULT 0,
+     disputed_at INTEGER NOT NULL DEFAULT 0
+   ) STRICT;`,
 ];
+
+const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
 
 /** Limits are counted by account and by address. */
 type Whose = { accountId: string } | { ip: string };
@@ -172,13 +187,11 @@ export class Store {
   }
 
   accountByKeyHash(keyHash: string): Account | undefined {
-    return this.#get('SELECT id, credits FROM accounts WHERE key_hash = ?', keyHash) as
-      | Account
-      | undefined;
+    return this.#get(`${ACCOUNT} WHERE key_hash = ?`, keyHash) as Account | undefined;
   }
 
   account(id: string): Account | undefined {
-    return this.#get('SELECT id, credits FROM accounts WHERE id = ?', id) as Account | undefined;
+    return this.#get(`${ACCOUNT} WHERE id = ?`, id) as Account | undefined;
   }
 
   /** Limits look back one day, so nothing needs them after that. */
@@ -208,7 +221,8 @@ export class Store {
 
   /**
    * Adds or takes credits. Each reference counts once: applying it again does
-   * nothing and returns false. Going below zero throws.
+   * nothing and returns false. Going below zero throws. Added ones first pay for
+   * what is owed.
    */
   addCredits(accountId: string, amount: number, reference: string, now: number): boolean {
     return this.transaction(() => {
@@ -217,7 +231,81 @@ export class Store {
         ...[reference, accountId, amount, now],
       );
       if (added === 0) return false;
-      this.#run('UPDATE accounts SET credits = credits + ? WHERE id = ?', amount, accountId);
+      if (amount < 0) {
+        this.#run('UPDATE accounts SET credits = credits + ? WHERE id = ?', amount, accountId);
+      } else {
+        this.#run(
+          `UPDATE accounts SET credits = credits + max(0, ? - credits_owed),
+             credits_owed = max(0, credits_owed - ?) WHERE id = ?`,
+          ...[amount, amount, accountId],
+        );
+      }
+      return true;
+    });
+  }
+
+  // Purchases
+
+  addPurchase({ accountId, credits, reference, payment }: Purchase, now: number): boolean {
+    return this.transaction(() => {
+      if (!this.addCredits(accountId, credits, reference, now)) return false;
+      this.#run(
+        'INSERT INTO purchases (payment, account_id, credits) VALUES (?, ?, ?)',
+        ...[payment, accountId, credits],
+      );
+      return true;
+    });
+  }
+
+  hasPurchase(payment: string): boolean {
+    return this.#count('purchases WHERE payment = ?', payment) > 0;
+  }
+
+  refundPurchase(event: PaymentEvent & { type: 'refund' }, now: number): boolean {
+    // Rounded up, or many small refunds would leave credits behind. Refunds only ever grow, so a
+    // smaller number is an old message.
+    return this.#returnCredits(event, now, () =>
+      this.#run(
+        'UPDATE purchases SET refunded = max(refunded, ceil(credits * ? - 1e-9)) WHERE payment = ?',
+        ...[event.share, event.payment],
+      ),
+    );
+  }
+
+  disputePurchase(event: PaymentEvent & { type: 'dispute' }, now: number): boolean {
+    return this.#returnCredits(event, now, () =>
+      this.#run(
+        'UPDATE purchases SET disputed = ?, disputed_at = ? WHERE payment = ? AND disputed_at <= ?',
+        ...[Number(event.held), event.at, event.payment, event.at],
+      ),
+    );
+  }
+
+  /** Applies a change to a purchase, then takes or gives back the difference in credits. */
+  #returnCredits(event: { id: string; payment: string }, now: number, change: () => void): boolean {
+    const read = () => {
+      const row = this.#get(
+        `SELECT account_id, CASE WHEN disputed THEN credits ELSE refunded END AS returned
+         FROM purchases WHERE payment = ?`,
+        event.payment,
+      );
+      return { accountId: String(row?.account_id), returned: Number(row?.returned) };
+    };
+    return this.transaction(() => {
+      const { accountId, returned } = read();
+      change();
+      const taken = read().returned - returned;
+      const reference = `payment:${event.id}`;
+      if (taken <= 0) return taken < 0 && this.addCredits(accountId, -taken, reference, now);
+      this.#run(
+        'INSERT INTO credit_entries (reference, account_id, amount, created_at) VALUES (?, ?, ?, ?)',
+        ...[reference, accountId, -taken, now],
+      );
+      this.#run(
+        `UPDATE accounts SET credits = max(0, credits - ?),
+           credits_owed = credits_owed + max(0, ? - credits) WHERE id = ?`,
+        ...[taken, taken, accountId],
+      );
       return true;
     });
   }

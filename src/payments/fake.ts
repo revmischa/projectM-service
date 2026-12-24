@@ -2,7 +2,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { Hono } from 'hono';
 import { html } from 'hono/html';
 import { ServiceError } from '../service/errors.ts';
-import { CREDIT_PACK, type Payments, type Purchase } from './payments.ts';
+import { CREDIT_PACK, type PaymentEvent, type Payments, type Purchase } from './payments.ts';
 
 /** Sells credits for nothing, for trying things out without a Stripe account. */
 export class FakePayments implements Payments {
@@ -14,7 +14,8 @@ export class FakePayments implements Payments {
   }
 
   async createCheckout(accountId: string): Promise<{ url: string }> {
-    const purchase = { accountId, credits: CREDIT_PACK.credits, reference: `fake:${randomUUID()}` };
+    const payment = `fake:${randomUUID()}`;
+    const purchase = { accountId, credits: CREDIT_PACK.credits, reference: payment, payment };
     const url = new URL('/fake-checkout', this.#publicUrl);
     const body = JSON.stringify(purchase);
     url.searchParams.set('body', body);
@@ -22,13 +23,13 @@ export class FakePayments implements Payments {
     return { url: url.href };
   }
 
-  readWebhook(body: string, signature: string): Purchase {
+  readWebhook(body: string, signature: string): PaymentEvent & { type: 'purchase' } {
     const given = Buffer.from(signature, 'hex');
     const expected = this.#sign(body);
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
       throw new ServiceError('invalid_request', 'The webhook signature is not valid');
     }
-    return JSON.parse(body);
+    return { type: 'purchase', ...JSON.parse(body) };
   }
 
   #sign(body: string): Buffer {

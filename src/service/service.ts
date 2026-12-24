@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
-import type { Purchase } from '../payments/payments.ts';
+import type { PaymentEvent, Purchase } from '../payments/payments.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import type { RenderSpec } from '../render/spec.ts';
 import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
@@ -94,7 +94,7 @@ export class RenderService {
         this.#store.addCredits(id, credits, `starting:${id}`, this.#now());
       }
     });
-    return { account: { id, credits }, apiKey };
+    return { account: { id, credits, creditsOwed: 0 }, apiKey };
   }
 
   authenticate(apiKey: string): Account {
@@ -104,9 +104,23 @@ export class RenderService {
   }
 
   /** Safe to call again for the same purchase. */
-  addPurchase({ accountId, credits, reference }: Purchase): void {
-    if (!this.#store.account(accountId)) throw new ServiceError('not_found', 'No such account');
-    this.#store.addCredits(accountId, credits, reference, this.#now());
+  addPurchase(purchase: Purchase): boolean {
+    if (!this.#store.account(purchase.accountId)) {
+      throw new ServiceError('not_found', 'No such account');
+    }
+    return this.#store.addPurchase(purchase, this.#now());
+  }
+
+  /** Returns false if it changed nothing. An error makes the provider send it again later. */
+  handlePayment(event: PaymentEvent): boolean {
+    if (event.type === 'purchase') return this.addPurchase(event);
+    const known = this.#store.hasPurchase(event.payment);
+    if (event.type === 'refund') {
+      // Marked as ours, so we have yet to hear about the purchase itself.
+      if (!known) throw new ServiceError('not_found', 'No such purchase');
+      return this.#store.refundPurchase(event, this.#now());
+    }
+    return known && this.#store.disputePurchase(event, this.#now());
   }
 
   freeRendersLeft(account: Account): number {

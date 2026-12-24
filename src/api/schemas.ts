@@ -21,6 +21,10 @@ export const accountSchema = z
   .object({
     id: z.string(),
     credits: z.number().int(),
+    creditsOwed: z.number().int().openapi({
+      description:
+        'Used, but then the payment was refunded or disputed. The next credits go toward these',
+    }),
     creditsForSale: z.boolean(),
     freeRendersLeft: z.number().int().openapi({ description: 'In the last 24 hours' }),
   })

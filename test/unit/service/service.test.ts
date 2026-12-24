@@ -56,6 +56,60 @@ describe('accounts', () => {
   });
 });
 
+describe('payments', () => {
+  const buy = (payment: string) =>
+    h.service.handlePayment({
+      ...{ type: 'purchase', accountId: h.account.id, credits: 5 },
+      ...{ reference: `stripe:${payment}`, payment },
+    });
+  const refund = (id: string, share: number, payment = 'pi_1') =>
+    h.service.handlePayment({ type: 'refund', id, payment, share });
+  const dispute = (id: string, held: boolean, at: number, payment = 'pi_1') =>
+    h.service.handlePayment({ type: 'dispute', id, payment, held, at });
+  const balance = () => {
+    const account = h.store.account(h.account.id);
+    return [account?.credits, account?.creditsOwed];
+  };
+
+  it('takes back the refunded part, once', () => {
+    expect([buy('pi_1'), buy('pi_1')]).toEqual([true, false]);
+    expect(balance()).toEqual([10, 0]);
+    expect(refund('a', 0.3)).toBe(true);
+    expect(balance()).toEqual([8, 0]);
+    expect([refund('a', 0.3), refund('old', 0.1)]).toEqual([false, false]);
+    refund('b', 1);
+    expect(balance()).toEqual([5, 0]);
+    // The bank can't take what has been returned already.
+    expect(dispute('c', true, 1)).toBe(false);
+    expect(balance()).toEqual([5, 0]);
+  });
+
+  it('gives credits back when a dispute is won, even if the messages arrive in the wrong order', () => {
+    buy('pi_1');
+    dispute('a', true, 1);
+    expect(balance()).toEqual([5, 0]);
+    dispute('b', false, 2);
+    expect(balance()).toEqual([10, 0]);
+    expect(dispute('late', true, 1)).toBe(false);
+    expect(balance()).toEqual([10, 0]);
+  });
+
+  it('makes the account owe what it has spent, which the next credits pay for', async () => {
+    buy('pi_1');
+    for (let i = 0; i < 2; i++) await finished(PAID_SPEC);
+    refund('a', 1);
+    expect(balance()).toEqual([0, 1]);
+    await expect(finished(PAID_SPEC)).rejects.toThrow(code('insufficient_credits'));
+    buy('pi_2');
+    expect(balance()).toEqual([4, 0]);
+  });
+
+  it('asks to hear again about a refund of a purchase it does not know yet', () => {
+    expect(() => refund('a', 1)).toThrow(code('not_found'));
+    expect(dispute('b', true, 1)).toBe(false);
+  });
+});
+
 describe('createRender', () => {
   it('needs the file to be uploaded', async () => {
     const { id: uploadId } = h.service.createUpload(h.caller);
