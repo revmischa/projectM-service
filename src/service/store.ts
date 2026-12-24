@@ -93,6 +93,8 @@ const MIGRATIONS = [
    CREATE INDEX renders_by_ip ON renders (ip, created_at);`,
   `ALTER TABLE uploads ADD COLUMN ip TEXT NOT NULL DEFAULT '';
    CREATE INDEX uploads_by_ip ON uploads (ip, created_at);`,
+  // How often rendering started, which can be several times for one video.
+  `ALTER TABLE renders ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 /** Limits are counted by account and by address. */
@@ -289,8 +291,24 @@ export class Store {
     return this.#count("renders WHERE status = 'queued'");
   }
 
-  rendersSince(since: number): number {
-    return this.#count('renders WHERE created_at > ?', since);
+  /** How often something was or will be rendered. A file that couldn't be read doesn't count. */
+  renderTriesSince(since: number): number {
+    const row = this.#get(
+      `SELECT coalesce(sum(CASE status WHEN 'failed' THEN tries ELSE max(tries, 1) END), 0) AS n
+       FROM renders WHERE created_at > ?`,
+      since,
+    );
+    return Number(row?.n);
+  }
+
+  /** Not counting the ones that were our fault. */
+  failedRendersSince(by: Whose, since: number): number {
+    const [column, value] = whose(by);
+    return this.#count(
+      `renders WHERE ${column} = ? AND status = 'failed' AND created_at > ?
+         AND json_extract(error, '$.code') != 'internal'`,
+      ...[value, since],
+    );
   }
 
   /** How many renders are ahead of this one. */
@@ -302,7 +320,7 @@ export class Store {
     );
   }
 
-  /** Failed ones don't count against the daily limit. */
+  /** Failed ones are counted separately. */
   freeRendersSince(by: Whose, since: number): number {
     const [column, value] = whose(by);
     return this.#count(
@@ -322,9 +340,10 @@ export class Store {
     return row && toRender(row);
   }
 
+  /** Called right before each time it is rendered. */
   setPresets(id: string, presets: string[], durationSeconds: number): void {
     this.#run(
-      'UPDATE renders SET presets = ?, duration_seconds = ? WHERE id = ?',
+      'UPDATE renders SET presets = ?, duration_seconds = ?, tries = tries + 1 WHERE id = ?',
       ...[JSON.stringify(presets), durationSeconds, id],
     );
   }

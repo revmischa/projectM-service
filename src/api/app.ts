@@ -8,6 +8,7 @@ import { CREDIT_PACK, type Payments } from '../payments/payments.ts';
 import { ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
 import type { Account } from '../service/store.ts';
+import { requestLimit } from './client.ts';
 import { llmsTxt } from './llms.ts';
 import { handleMcp } from './mcp.ts';
 import {
@@ -29,10 +30,14 @@ export interface AppOptions {
   service: RenderService;
   /** Left out if nothing is for sale. */
   payments?: Payments;
-  /** The caller's address, for the free limits. */
+  /** The caller's address or network, for the limits. */
   clientIp: (c: Context) => string;
   log: (message: string, details: Record<string, unknown>) => void;
+  requestsPerMinute?: number;
 }
+
+/** Enough for a page that polls five videos and searches presets at the same time. */
+const REQUESTS_PER_MINUTE = 600;
 
 type Env = { Variables: { account: Account } };
 
@@ -149,7 +154,8 @@ const routes = {
   }),
 };
 
-export function createApp({ service, payments, clientIp, log }: AppOptions) {
+export function createApp({ service, payments, clientIp, log, requestsPerMinute }: AppOptions) {
+  const countRequest = requestLimit(requestsPerMinute ?? REQUESTS_PER_MINUTE);
   const app = new OpenAPIHono<Env>({
     defaultHook: (result) => {
       if (!result.success) throw new ServiceError('invalid_request', z.prettifyError(result.error));
@@ -177,6 +183,13 @@ export function createApp({ service, payments, clientIp, log }: AppOptions) {
     },
   });
   app.use('/v1/*', limit);
+  for (const path of ['/v1/*', '/mcp']) {
+    app.use(path, async (c, next) => {
+      // A page of presets is 60 pictures.
+      if (!c.req.path.endsWith('.jpg')) countRequest(clientIp(c));
+      await next();
+    });
+  }
   app.use('/mcp', limit);
   app.use('/webhooks/*', limit);
   app.onError((error, c) => {

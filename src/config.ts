@@ -15,8 +15,11 @@ const envSchema = z.object({
   RENDERER_GPU: flag,
   /** Signs file links. Without it, links stop working when the server restarts, so a public one needs it. */
   LINK_SECRET: z.string().min(32).optional(),
-  /** Trust X-Forwarded-For. Only behind a proxy that sets it. */
-  TRUST_PROXY: flag,
+  /**
+   * How many proxies of ours a request passes, each adding to X-Forwarded-For. 1 for a load
+   * balancer, 2 for a CDN in front of one. Then nobody may be able to go around them.
+   */
+  PROXIES: z.coerce.number().int().min(0).default(0),
   /** `fake` gives credits away on a pretend payment page. `stripe` needs the two keys below. */
   PAYMENTS: z.enum(['off', 'fake', 'stripe']).default('off'),
   STRIPE_SECRET_KEY: z.string().startsWith('sk_').optional(),
@@ -55,7 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
       ...(values.RENDERER_CPUS ? { cpus: values.RENDERER_CPUS } : {}),
     },
     linkSecret: values.LINK_SECRET ?? randomBytes(32).toString('hex'),
-    trustProxy: values.TRUST_PROXY,
+    proxies: values.PROXIES,
     startingCredits: values.STARTING_CREDITS,
     maxRendersPerDay: values.MAX_RENDERS_PER_DAY,
     maxDownloadBytesPerDay:

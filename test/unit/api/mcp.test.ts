@@ -84,6 +84,19 @@ it('hides unexpected errors', async () => {
   expect(JSON.stringify(error)).not.toContain('secret');
 });
 
+it('refuses a long list of calls, and bodies that are not JSON', async () => {
+  const { apiKey } = h.service.createAccount('192.0.2.1');
+  const send = async (body: string) => {
+    const headers = { authorization: `Bearer ${apiKey}` };
+    const response = await app.request('/mcp', { method: 'POST', headers, body });
+    const { error } = (await response.json()) as { error: { code: string } };
+    return [response.status, error.code];
+  };
+  const call = { jsonrpc: '2.0', id: 1, method: 'tools/list' };
+  expect(await send(JSON.stringify(Array(6).fill(call)))).toEqual([400, 'invalid_request']);
+  expect(await send('{')).toEqual([400, 'invalid_request']);
+});
+
 it('needs a key', async () => {
   expect((await app.request('/mcp', { method: 'POST', body: '{}' })).status).toBe(401);
 });

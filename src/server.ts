@@ -1,9 +1,8 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
-import { getConnInfo } from '@hono/node-server/conninfo';
-import type { Context } from 'hono';
 import { createApp } from './api/app.ts';
+import { clientNetwork } from './api/client.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import type { Config } from './config.ts';
 import { FakePayments } from './payments/fake.ts';
@@ -48,7 +47,7 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
       : undefined;
   const payments = fake ?? stripe;
   const app = createApp({
-    ...{ service, log, clientIp: clientIp(config.trustProxy) },
+    ...{ service, log, clientIp: clientNetwork(config.proxies) },
     ...(payments ? { payments } : {}),
   });
   if (fake)
@@ -89,13 +88,5 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
     server.close();
     await working;
     store.close();
-  };
-}
-
-function clientIp(trustProxy: boolean) {
-  return (c: Context): string => {
-    // The last entry is the one our own proxy added. The rest is up to the client.
-    const forwarded = c.req.header('x-forwarded-for')?.split(',').at(-1)?.trim();
-    return (trustProxy && forwarded) || getConnInfo(c).remote.address || 'unknown';
   };
 }
