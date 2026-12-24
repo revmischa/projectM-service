@@ -3,7 +3,7 @@
 `pnpm check` is the gate. It runs lint, types and unit tests in a few seconds, needs no network,
 Docker or credentials, and is what CI runs first. Run it before every commit.
 
-After touching `renderer/` or `src/render/`, also run `pnpm test:render` (about 10 seconds once the
+After touching `public/` or the API, run `pnpm test:web`. After touching `renderer/` or `src/render/`, also run `pnpm test:render` (about 10 seconds once the
 image is built).
 
 ## Layout
@@ -11,6 +11,7 @@ image is built).
 | Path            | What                                                                      |
 | --------------- | ------------------------------------------------------------------------- |
 | `renderer/`     | The container image that renders                                          |
+| `public/`       | The website: plain HTML, CSS and one module. No build                     |
 | `src/api/`      | HTTP routes, schemas for OpenAPI, `llms.txt`. No logic                    |
 | `src/payments/` | Selling credits: Stripe, and a fake for local use                         |
 | `src/presets/`  | Preset catalog: ids, filters, seeded random picks, blocklists             |
@@ -20,6 +21,7 @@ image is built).
 | `src/storage/`  | Where files live. `LocalStorage` signs URLs like a bucket does            |
 | `src/server.ts` | Wires everything together, `main.ts` starts it                            |
 | `test/render/`  | Slow tests that render real videos                                        |
+| `test/web/`     | Browser tests of the website, with a fake renderer                        |
 | `test/unit/`    | Fast tests, mirroring `src/`                                              |
 
 ## Conventions
@@ -33,6 +35,8 @@ image is built).
   write a broken file.
 - A new or changed route needs its schema in `src/api/schemas.ts`. Update `llms.ts` if agents would do
   something differently.
+- In `public/app.js`, text goes into the page as text. Never `innerHTML`: preset and file names are
+  untrusted. The content security policy blocks inline scripts and styles.
 - Credits only move through `Store.addCredits` with a unique reference, so nothing is charged or
   refunded twice.
 - Coverage thresholds are in `vitest.config.ts`. Raise coverage, don't lower the threshold.

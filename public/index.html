@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Turn a song into a projectM music visualization video." />
+    <title>projectM video maker</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="Guide for agents" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Turn a song into a video</h1>
+      <p id="account" aria-live="polite"></p>
+    </header>
+
+    <main>
+      <p id="message" role="alert" hidden></p>
+
+      <form id="form">
+        <label id="drop" class="drop">
+          <input id="file" type="file" accept="audio/*,video/mp4,video/webm" />
+          <span id="file-name">Choose a song, or drop it here</span>
+        </label>
+
+        <fieldset>
+          <legend>Visuals</legend>
+          <div class="choices">
+            <label><input type="radio" name="mode" value="random" checked /> Surprise me</label>
+            <label><input type="radio" name="mode" value="list" /> Pick my own</label>
+          </div>
+          <div id="random">
+            <p class="hint">All kinds, or only the ones you select:</p>
+            <div id="categories" class="choices"></div>
+          </div>
+          <div id="picker" hidden>
+            <ol id="picked" class="picked"></ol>
+            <input id="search" type="search" placeholder="Search presets" aria-label="Search presets" />
+            <div id="presets" class="grid"></div>
+            <button id="more" type="button" class="quiet" hidden>Show more</button>
+          </div>
+          <label class="inline">
+            New visual every
+            <input id="seconds" type="number" min="3" max="600" value="20" required /> seconds
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Quality</legend>
+          <div class="choices">
+            <label><input type="radio" name="quality" value="720p" checked /> 720p, free</label>
+            <label><input type="radio" name="quality" value="1080p" /> 1080p, 1 credit</label>
+            <label><input type="radio" name="quality" value="4k" /> 4K, 3 credits</label>
+          </div>
+        </fieldset>
+
+        <button id="submit" type="submit">Make the video</button>
+      </form>
+
+      <section aria-labelledby="videos-title">
+        <h2 id="videos-title">Your videos</h2>
+        <p id="empty" class="hint">Nothing here yet.</p>
+        <div id="videos"></div>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        Made with <a href="https://github.com/projectM-visualizer/projectm">projectM</a>. Only upload
+        music you may use. There is an <a href="/llms.txt">API</a>, also for agents.
+      </p>
+    </footer>
+  </body>
+</html>

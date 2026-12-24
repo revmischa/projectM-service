@@ -22,14 +22,15 @@ const presets = Array.from({ length: 20 }, (_, n): Preset => {
 });
 
 /** The whole service in a temporary directory, with a renderer that only pretends. */
-export async function harness(options: { startingCredits?: number } = {}) {
+export async function harness(options: { startingCredits?: number; baseUrl?: string } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'service-'));
+  const { baseUrl = 'http://x', startingCredits = 0 } = options;
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
   const store = new Store(join(dir, 'db.sqlite'));
-  const storage = new LocalStorage({ dir: join(dir, 'files'), baseUrl: 'http://x', secret: 's' });
+  const storage = new LocalStorage({ dir: join(dir, 'files'), baseUrl, secret: 's' });
   const catalog = new PresetCatalog(presets);
-  const service = new RenderService({ store, storage, catalog, now, ...options });
+  const service = new RenderService({ store, storage, catalog, now, startingCredits });
 
   const rendered: { presets: string[]; input: RenderInput }[] = [];
   const renderer = {

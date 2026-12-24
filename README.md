@@ -17,8 +17,12 @@ pnpm presets:fetch
 PAYMENTS=fake pnpm start
 ```
 
-The API is then at http://localhost:8080, described by `/openapi.json`, with a short guide for agents
-at `/llms.txt`. Making a video takes four requests:
+Then open http://localhost:8080.
+
+![The website with a finished video and the list of presets in it](docs/website.png)
+
+The website uses the same API as everyone else. `/openapi.json` describes it, and `/llms.txt` is a
+short guide for agents. Making a video takes four requests:
 
 ```shell
 api=http://localhost:8080
@@ -84,6 +88,7 @@ Needs Node 24 and pnpm (`corepack enable`).
 pnpm install
 pnpm check   # lint, types and unit tests; CI runs the same command
 pnpm fix     # apply formatting and safe lint fixes
+pnpm test:web      # clicks through the website in Chrome (or the browser at CHROME_PATH)
 pnpm test:render   # renders real videos, needs the image from pnpm renderer:build
 ```
 

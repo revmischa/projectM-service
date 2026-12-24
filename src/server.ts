@@ -4,7 +4,7 @@ import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import type { Context } from 'hono';
 import { createApp } from './api/app.ts';
-import { fileRoutes, thumbnailRoutes } from './api/files.ts';
+import { fileRoutes, pageRoutes, thumbnailRoutes } from './api/files.ts';
 import type { Config } from './config.ts';
 import { FakePayments } from './payments/fake.ts';
 import { StripePayments } from './payments/stripe.ts';
@@ -54,6 +54,8 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
     );
   app.route('/', fileRoutes(storage));
   app.route('/', thumbnailRoutes(catalog, join(presets, 'thumbnails')));
+
+  app.route('/', pageRoutes());
 
   const worker = new Worker({
     ...{ store, storage, catalog, log },

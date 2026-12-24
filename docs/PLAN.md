@@ -204,7 +204,7 @@ One page, no framework, talking to the same API:
 4. **Service**: API, queue, worker, local storage, OpenAPI, llms.txt. Done.
 5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use. Done,
    except that a refund or chargeback in Stripe doesn't take the credits back yet.
-6. **Website and MCP server.**
+6. **Website and MCP server.** The website is done.
 7. **Deployment**: infrastructure as code, R2, Batch, a staging environment, a check of these cost
    estimates on real instances. Needs accounts and money.
 8. **Launch**: domain, terms and privacy pages, takedown address, email sign-in to recover an
