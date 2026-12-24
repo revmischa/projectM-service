@@ -17,8 +17,19 @@ pnpm render song.mp3 video.mp4 --quality 1080p --preset one.milk --preset two.mi
 ```
 
 Presets are shown in the order given, 15 seconds each by default (`--preset-seconds`), starting over
-if the song is longer. The [Cream of the Crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop)
-pack has about 9,800. `--gpu` renders on an NVIDIA GPU and needs the NVIDIA container toolkit.
+if the song is longer. `pnpm presets:fetch` downloads the
+[Cream of the Crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop) pack, about
+9,800 presets, to `data/presets/pack`. `--gpu` renders on an NVIDIA GPU and needs the NVIDIA container toolkit.
+
+## Presets
+
+A preset's id is the start of its file's SHA-256, so it stays the same when a file is renamed or the
+pack is updated. Two lists of id to reason keep presets out of the service:
+
+- `presets/removed.json` is edited by hand, for authors who ask and for anything unsuitable.
+- `presets/screened-out.json` is written by `pnpm presets:screen`. It renders 8 seconds of every
+  preset to find the ones that crash, stay black or white, or don't move, and saves a thumbnail of
+  the rest to `data/presets/thumbnails`. That takes a couple of hours and picks up where it stopped.
 
 ## Development
 

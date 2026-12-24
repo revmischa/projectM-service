@@ -47,12 +47,13 @@ export function checkStreams(
 }
 
 const BLACK_LEVEL = 3;
+const WHITE_LEVEL = 240;
 const FROZEN_DIFFERENCE = 0.5;
 const MOSTLY = 0.8;
 const MIN_THUMBNAILS = 4;
 
 /**
- * Looks for video that is mostly black or doesn't move. Presets can cause this
+ * Looks for video that is mostly black, mostly white or doesn't move. Presets can cause this
  * on their own, so it is worth another try with different ones.
  */
 export function checkPicture(thumbnails: Buffer): string[] {
@@ -64,8 +65,10 @@ export function checkPicture(thumbnails: Buffer): string[] {
   // Every video fades in from black, so a few seconds are too short to judge.
   if (frames.length < MIN_THUMBNAILS) return [];
 
-  const black = frames.filter((frame) => mean(frame, (value) => value) < BLACK_LEVEL).length;
-  if (black / frames.length >= MOSTLY) return ['mostly black'];
+  const levels = frames.map((frame) => mean(frame, (value) => value));
+  const share = (test: (level: number) => boolean) => levels.filter(test).length / levels.length;
+  if (share((level) => level < BLACK_LEVEL) >= MOSTLY) return ['mostly black'];
+  if (share((level) => level > WHITE_LEVEL) >= MOSTLY) return ['mostly white'];
 
   let still = 0;
   for (const [i, frame] of frames.entries()) {
