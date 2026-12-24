@@ -6,7 +6,7 @@ machines, are not supported: SQLite needs a local disk.
 
 ## Deploying, stopping and restarting
 
-Start the new copy, wait until it answers, then send the old one SIGTERM. Stopping the old
+Start the new copy, wait until its `/health` answers 200, then send the old one SIGTERM. Stopping the old
 one first works too, with the site gone for a few seconds. Links to files are signed, so both copies need the
 same `LINK_SECRET`.
 
@@ -21,6 +21,32 @@ same `LINK_SECRET`.
 
 A render always starts from the beginning. What was done before a restart is lost, but it isn't charged
 twice. During a deploy two videos can be rendering at once, one per copy.
+
+## Health
+
+`GET /health` answers 200 or 503, and says which commit is running:
+
+```json
+{
+  "ok": true,
+  "commit": "4f6a7e5…",
+  "checks": { "worker": true, "database": true },
+  "waitingSeconds": 0
+}
+```
+
+- `worker` turns false when nothing has worked for two minutes: the worker is stuck, Docker or the
+  renderer image is missing, or the database can't be written to. Each step of a render is
+  allowed its own time limit on top, so a long video is not a failure. The log has the reason.
+- `waitingSeconds` is how long the oldest video has been in the queue. It never makes the check fail, since a
+  restart doesn't help. Set an alert on it.
+- `commit` comes from the `COMMIT` setting, or from git when running from a checkout.
+
+Restart the service when `/health` fails or doesn't answer for a few minutes. The process also exits if it can't
+start, so something has to start it again.
+
+Not covered: `/health` says nothing about free disk space or payments. A render that hangs is only noticed at
+its time limit, which is hours for long 4K videos.
 
 ## Database updates
 

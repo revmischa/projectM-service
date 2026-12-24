@@ -78,7 +78,7 @@ two hours, the others after three days.
 
 ### Operating it
 
-[docs/OPERATIONS.md](docs/OPERATIONS.md) covers deploys, restarts and updates of the database.
+[docs/OPERATIONS.md](docs/OPERATIONS.md) covers deploys, restarts, health checks and updates of the database.
 
 ## Render one video without the service
 

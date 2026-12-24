@@ -10,6 +10,8 @@ const envSchema = z.object({
   PUBLIC_URL: z.url().optional(),
   /** Database, uploads, videos and presets. */
   DATA_DIR: z.string().default('data'),
+  /** Shown by /health. Without it, git is asked. */
+  COMMIT: z.string().optional(),
   RENDERER_IMAGE: z.string().default('projectm-renderer'),
   RENDERER_CPUS: z.coerce.number().positive().optional(),
   RENDERER_GPU: flag,
@@ -55,6 +57,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     port: values.PORT,
     publicUrl,
     dataDir: resolve(values.DATA_DIR),
+    commit: values.COMMIT,
     renderer: {
       image: values.RENDERER_IMAGE,
       gpu: values.RENDERER_GPU,

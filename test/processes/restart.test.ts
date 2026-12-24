@@ -123,3 +123,29 @@ describe('a locked database', () => {
     expect(await user.credits()).toBe(2);
   });
 });
+
+describe('/health', () => {
+  it('is not fine before Docker is', async () => {
+    const service = await startService(dir, { NO_DOCKER: 'true' });
+    await expect.poll(() => service.logged('worker failed, trying again'), patient).toBe(1);
+    expect(await client(service).call('GET', '/health')).toMatchObject({ status: 503 });
+    expect(await service.stop('SIGTERM')).toBe(0);
+  });
+
+  it('fails while the worker gets nothing done', async () => {
+    const service = await startService(dir, { SLACK_MS: '1500', COMMIT: 'abc123' });
+    const user = client(service);
+    const health = () => user.call('GET', '/health');
+    await expect.poll(async () => (await health()).status, patient).toBe(200);
+    expect((await health()).body).toMatchObject({ ok: true, commit: 'abc123' });
+    await user.signUp();
+    const db = new DatabaseSync(join(dir, 'service.sqlite'));
+    db.exec("CREATE TRIGGER broken BEFORE UPDATE ON renders BEGIN SELECT raise(ABORT, 'no'); END");
+    const id = await user.render();
+    await expect.poll(async () => (await health()).status, patient).toBe(503);
+    db.exec('DROP TRIGGER broken');
+    db.close();
+    await expect.poll(async () => (await user.video(id)).status, patient).toBe('done');
+    expect((await health()).status).toBe(200);
+  });
+});

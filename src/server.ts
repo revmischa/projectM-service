@@ -7,6 +7,7 @@ import { createApp } from './api/app.ts';
 import { clientNetwork } from './api/client.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import type { Config } from './config.ts';
+import { currentCommit, healthRoutes } from './health.ts';
 import { FakePayments } from './payments/fake.ts';
 import { StripePayments } from './payments/stripe.ts';
 import { loadCatalog } from './presets/pack.ts';
@@ -82,6 +83,8 @@ export async function startServer(
     checkSandbox: async () => sandbox.check?.(),
     killOwned: async (owner) => sandbox.killOwned?.(owner),
   });
+  const commit = config.commit ?? (await currentCommit());
+  app.route('/', healthRoutes({ commit, worker, store }));
   app.route('/', pageRoutes());
 
   const server = serve({ fetch: app.fetch, port: config.port }) as Server;
@@ -89,7 +92,7 @@ export async function startServer(
     server.once('listening', resolve);
     server.once('error', reject);
   });
-  log('listening', { url: config.publicUrl, presets: catalog.size });
+  log('listening', { url: config.publicUrl, presets: catalog.size, commit });
 
   // Not before: a copy that can't listen shouldn't touch the queue.
   const stopping = new AbortController();
