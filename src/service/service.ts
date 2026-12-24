@@ -1,0 +1,262 @@
+import { createHash, randomBytes, randomInt } from 'node:crypto';
+import type { PresetCatalog } from '../presets/catalog.ts';
+import type { RenderSpec } from '../render/spec.ts';
+import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
+import { ServiceError } from './errors.ts';
+import { type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
+import type { Account, Render, Store } from './store.ts';
+import {
+  creditCost,
+  FREE_RENDERS_PER_DAY,
+  FREE_RENDERS_PER_DAY_PER_IP,
+  KEEP_UPLOAD_MS,
+  MAX_QUEUED,
+  MAX_UPLOAD_BYTES,
+  tierFor,
+  UPLOADS_PER_DAY,
+} from './tiers.ts';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const LINK_MS = 60 * 60 * 1000;
+
+export interface RenderRequest {
+  uploadId: string;
+  spec: RenderSpec;
+  selection: PresetSelection;
+}
+
+export interface RetryRequest {
+  /** Presets to keep in place. Everything else is replaced. */
+  keep?: string[] | undefined;
+  /** Presets to replace. Everything else is kept. */
+  drop?: string[] | undefined;
+}
+
+export interface Caller {
+  account: Account;
+  ip: string;
+  /** Repeating a request with the same key returns the first render. */
+  idempotencyKey?: string | undefined;
+}
+
+export interface RenderServiceOptions {
+  store: Store;
+  storage: Storage;
+  catalog: PresetCatalog;
+  /** Given to every new account. For trying paid features locally. */
+  startingCredits?: number;
+  now?: () => number;
+}
+
+/** What the API, the website and the MCP server all go through. */
+export class RenderService {
+  readonly catalog: PresetCatalog;
+  readonly #store: Store;
+  readonly #storage: Storage;
+  readonly #startingCredits: number;
+  readonly #now: () => number;
+
+  constructor(options: RenderServiceOptions) {
+    this.catalog = options.catalog;
+    this.#store = options.store;
+    this.#storage = options.storage;
+    this.#startingCredits = options.startingCredits ?? 0;
+    this.#now = options.now ?? Date.now;
+  }
+
+  createAccount(): { account: Account; apiKey: string } {
+    const id = newId('acc');
+    // Only a hash is stored, so a leaked database doesn't leak keys.
+    const apiKey = newId('pm');
+    this.#store.transaction(() => {
+      this.#store.createAccount(id, hashKey(apiKey), this.#now());
+      if (this.#startingCredits > 0) {
+        this.#store.addCredits(id, this.#startingCredits, `starting:${id}`, this.#now());
+      }
+    });
+    return { account: { id, credits: this.#startingCredits }, apiKey };
+  }
+
+  authenticate(apiKey: string): Account {
+    const account = this.#store.accountByKeyHash(hashKey(apiKey));
+    if (!account) throw new ServiceError('unauthorized', 'Unknown API key');
+    return account;
+  }
+
+  freeRendersLeft(account: Account): number {
+    const used = this.#store.freeRendersSince({ accountId: account.id }, this.#now() - DAY_MS);
+    return Math.max(0, FREE_RENDERS_PER_DAY - used);
+  }
+
+  createUpload(account: Account) {
+    const now = this.#now();
+    if (this.#store.uploadsSince(account.id, now - DAY_MS) >= UPLOADS_PER_DAY) {
+      throw new ServiceError('rate_limited', `You can upload ${UPLOADS_PER_DAY} files a day`);
+    }
+    const id = newId('upl');
+    this.#store.createUpload({ id, accountId: account.id, createdAt: now });
+    const expiresAt = now + LINK_MS;
+    const url = this.#storage.uploadUrl(uploadKey(id), { maxBytes: MAX_UPLOAD_BYTES, expiresAt });
+    return { id, url, expiresAt, maxBytes: MAX_UPLOAD_BYTES };
+  }
+
+  async createRender(caller: Caller, request: RenderRequest): Promise<Render> {
+    const { account, ip, idempotencyKey = null } = caller;
+    const repeated = this.#findRepeat(account, idempotencyKey);
+    if (repeated) return repeated;
+
+    if (!this.#store.upload(request.uploadId, account.id)) {
+      throw new ServiceError(
+        'not_found',
+        'No such upload, or it has been deleted. Upload it again',
+      );
+    }
+    if (!(await this.#storage.exists(uploadKey(request.uploadId)))) {
+      throw new ServiceError('upload_missing', 'PUT the file to the upload URL first');
+    }
+    this.#checkSelection(request.selection);
+
+    const id = newId('ren');
+    const credits = creditCost(request.spec);
+    return this.#store.transaction(() => {
+      // Again, since another request may have got here while the file was checked.
+      const raced = this.#findRepeat(account, idempotencyKey);
+      if (raced) return raced;
+      this.#checkLimits(account.id, ip, credits);
+      const createdAt = this.#now();
+      this.#store.createRender({
+        ...{ id, credits, ip, idempotencyKey, createdAt },
+        ...{ accountId: account.id, uploadId: request.uploadId },
+        ...{ spec: request.spec, selection: request.selection },
+      });
+      if (credits > 0) this.#store.addCredits(account.id, -credits, `render:${id}`, createdAt);
+      return this.getRender(account, id);
+    });
+  }
+
+  #findRepeat(account: Account, key: string | null): Render | undefined {
+    return key ? this.#store.renderByIdempotencyKey(account.id, key) : undefined;
+  }
+
+  #checkSelection(selection: PresetSelection): void {
+    if (selection.mode === 'list') {
+      const unknown = selection.ids.filter((id) => !this.catalog.get(id));
+      if (unknown.length > 0) {
+        throw new ServiceError('invalid_request', 'Some presets do not exist', { unknown });
+      }
+    } else if (!resolveSelection(this.catalog, selection, 1)) {
+      throw new ServiceError('invalid_request', 'No presets match that filter');
+    }
+  }
+
+  #checkLimits(accountId: string, ip: string, credits: number): void {
+    const { maxActive } = tierFor(credits);
+    if (this.#store.activeRenders(accountId) >= maxActive) {
+      throw new ServiceError(
+        'rate_limited',
+        `You can have ${maxActive} unfinished at a time. Wait for one to finish`,
+      );
+    }
+    if (credits > 0) {
+      const available = this.#store.account(accountId)?.credits ?? 0;
+      if (available < credits) {
+        const message = `This costs ${credits} credits and you have ${available}`;
+        throw new ServiceError('insufficient_credits', message, { cost: credits, available });
+      }
+      return;
+    }
+    if (this.#store.queuedRenders() >= MAX_QUEUED) {
+      throw new ServiceError('busy', 'Too many videos are waiting. Try again in a few minutes');
+    }
+    const since = this.#now() - DAY_MS;
+    if (
+      this.#store.freeRendersSince({ accountId }, since) >= FREE_RENDERS_PER_DAY ||
+      this.#store.freeRendersSince({ ip }, since) >= FREE_RENDERS_PER_DAY_PER_IP
+    ) {
+      throw new ServiceError(
+        'rate_limited',
+        `You get ${FREE_RENDERS_PER_DAY} free videos a day. Try again tomorrow or use credits`,
+      );
+    }
+  }
+
+  /** The same song and settings with some or all presets replaced. */
+  retryRender(caller: Caller, id: string, { keep, drop }: RetryRequest): Promise<Render> {
+    const { uploadId, spec, selection, presets, status } = this.getRender(caller.account, id);
+    if (status === 'queued' || status === 'rendering') {
+      throw new ServiceError('conflict', 'It has not finished yet');
+    }
+    if (!presets) {
+      // It failed before any were chosen.
+      const seed = randomInt(0x1_0000_0000);
+      const again = selection.mode === 'random' ? { ...selection, seed } : selection;
+      return this.createRender(caller, { uploadId, spec, selection: again });
+    }
+    const kept = new Set(keep ?? (drop ? presets : []));
+    for (const dropped of drop ?? []) kept.delete(dropped);
+    const ids = replacePresets(this.catalog, presets, (p) => kept.has(p), selection.filter);
+    if (!ids) {
+      throw new ServiceError('invalid_request', 'The filter has no other presets left to try');
+    }
+    // Remember what was turned down, so that the next retry doesn't bring it back.
+    const rejected = presets.filter((p) => !kept.has(p));
+    const exclude = [...new Set([...rejected, ...(selection.filter.exclude ?? [])])].slice(0, 1000);
+    const next = { mode: 'list' as const, ids, filter: { ...selection.filter, exclude } };
+    return this.createRender(caller, { uploadId, spec, selection: next });
+  }
+
+  getRender(account: Account, id: string): Render {
+    const render = this.#store.render(id, account.id);
+    if (!render) throw new ServiceError('not_found', 'No such video');
+    return render;
+  }
+
+  listRenders(account: Account, limit: number): Render[] {
+    return this.#store.renders(account.id, limit);
+  }
+
+  queuePosition(render: Render): number | null {
+    return render.status === 'queued' ? this.#store.queuePosition(render) : null;
+  }
+
+  /** A temporary link, or null if there is no video. */
+  videoUrl({ id, status, expiresAt }: Render): string | null {
+    const now = this.#now();
+    if (status !== 'done' || expiresAt === null || expiresAt <= now) return null;
+    return this.#storage.downloadUrl(videoKey(id), {
+      filename: `projectm-${id.slice(-8)}.mp4`,
+      expiresAt: Math.min(expiresAt, now + LINK_MS),
+    });
+  }
+
+  /** Deletes the video. The record stays, or deleting would reset the daily limit. */
+  async deleteVideo(account: Account, id: string): Promise<void> {
+    const { status } = this.getRender(account, id);
+    if (status === 'queued' || status === 'rendering') {
+      throw new ServiceError('conflict', 'It has not finished yet');
+    }
+    await this.#storage.delete(videoKey(id));
+    this.#store.markVideoDeleted(id);
+  }
+
+  /** Deletes what is past its time. */
+  async cleanUp(): Promise<void> {
+    const now = this.#now();
+    for (const id of this.#store.expiredRenders(now)) {
+      await this.#storage.delete(videoKey(id));
+      this.#store.markVideoDeleted(id);
+    }
+    for (const id of this.#store.staleUploads(now - KEEP_UPLOAD_MS)) {
+      await this.#storage.delete(uploadKey(id));
+      this.#store.markUploadDeleted(id, now);
+    }
+  }
+}
+
+function newId(prefix: string): string {
+  return `${prefix}_${randomBytes(18).toString('base64url')}`;
+}
+
+function hashKey(key: string): string {
+  return createHash('sha256').update(key).digest('hex');
+}

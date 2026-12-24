@@ -1,0 +1,32 @@
+import type { RenderSpec } from '../render/spec.ts';
+
+export interface Tier {
+  maxDurationSeconds: number;
+  /** How long a finished video is kept. */
+  keepVideoMs: number;
+  /** Renders an account can have waiting or running at once. */
+  maxActive: number;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const FREE: Tier = { maxDurationSeconds: 6 * 60, keepVideoMs: 3 * DAY_MS, maxActive: 1 };
+export const PAID: Tier = { maxDurationSeconds: 20 * 60, keepVideoMs: 30 * DAY_MS, maxActive: 5 };
+
+export const FREE_RENDERS_PER_DAY = 3;
+/** Accounts cost nothing to make, so free renders are also counted by IP address. */
+export const FREE_RENDERS_PER_DAY_PER_IP = 10;
+export const MAX_QUEUED = 200;
+export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
+export const UPLOADS_PER_DAY = 30;
+export const KEEP_UPLOAD_MS = 3 * DAY_MS;
+
+/** Suggested prices, not decided yet: see docs/PLAN.md. */
+export function creditCost({ quality, fps }: Pick<RenderSpec, 'quality' | 'fps'>): number {
+  if (quality === '4k') return 3;
+  return quality === '1080p' || fps === 60 ? 1 : 0;
+}
+
+export function tierFor(credits: number): Tier {
+  return credits > 0 ? PAID : FREE;
+}

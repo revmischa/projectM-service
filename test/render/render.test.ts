@@ -50,7 +50,7 @@ describe.concurrent('renderVideo', () => {
     const outputPath = join(dir, 'order.mp4');
     const result = await renderVideo(sandbox, {
       audioPath: audio,
-      presetPaths: [preset('green'), preset('blue'), preset('red')],
+      choosePresets: () => [preset('green'), preset('blue'), preset('red')],
       outputPath,
       spec,
       maxDurationSeconds: 60,
@@ -65,7 +65,7 @@ describe.concurrent('renderVideo', () => {
     const outputPath = join(dir, 'single.mp4');
     await renderVideo(sandbox, {
       audioPath: audio,
-      presetPaths: [preset('blue')],
+      choosePresets: () => [preset('blue')],
       outputPath,
       spec: { ...spec, fps: 60 },
       maxDurationSeconds: 60,
@@ -86,14 +86,19 @@ describe.concurrent('renderVideo', () => {
   });
 
   it('refuses audio over the limit', async () => {
-    const input = { audioPath: audio, presetPaths: [preset('red')], spec, maxDurationSeconds: 5 };
+    const input = {
+      audioPath: audio,
+      choosePresets: () => [preset('red')],
+      spec,
+      maxDurationSeconds: 5,
+    };
     await expect(
       renderVideo(sandbox, { ...input, outputPath: join(dir, 'long.mp4') }),
     ).rejects.toMatchObject({ code: 'audio_too_long' });
   });
 
   it('refuses a file that is not audio and leaves nothing behind', async () => {
-    const input = { presetPaths: [preset('red')], spec, maxDurationSeconds: 60 };
+    const input = { choosePresets: () => [preset('red')], spec, maxDurationSeconds: 60 };
     const junk = await mkdtemp(join(dir, 'junk-'));
     await expect(
       renderVideo(sandbox, {

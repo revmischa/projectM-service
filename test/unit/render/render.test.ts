@@ -71,7 +71,7 @@ beforeEach(async () => {
   for (const name of ['a', 'b']) await writeFile(join(dir, `${name}.milk`), name);
   input = {
     audioPath: join(dir, 'song'),
-    presetPaths: [join(dir, 'b.milk'), join(dir, 'a.milk'), join(dir, 'b.milk')],
+    choosePresets: () => ['b', 'a', 'b'].map((name) => join(dir, `${name}.milk`)),
     outputPath: join(dir, 'out.mp4'),
     spec: { quality: '720p', fps: 30, presetSeconds: 5 },
     maxDurationSeconds: 60,
@@ -91,7 +91,7 @@ describe('renderVideo', () => {
   });
 
   it('never switches away from a single preset', async () => {
-    await renderVideo(sandbox, { ...input, presetPaths: [join(dir, 'a.milk')] });
+    await renderVideo(sandbox, { ...input, choosePresets: () => [join(dir, 'a.milk')] });
     expect(renderCommand()?.argv).toContain('preset-duration=0');
   });
 
@@ -107,7 +107,7 @@ describe('renderVideo', () => {
     ['audio_too_long', () => (sandbox.duration = 61)],
     ['render_failed', () => (sandbox.render = () => failed)],
     ['render_failed', () => (sandbox.probeVideo = () => failed)],
-    ['render_failed', () => (input.presetPaths = [])],
+    ['render_failed', () => (input.choosePresets = () => [])],
     ['bad_picture', () => (sandbox.thumbnails = Buffer.alloc(THUMBNAIL_BYTES * 5))],
     [
       'render_failed',

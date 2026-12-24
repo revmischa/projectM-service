@@ -39,7 +39,7 @@ const sandbox = new DockerSandbox({
 try {
   const result = await renderVideo(sandbox, {
     audioPath: await realpath(audio),
-    presetPaths: values.preset,
+    choosePresets: () => values.preset,
     outputPath: resolve(output),
     spec: renderSpecSchema.parse({
       quality: values.quality,

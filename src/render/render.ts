@@ -26,8 +26,11 @@ export class RenderError extends Error {
 
 export interface RenderInput {
   audioPath: string;
-  /** Preset files in the order to show them. Repeats from the start if the song outlasts them. */
-  presetPaths: string[];
+  /**
+   * Returns the preset files in the order to show them, once the length is known.
+   * They repeat from the start if the song outlasts them.
+   */
+  choosePresets: (durationSeconds: number) => string[] | Promise<string[]>;
   outputPath: string;
   spec: RenderSpec;
   maxDurationSeconds: number;
@@ -41,16 +44,22 @@ export interface RenderResult {
 const PREPARE_TIMEOUT_MS = 120_000;
 
 export async function renderVideo(sandbox: Sandbox, input: RenderInput): Promise<RenderResult> {
-  if (input.presetPaths.length === 0) throw new RenderError('render_failed', 'No presets given');
-
   // Next to the output, so the finished file can be moved into place atomically.
   const work = await mkdtemp(join(dirname(input.outputPath), '.render-'));
   try {
     const { wav, durationSeconds } = await prepareAudio(sandbox, input, work);
-    const presets = await copyPresets(input.presetPaths, work);
+    const presetPaths = await input.choosePresets(durationSeconds);
+    if (presetPaths.length === 0) throw new RenderError('render_failed', 'No presets given');
+    const presets = await copyPresets(presetPaths, work);
 
     const started = performance.now();
-    const video = await render(sandbox, input, { work, wav, presets, durationSeconds });
+    const video = await render(sandbox, input.spec, {
+      work,
+      wav,
+      presets,
+      presetCount: presetPaths.length,
+      durationSeconds,
+    });
     const renderSeconds = (performance.now() - started) / 1000;
 
     await verify(sandbox, input.spec, video, durationSeconds);
@@ -101,10 +110,11 @@ interface Prepared {
   work: string;
   wav: string;
   presets: string;
+  presetCount: number;
   durationSeconds: number;
 }
 
-async function render(sandbox: Sandbox, { spec, presetPaths }: RenderInput, files: Prepared) {
+async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
   const dir = join(files.work, 'video');
   await mkdir(dir);
   const argv = renderArgv({
@@ -112,7 +122,7 @@ async function render(sandbox: Sandbox, { spec, presetPaths }: RenderInput, file
     presetDir: '/in/presets',
     output: '/out/video.mp4',
     format: videoFormat(spec),
-    presetSeconds: presetPaths.length > 1 ? spec.presetSeconds : 0,
+    presetSeconds: files.presetCount > 1 ? spec.presetSeconds : 0,
     gpu: sandbox.gpu,
   });
   const mounts: Mount[] = [
