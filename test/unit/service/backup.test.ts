@@ -1,4 +1,4 @@
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { backUp, restore } from '../../../src/service/backup.ts';
@@ -58,6 +58,23 @@ describe('backUp', () => {
   it('never replaces a backup, or puts one where the next would copy it', async () => {
     await expect(backUp(data, join(data, 'backup'))).rejects.toThrow('outside the data folder');
     await backUp(data, target);
+    await expect(backUp(data, target)).rejects.toThrow('already exists');
+  });
+
+  it('takes a folder with a slash at the end', async () => {
+    await backUp(data, `${target}/`);
+    expect(await files(target)).toEqual(['service.sqlite']);
+  });
+
+  it('follows links to see where the backup would go', async () => {
+    await mkdir(join(data, 'files'));
+    const link = join(h.dir, 'link');
+    await symlink(join(data, 'files'), link);
+    await expect(backUp(data, join(link, 'new', 'backup'))).rejects.toThrow('outside');
+    const linkedData = join(h.dir, 'linked-data');
+    await symlink(data, linkedData);
+    await expect(backUp(linkedData, join(data, 'backup'))).rejects.toThrow('outside');
+    await symlink(join(data, 'later'), target);
     await expect(backUp(data, target)).rejects.toThrow('already exists');
   });
 
