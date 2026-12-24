@@ -1,3 +1,4 @@
+import { CREDIT_PACK } from '../payments/payments.ts';
 import {
   creditCost,
   FREE,
@@ -43,5 +44,6 @@ A preset is one visual style. Results vary a lot, so expect to try a few times.
 
 - Free: 720p at 30 fps, up to ${minutes(FREE.maxDurationSeconds)}, ${FREE_RENDERS_PER_DAY} a day.
 - With credits: 1080p for ${cost('1080p')}, 4k for ${cost('4k')}, up to ${minutes(PAID.maxDurationSeconds)}. Failed renders are refunded.
+- \`POST /v1/checkout\` returns a page where a person can buy ${CREDIT_PACK.credits} credits for $${CREDIT_PACK.usdCents / 100}. Ask before buying.
 - Errors look like \`{"error": {"code": "...", "message": "..."}}\`. The message says what to do.
 `;

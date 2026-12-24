@@ -4,12 +4,14 @@ import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { HTTPException } from 'hono/http-exception';
 import { secureHeaders } from 'hono/secure-headers';
+import { CREDIT_PACK, type Payments } from '../payments/payments.ts';
 import { ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
 import type { Account } from '../service/store.ts';
 import { llmsTxt } from './llms.ts';
 import {
   accountSchema,
+  checkoutSchema,
   createRenderSchema,
   errorSchema,
   newAccountSchema,
@@ -24,6 +26,8 @@ import {
 
 export interface AppOptions {
   service: RenderService;
+  /** Left out if nothing is for sale. */
+  payments?: Payments;
   /** The caller's address, for the free limits. */
   clientIp: (c: Context) => string;
   log: (message: string, details: Record<string, unknown>) => void;
@@ -110,6 +114,13 @@ const routes = {
     request: idParam,
     responses: { 204: { description: 'Deleted' }, ...errors },
   }),
+  checkout: createRoute({
+    method: 'post',
+    path: '/v1/checkout',
+    summary: 'Buy credits',
+    security,
+    responses: { 201: json(checkoutSchema, 'A payment page for a person to open'), ...errors },
+  }),
   presets: createRoute({
     method: 'get',
     path: '/v1/presets',
@@ -137,22 +148,21 @@ const routes = {
   }),
 };
 
-export function createApp({ service, clientIp, log }: AppOptions) {
+export function createApp({ service, payments, clientIp, log }: AppOptions) {
   const app = new OpenAPIHono<Env>({
     defaultHook: (result) => {
       if (!result.success) throw new ServiceError('invalid_request', z.prettifyError(result.error));
     },
   });
   app.use(secureHeaders({ crossOriginResourcePolicy: 'same-origin' }));
-  app.use(
-    '/v1/*',
-    bodyLimit({
-      maxSize: 100 * 1024,
-      onError: () => {
-        throw new ServiceError('invalid_request', 'The request is too big');
-      },
-    }),
-  );
+  const limit = bodyLimit({
+    maxSize: 1024 * 1024,
+    onError: () => {
+      throw new ServiceError('invalid_request', 'The request is too big');
+    },
+  });
+  app.use('/v1/*', limit);
+  app.use('/webhooks/*', limit);
   app.onError((error, c) => {
     if (error instanceof ServiceError) {
       const { code, message, details, status } = error;
@@ -180,7 +190,13 @@ export function createApp({ service, clientIp, log }: AppOptions) {
     c.set('account', service.authenticate(key));
     await next();
   });
-  for (const path of ['/v1/account', '/v1/uploads', '/v1/renders', '/v1/renders/*']) {
+  for (const path of [
+    '/v1/account',
+    '/v1/checkout',
+    '/v1/uploads',
+    '/v1/renders',
+    '/v1/renders/*',
+  ]) {
     app.use(path, authenticate);
   }
 
@@ -223,6 +239,22 @@ export function createApp({ service, clientIp, log }: AppOptions) {
   });
   app.openapi(routes.deleteVideo, async (c) => {
     await service.deleteVideo(c.get('account'), c.req.valid('param').id);
+    return c.body(null, 204);
+  });
+  app.openapi(routes.checkout, async (c) => {
+    if (!payments) {
+      throw new ServiceError('payments_unavailable', 'Credits are not for sale at the moment');
+    }
+    const { url } = await payments.createCheckout(c.get('account').id);
+    return c.json({ url, ...CREDIT_PACK }, 201);
+  });
+  app.post('/webhooks/payments', async (c) => {
+    const signature = c.req.header('stripe-signature') ?? '';
+    const purchase = payments?.readWebhook(await c.req.text(), signature);
+    if (purchase) {
+      service.addPurchase(purchase);
+      log('credits bought', { ...purchase });
+    }
     return c.body(null, 204);
   });
   app.openapi(routes.presets, (c) => {

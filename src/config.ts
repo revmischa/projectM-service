@@ -17,6 +17,10 @@ const envSchema = z.object({
   LINK_SECRET: z.string().min(32).optional(),
   /** Trust X-Forwarded-For. Only behind a proxy that sets it. */
   TRUST_PROXY: flag,
+  /** `fake` gives credits away on a pretend payment page. `stripe` needs the two keys below. */
+  PAYMENTS: z.enum(['off', 'fake', 'stripe']).default('off'),
+  STRIPE_SECRET_KEY: z.string().startsWith('sk_').optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().startsWith('whsec_').optional(),
   /** Credits every new account gets, to try paid qualities locally. */
   STARTING_CREDITS: z.coerce.number().int().min(0).default(0),
 });
@@ -25,7 +29,13 @@ export type Config = ReturnType<typeof loadConfig>;
 
 export function loadConfig(env: NodeJS.ProcessEnv) {
   const values = envSchema.parse(env);
+  const { STRIPE_SECRET_KEY: secretKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = values;
+  if (values.PAYMENTS === 'stripe' && !(secretKey && webhookSecret)) {
+    throw new Error('PAYMENTS=stripe needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
+  }
   return {
+    payments: values.PAYMENTS,
+    stripe: secretKey && webhookSecret ? { secretKey, webhookSecret } : undefined,
     port: values.PORT,
     publicUrl: values.PUBLIC_URL ?? `http://localhost:${values.PORT}`,
     dataDir: resolve(values.DATA_DIR),

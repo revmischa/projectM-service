@@ -8,6 +8,7 @@ const STATUS = {
   upload_too_large: 413,
   rate_limited: 429,
   busy: 503,
+  payments_unavailable: 503,
 } as const;
 
 export type ServiceErrorCode = keyof typeof STATUS;

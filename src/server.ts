@@ -6,6 +6,8 @@ import type { Context } from 'hono';
 import { createApp } from './api/app.ts';
 import { fileRoutes, thumbnailRoutes } from './api/files.ts';
 import type { Config } from './config.ts';
+import { FakePayments } from './payments/fake.ts';
+import { StripePayments } from './payments/stripe.ts';
 import { loadCatalog } from './presets/pack.ts';
 import { renderVideo } from './render/render.ts';
 import type { Sandbox } from './render/sandbox.ts';
@@ -35,7 +37,21 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
   const { startingCredits } = config;
   const service = new RenderService({ store, storage, catalog, startingCredits });
 
-  const app = createApp({ service, log, clientIp: clientIp(config.trustProxy) });
+  const fake = config.payments === 'fake' ? new FakePayments(config.publicUrl) : undefined;
+  const stripe =
+    config.payments === 'stripe' && config.stripe
+      ? new StripePayments({ ...config.stripe, publicUrl: config.publicUrl })
+      : undefined;
+  const payments = fake ?? stripe;
+  const app = createApp({
+    ...{ service, log, clientIp: clientIp(config.trustProxy) },
+    ...(payments ? { payments } : {}),
+  });
+  if (fake)
+    app.route(
+      '/',
+      fake.routes((purchase) => service.addPurchase(purchase)),
+    );
   app.route('/', fileRoutes(storage));
   app.route('/', thumbnailRoutes(catalog, join(presets, 'thumbnails')));
 

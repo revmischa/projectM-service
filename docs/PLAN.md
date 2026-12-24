@@ -4,8 +4,7 @@ A web service that turns an audio file into a projectM video. 720p is free, high
 money. People can choose, filter and retry presets, and everything the website does is also an API
 that agents can use.
 
-Status: the renderer and the preset catalog exist. The rest is built in the order under
-[Phases](#phases).
+What exists so far is marked under [Phases](#phases).
 
 ## Architecture
 
@@ -202,8 +201,9 @@ One page, no framework, talking to the same API:
 1. **Base**: checks, tests, CI. Done.
 2. **Renderer**: pinned image, sandbox, output checks. Done.
 3. **Presets**: catalog, filters, screening. Done.
-4. **Service**: API, queue, worker, local storage, OpenAPI, llms.txt.
-5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use.
+4. **Service**: API, queue, worker, local storage, OpenAPI, llms.txt. Done.
+5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use. Done,
+   except that a refund or chargeback in Stripe doesn't take the credits back yet.
 6. **Website and MCP server.**
 7. **Deployment**: infrastructure as code, R2, Batch, a staging environment, a check of these cost
    estimates on real instances. Needs accounts and money.
