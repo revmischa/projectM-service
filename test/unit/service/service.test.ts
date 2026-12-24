@@ -127,6 +127,23 @@ describe('createRender', () => {
     );
   });
 
+  it('refuses if the account or the upload is deleted while it checks the file', async () => {
+    const uploadId = await h.upload();
+    const request = { uploadId, spec: PAID_SPEC, selection: random };
+    const making = h.service.createRender(h.caller, request);
+    const deleting = h.service.deleteUpload(h.account, uploadId);
+    await expect(making).rejects.toThrow(code('not_found'));
+    await deleting;
+
+    const again = { ...request, uploadId: await h.upload() };
+    const late = h.service.createRender(h.caller, again);
+    const closing = h.service.deleteAccount(h.account);
+    await expect(late).rejects.toThrow(code('not_found'));
+    await closing;
+    expect(h.service.listRenders(h.account, 9)).toEqual([]);
+    expect(credits()).toBe(5);
+  });
+
   it('takes credits, and refuses when there are too few', async () => {
     const request = { uploadId: await h.upload(), spec: PAID_SPEC, selection: random };
     await h.service.createRender(h.caller, request);
@@ -180,7 +197,7 @@ describe('createRender', () => {
 
   it('stops at the daily limit for everyone, credits or not', async () => {
     await h.close();
-    h = await harness({ startingCredits: 5, maxRendersPerDay: 1 });
+    h = await harness({ startingCredits: 5, limits: { perDay: 1 } });
     await finished();
     await expect(finished(PAID_SPEC)).rejects.toThrow(code('busy'));
     expect(credits()).toBe(5);
@@ -190,7 +207,7 @@ describe('createRender', () => {
 
   it('counts every time something is rendered toward the limit for everyone', async () => {
     await h.close();
-    h = await harness({ startingCredits: 5, maxRendersPerDay: 3 });
+    h = await harness({ startingCredits: 5, limits: { perDay: 3 } });
     h.renderer.before = () => {
       throw new RenderError('bad_picture', 'black');
     };
@@ -201,7 +218,7 @@ describe('createRender', () => {
 
   it("doesn't count files without audio toward the limit for everyone", async () => {
     await h.close();
-    h = await harness({ maxRendersPerDay: 1 });
+    h = await harness({ limits: { perDay: 1 } });
     h.renderer.beforeDecoding = () => {
       throw new RenderError('bad_audio', 'no audio');
     };
@@ -384,6 +401,22 @@ describe('videos', () => {
     expect(await h.storage.exists(uploadKey(uploadId))).toBe(true);
     const request = { uploadId: old.uploadId, spec: FREE_SPEC, selection: random };
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('not_found'));
+  });
+
+  it('never deletes an upload that a new video uses', async () => {
+    const uploads = [await h.upload(), await h.upload()];
+    h.clock.now += 2 * 60 * 60 * 1000 + 1;
+    const remove = h.storage.delete.bind(h.storage);
+    const asked: unknown[] = [];
+    h.storage.delete = async (key) => {
+      // While the first file is deleted, someone asks for a video of the other.
+      const uploadId = uploads.find((id) => uploadKey(id) !== key) ?? '';
+      const request = { uploadId, spec: FREE_SPEC, selection: random };
+      asked.push(await h.service.createRender(h.caller, request).catch((error) => error));
+      await remove(key);
+    };
+    await h.service.cleanUp();
+    expect(asked).toEqual([code('not_found'), code('not_found')]);
   });
 
   it('deletes uploads nobody used, and old files that belong to nothing', async () => {
