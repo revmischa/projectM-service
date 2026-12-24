@@ -55,10 +55,19 @@ stripe listen --forward-to localhost:8080/webhooks/payments   # prints the webho
 PAYMENTS=stripe STRIPE_SECRET_KEY=sk_test_... STRIPE_WEBHOOK_SECRET=whsec_... pnpm start
 ```
 
-When deployed, the webhook needs the events `checkout.session.completed`,
-`checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created` and
-`charge.dispute.closed`. A refund or a dispute takes the credits back, and returns them if the dispute is
-won. If they were already spent, the account owes them, and the next credits pay for that first.
+`PAYMENTS=fake` only starts with a `PUBLIC_URL` on localhost.
+
+When deployed, the webhook needs these events:
+
+- `checkout.session.completed` and `checkout.session.async_payment_succeeded`
+- `refund.created`, `refund.updated` and `refund.failed`
+- `charge.dispute.created`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated` and
+  `charge.dispute.closed`
+
+A refund or a dispute takes the credits back, and returns them if the refund fails or the dispute is won. If
+they were already spent, the account owes them, and the next credits pay for that first. An inquiry changes
+nothing unless it becomes a dispute. The events can arrive in any order. The Stripe account may sell other
+things too: their refunds and disputes are remembered for 30 days and change nothing.
 
 ### Previews
 

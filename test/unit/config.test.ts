@@ -40,6 +40,13 @@ describe('loadConfig', () => {
     expect(config.publicUrl).toBe(PUBLIC_URL);
   });
 
+  it('only pretends to sell credits on this machine', () => {
+    const LINK_SECRET = 'x'.repeat(32);
+    const fake = (PUBLIC_URL: string) => loadConfig({ PAYMENTS: 'fake', PUBLIC_URL, LINK_SECRET });
+    expect(() => fake('https://example.com')).toThrow('PAYMENTS=fake');
+    expect(fake('http://localhost:9000').payments).toBe('fake');
+  });
+
   it('refuses a short secret', () => {
     expect(() => loadConfig({ LINK_SECRET: 'short' })).toThrow();
   });

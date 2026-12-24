@@ -138,6 +138,33 @@ export const MIGRATIONS = [
    )
    INSERT INTO render_tries (render_id, started_at)
      SELECT renders.id, coalesce(finished_at, created_at) FROM renders JOIN numbers ON n <= tries;`,
+  // Each refund and dispute on its own, also ones of payments we don't know (yet). They replace
+  // purchases.refunded and purchases.disputed, which still count for what is in there.
+  `ALTER TABLE purchases ADD COLUMN amount INTEGER NOT NULL DEFAULT 500;
+   CREATE TABLE refunds (
+     id TEXT PRIMARY KEY,
+     payment TEXT NOT NULL,
+     amount INTEGER NOT NULL,
+     failed INTEGER NOT NULL,
+     heard_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX refunds_by_payment ON refunds (payment);
+   CREATE TABLE disputes (
+     id TEXT PRIMARY KEY,
+     payment TEXT NOT NULL,
+     held INTEGER NOT NULL,
+     -- When the provider says that this was so.
+     at INTEGER NOT NULL,
+     heard_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX disputes_by_payment ON disputes (payment);
+   -- Payment pages that may still be open.
+   CREATE TABLE checkouts (
+     id TEXT PRIMARY KEY,
+     account_id TEXT NOT NULL REFERENCES accounts (id),
+     created_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX checkouts_by_account ON checkouts (account_id);`,
 ];
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
@@ -266,10 +293,17 @@ export class Store {
     }
   }
 
-  /** Makes the key useless and returns the files that have to go. */
-  closeAccount(id: string, now: number): { uploads: string[]; videos: string[] } {
+  isClosed(id: string): boolean {
+    return this.#count('accounts WHERE id = ? AND key_hash = ?', id, closedKey(id)) > 0;
+  }
+
+  /** Makes the key useless and returns the files and payment pages that have to go. */
+  closeAccount(
+    id: string,
+    now: number,
+  ): { uploads: string[]; videos: string[]; checkouts: string[] } {
     return this.transaction(() => {
-      this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', `closed:${id}`, id);
+      this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', closedKey(id), id);
       this.#run('UPDATE renders SET idempotency_key = NULL WHERE account_id = ?', id);
       const uploads = this.#all(
         'UPDATE uploads SET deleted_at = ? WHERE account_id = ? AND deleted_at IS NULL RETURNING id',
@@ -279,8 +313,9 @@ export class Store {
         'UPDATE renders SET expires_at = NULL WHERE account_id = ? AND expires_at IS NOT NULL RETURNING id',
         id,
       );
+      const checkouts = this.#all('DELETE FROM checkouts WHERE account_id = ? RETURNING id', id);
       const ids = (rows: Row[]) => rows.map((row) => String(row.id));
-      return { uploads: ids(uploads), videos: ids(videos) };
+      return { uploads: ids(uploads), videos: ids(videos), checkouts: ids(checkouts) };
     });
   }
 
@@ -311,68 +346,108 @@ export class Store {
 
   // Purchases
 
-  addPurchase({ accountId, credits, reference, payment }: Purchase, now: number): boolean {
+  addPurchase({ accountId, credits, amount, reference, payment }: Purchase, now: number): boolean {
     return this.transaction(() => {
       if (!this.addCredits(accountId, credits, reference, now)) return false;
       this.#run(
-        'INSERT INTO purchases (payment, account_id, credits) VALUES (?, ?, ?)',
-        ...[payment, accountId, credits],
+        'INSERT INTO purchases (payment, account_id, credits, amount) VALUES (?, ?, ?, ?)',
+        ...[payment, accountId, credits, amount],
       );
+      // Messages come in any order, so it may have been refunded or disputed already.
+      this.#takeCredits(accountId, this.#returned(payment), `returned:${payment}`, now);
       return true;
     });
   }
 
-  hasPurchase(payment: string): boolean {
-    return this.#count('purchases WHERE payment = ?', payment) > 0;
-  }
-
-  refundPurchase(event: PaymentEvent & { type: 'refund' }, now: number): boolean {
-    // Rounded up, or many small refunds would leave credits behind. Refunds only ever grow, so a
-    // smaller number is an old message.
-    return this.#returnCredits(event, now, () =>
-      this.#run(
-        'UPDATE purchases SET refunded = max(refunded, ceil(credits * ? - 1e-9)) WHERE payment = ?',
-        ...[event.share, event.payment],
-      ),
-    );
-  }
-
-  disputePurchase(event: PaymentEvent & { type: 'dispute' }, now: number): boolean {
-    return this.#returnCredits(event, now, () =>
-      this.#run(
-        'UPDATE purchases SET disputed = ?, disputed_at = ? WHERE payment = ? AND disputed_at <= ?',
-        ...[Number(event.held), event.at, event.payment, event.at],
-      ),
-    );
-  }
-
-  /** Applies a change to a purchase, then takes or gives back the difference in credits. */
-  #returnCredits(event: { id: string; payment: string }, now: number, change: () => void): boolean {
-    const read = () => {
-      const row = this.#get(
-        `SELECT account_id, CASE WHEN disputed THEN credits ELSE refunded END AS returned
-         FROM purchases WHERE payment = ?`,
-        event.payment,
-      );
-      return { accountId: String(row?.account_id), returned: Number(row?.returned) };
-    };
+  /**
+   * Remembers a refund or dispute, then takes or gives back the difference in credits. One of an
+   * unknown payment waits for its purchase, until `forgetUnknownPayments`.
+   */
+  returnPayment(event: PaymentEvent & { type: 'refund' | 'dispute' }, now: number): boolean {
     return this.transaction(() => {
-      const { accountId, returned } = read();
-      change();
-      const taken = read().returned - returned;
-      const reference = `payment:${event.id}`;
-      if (taken <= 0) return taken < 0 && this.addCredits(accountId, -taken, reference, now);
-      this.#run(
-        'INSERT INTO credit_entries (reference, account_id, amount, created_at) VALUES (?, ?, ?, ?)',
-        ...[reference, accountId, -taken, now],
-      );
-      this.#run(
-        `UPDATE accounts SET credits = max(0, credits - ?),
-           credits_owed = credits_owed + max(0, ? - credits) WHERE id = ?`,
-        ...[taken, taken, accountId],
-      );
-      return true;
+      const { payment } = event;
+      const before = this.#returned(payment);
+      if (event.type === 'refund') this.#saveRefund(event, now);
+      else this.#saveDispute(event, now);
+      const purchase = this.#get('SELECT account_id FROM purchases WHERE payment = ?', payment);
+      if (!purchase) return false;
+      const taken = this.#returned(payment) - before;
+      return this.#takeCredits(String(purchase.account_id), taken, `payment:${event.id}`, now);
     });
+  }
+
+  #saveRefund(event: PaymentEvent & { type: 'refund' }, now: number): void {
+    this.#run(
+      `INSERT INTO refunds (id, payment, amount, failed, heard_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET failed = max(failed, excluded.failed)`,
+      ...[event.refund, event.payment, event.amount, Number(event.failed), now],
+    );
+  }
+
+  /** An older message changes nothing. In the same second, giving back comes after taking. */
+  #saveDispute(event: PaymentEvent & { type: 'dispute' }, now: number): void {
+    this.#run('UPDATE purchases SET disputed = 0 WHERE payment = ?', event.payment);
+    this.#run(
+      `INSERT INTO disputes (id, payment, held, at, heard_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET held = excluded.held, at = excluded.at
+       WHERE excluded.at > at OR (excluded.at = at AND NOT excluded.held)`,
+      ...[event.dispute, event.payment, Number(event.held), event.at, now],
+    );
+  }
+
+  /**
+   * How many credits of a purchase belong to money that was returned. Rounded up, or many small
+   * refunds would leave credits behind.
+   */
+  #returned(payment: string): number {
+    const row = this.#get(
+      `SELECT CASE
+         WHEN disputed OR EXISTS (SELECT 1 FROM disputes WHERE payment = purchases.payment AND held)
+         THEN credits
+         ELSE min(credits, max(refunded, (credits * (
+           SELECT coalesce(sum(refunds.amount), 0) FROM refunds
+           WHERE refunds.payment = purchases.payment AND NOT failed
+         ) + amount - 1) / amount))
+       END AS returned FROM purchases WHERE payment = ?`,
+      payment,
+    );
+    return Number(row?.returned ?? 0);
+  }
+
+  /** Below zero, the account owes them. A negative number gives them back. */
+  #takeCredits(accountId: string, taken: number, reference: string, now: number): boolean {
+    if (taken <= 0) return taken < 0 && this.addCredits(accountId, -taken, reference, now);
+    this.#run(
+      'INSERT INTO credit_entries (reference, account_id, amount, created_at) VALUES (?, ?, ?, ?)',
+      ...[reference, accountId, -taken, now],
+    );
+    this.#run(
+      `UPDATE accounts SET credits = max(0, credits - ?),
+         credits_owed = credits_owed + max(0, ? - credits) WHERE id = ?`,
+      ...[taken, taken, accountId],
+    );
+    return true;
+  }
+
+  /** Most of these belong to other things that are sold with the same Stripe account. */
+  forgetUnknownPayments(heardBefore: number): void {
+    for (const table of ['refunds', 'disputes']) {
+      this.#run(
+        `DELETE FROM ${table} WHERE heard_at < ? AND payment NOT IN (SELECT payment FROM purchases)`,
+        heardBefore,
+      );
+    }
+  }
+
+  addCheckout(id: string, accountId: string, now: number): void {
+    this.#run(
+      'INSERT INTO checkouts (id, account_id, created_at) VALUES (?, ?, ?)',
+      ...[id, accountId, now],
+    );
+  }
+
+  forgetCheckouts(createdBefore: number): void {
+    this.#run('DELETE FROM checkouts WHERE created_at < ?', createdBefore);
   }
 
   // Uploads
@@ -652,6 +727,8 @@ export class Store {
     this.#run('UPDATE renders SET expires_at = NULL WHERE id = ?', id);
   }
 }
+
+const closedKey = (accountId: string) => `closed:${accountId}`;
 
 function toRender(row: Row): Render {
   const json = (value: SQLInputValue | undefined) =>
