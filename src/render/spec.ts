@@ -1,0 +1,35 @@
+import { z } from 'zod';
+
+export const QUALITIES = {
+  '720p': { width: 1280, height: 720, maxKbps: { 30: 8_000, 60: 12_000 } },
+  '1080p': { width: 1920, height: 1080, maxKbps: { 30: 16_000, 60: 24_000 } },
+  '4k': { width: 3840, height: 2160, maxKbps: { 30: 45_000, 60: 60_000 } },
+} as const;
+
+/** What a renderer needs to know, apart from the audio and the preset files. */
+export const renderSpecSchema = z.object({
+  quality: z.enum(['720p', '1080p', '4k']),
+  fps: z.union([z.literal(30), z.literal(60)]),
+  /** Seconds each preset is shown before switching to the next. */
+  presetSeconds: z.number().min(3).max(600),
+});
+
+export type Quality = keyof typeof QUALITIES;
+export type RenderSpec = z.infer<typeof renderSpecSchema>;
+
+export interface VideoFormat {
+  width: number;
+  height: number;
+  fps: number;
+  maxKbps: number;
+}
+
+export function videoFormat({ quality, fps }: Pick<RenderSpec, 'quality' | 'fps'>): VideoFormat {
+  const { width, height, maxKbps } = QUALITIES[quality];
+  return { width, height, fps, maxKbps: maxKbps[fps] };
+}
+
+/** How many presets a song of this length gets through. */
+export function presetCount(durationSeconds: number, presetSeconds: number): number {
+  return Math.max(1, Math.ceil(durationSeconds / presetSeconds));
+}

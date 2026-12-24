@@ -1,23 +1,23 @@
-# ProjectM Music Visualization Service
+# projectM service
 
-This is a web service designed to run on AWS to convert audio files to video files by
-running the audio data through the [projectM music visualizer](https://github.com/projectM-visualizer/projectm).
+Upload an audio file, get back a video of [projectM](https://github.com/projectM-visualizer/projectm)
+visualizing it.
 
-It makes use of the [projectM gstreamer plugin](https://github.com/projectM-visualizer/gst-projectm).
+This is being rebuilt from scratch. The 2024 prototype (a Rust Lambda deployed with CDK) is in the
+git history before this commit.
 
-## Quickstart
+## Development
 
-Configure some AWS credentials and create a profile for the account you wish to deploy in.
-
-If using an IAM user, run `aws configure`.
-
-If using SSO, run `aws configure sso`.
-
-Give your AWS profile a name.
+Needs Node 24 and pnpm (`corepack enable`).
 
 ```shell
-npm i -g pnpm
 pnpm install
-pnpm exec cdk bootstrap --profile my-profile   # one-time setup
-pnpm exec cdk deploy --profile my-profile
+pnpm check   # lint, types and unit tests; CI runs the same command
+pnpm fix     # apply formatting and safe lint fixes
 ```
+
+Conventions for people and coding agents are in [AGENTS.md](AGENTS.md).
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE).
