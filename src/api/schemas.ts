@@ -130,6 +130,9 @@ export const presetViewSchema = presetSchema
 export const presetQuerySchema = z.strictObject({
   category: z.string().optional().openapi({ description: 'One or more, separated by commas' }),
   search: presetFilterSchema.shape.search,
+  seed: z.coerce.number().int().min(0).max(0xffffffff).optional().openapi({
+    description: 'Shuffles them. The same number gives the same order, for the next page',
+  }),
   offset: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });

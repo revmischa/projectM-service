@@ -327,10 +327,10 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     return c.body(null, 204);
   });
   app.openapi(routes.presets, (c) => {
-    const { category, search, offset, limit } = c.req.valid('query');
-    const found = service.catalog.filter({ categories: category?.split(','), search });
-    const page = found.slice(offset, offset + limit);
-    return c.json({ total: found.length, presets: page.map(toPresetView) }, 200);
+    const { category, search, ...page } = c.req.valid('query');
+    const filter = { categories: category?.split(','), search };
+    const { total, presets } = service.catalog.page(filter, page);
+    return c.json({ total, presets: presets.map(toPresetView) }, 200);
   });
   app.openapi(routes.categories, (c) => c.json({ categories: service.catalog.categories() }, 200));
 

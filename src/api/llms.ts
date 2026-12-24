@@ -50,6 +50,7 @@ A preset is one visual style. Results vary a lot, so expect to try a few times.
 - Random is the default. Narrow it down with
   \`"presets": {"mode": "random", "filter": {"categories": ["Fractal"], "search": "geiss"}}\`.
 - For specific ones use \`"presets": {"mode": "list", "ids": ["..."]}\`, from \`GET /v1/presets\`.
+  Add \`seed\` with any number to list them shuffled.
 - A finished render lists its presets and when each starts. To replace some and keep the rest,
   \`POST /v1/renders/{id}/retry\` with \`{"drop": ["<id>"]}\` or \`{"keep": ["<id>"]}\`.
 - To get a result you like in higher quality, start a render with the same upload, the same
