@@ -4,6 +4,9 @@
 const $ = (id) => document.getElementById(id);
 const stage = $('stage');
 const loop = $('stage-loop');
+/** The same picture without letters, at the top of the page. */
+const example = $('example');
+const loops = [loop, example];
 const canvas = $('stage-video');
 const code = $('stage-code');
 
@@ -57,10 +60,23 @@ function drawControls() {
 
 function showLoop() {
   const { id, name } = backdrops[current];
-  loop.poster = `/backdrop/${id}.jpg`;
-  loop.src = `/backdrop/${id}.mp4`;
-  if (!paused) loop.play().catch(() => {});
+  for (const video of loops) {
+    video.poster = `/backdrop/${id}.jpg`;
+    // Someone who doesn't want movement shouldn't download it either.
+    video.preload = paused ? 'none' : 'auto';
+    video.src = `/backdrop/${id}.mp4`;
+  }
+  $('example-name').textContent = name;
+  if (!paused) play();
   write(name, `/backdrop/${id}.milk`);
+}
+
+function play() {
+  for (const video of loops) video.play().catch(() => {});
+}
+
+function pause() {
+  for (const video of loops) video.pause();
 }
 
 function next() {
@@ -81,7 +97,7 @@ export function follow(video, presets) {
   video.addEventListener('play', () => {
     if (paused || following === video) return;
     following = video;
-    loop.pause();
+    pause();
     drawControls();
     const context = canvas.getContext('2d');
     let shown;
@@ -109,9 +125,9 @@ export const reveal = (on) => stage.classList.toggle('revealed', on);
 
 $('stage-pause').onclick = () => {
   paused = !paused;
-  if (paused) loop.pause();
+  if (paused) pause();
   if (paused && following) stopFollowing();
-  else if (!paused) loop.play().catch(() => {});
+  else if (!paused) play();
   drawControls();
 };
 $('stage-next').onclick = next;

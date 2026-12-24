@@ -110,7 +110,8 @@ takes over, written in the code of the preset it is showing.
 
 The rest of the page is black and white, so all color comes from the visuals.
 
-`pnpm backdrop <preset id> ...` renders the loops in `public/backdrop/` from other presets. A test fails
+`pnpm backdrop <preset id> ...` renders the loops in `public/backdrop/` from other presets. They are
+also the example at the top of the page. A test fails
 if one of them is in `presets/removed.json`.
 
 The font is [Martian Mono](https://github.com/evilmartians/mono), under the SIL Open Font License.

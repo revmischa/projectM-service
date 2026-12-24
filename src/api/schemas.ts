@@ -1,10 +1,16 @@
 import { z } from '@hono/zod-openapi';
 import { type Preset, presetFilterSchema, presetSchema } from '../presets/catalog.ts';
-import { renderSpecSchema } from '../render/spec.ts';
+import { QUALITIES, type Quality, renderSpecSchema } from '../render/spec.ts';
 import { selectionSchema } from '../service/selection.ts';
 import type { RenderService } from '../service/service.ts';
 import type { Account, Render } from '../service/store.ts';
-import { FREE_RENDERS_PER_DAY } from '../service/tiers.ts';
+import {
+  creditCost,
+  FREE,
+  FREE_RENDERS_PER_DAY,
+  MAX_UPLOAD_BYTES,
+  PAID,
+} from '../service/tiers.ts';
 
 export const errorSchema = z
   .object({
@@ -37,6 +43,14 @@ export const offerSchema = z
     newAccount: accountSchema.pick({ credits: true, freeRendersLeft: true }).openapi({
       description: 'What an account made from your address would start with',
     }),
+    prices: z
+      .array(renderSpecSchema.pick({ quality: true, fps: true }).extend({ credits: z.number() }))
+      .openapi({ description: 'What a video costs. 0 is free' }),
+    freeRendersPerDay: z.number().int(),
+    maxSeconds: z
+      .object({ free: z.number(), paid: z.number() })
+      .openapi({ description: 'How long a song can be' }),
+    maxUploadBytes: z.number().int(),
   })
   .openapi('Offer');
 
@@ -136,6 +150,12 @@ export const toAccountView = (service: RenderService, account: Account) => ({
 export const toOffer = (service: RenderService, ip: string): z.infer<typeof offerSchema> => ({
   creditsForSale: service.creditsForSale,
   newAccount: { credits: service.startingCredits(ip), freeRendersLeft: FREE_RENDERS_PER_DAY },
+  prices: (Object.keys(QUALITIES) as Quality[]).flatMap((quality) =>
+    ([30, 60] as const).map((fps) => ({ quality, fps, credits: creditCost({ quality, fps }) })),
+  ),
+  freeRendersPerDay: FREE_RENDERS_PER_DAY,
+  maxSeconds: { free: FREE.maxDurationSeconds, paid: PAID.maxDurationSeconds },
+  maxUploadBytes: MAX_UPLOAD_BYTES,
 });
 
 export const toUploadView = (upload: ReturnType<RenderService['createUpload']>) => ({

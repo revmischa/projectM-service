@@ -171,7 +171,7 @@ the two can't drift apart.
 
 |                               |                                                            |
 | ----------------------------- | ---------------------------------------------------------- |
-| `GET /v1/offer`               | What is free, and whether credits are for sale. No key     |
+| `GET /v1/offer`               | Limits, prices and what a new account gets. No key needed  |
 | `POST /v1/accounts`           | Create an account, returns an API key                      |
 | `GET /v1/account`             | Credits and what is left of today's free renders           |
 | `POST /v1/uploads`            | Returns a URL to `PUT` the audio to                        |

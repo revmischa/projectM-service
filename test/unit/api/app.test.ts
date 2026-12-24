@@ -152,6 +152,17 @@ describe('API', () => {
     expect(await offer()).toEqual({
       creditsForSale: false,
       newAccount: { credits: 0, freeRendersLeft: 3 },
+      prices: [
+        ...[{ quality: '720p', fps: 30, credits: 0 }],
+        ...[{ quality: '720p', fps: 60, credits: 1 }],
+        ...[{ quality: '1080p', fps: 30, credits: 1 }],
+        ...[{ quality: '1080p', fps: 60, credits: 1 }],
+        ...[{ quality: '4k', fps: 30, credits: 3 }],
+        ...[{ quality: '4k', fps: 60, credits: 3 }],
+      ],
+      freeRendersPerDay: 3,
+      maxSeconds: { free: 360, paid: 1200 },
+      maxUploadBytes: 200 * 1024 * 1024,
     });
     h.clock.now += DAY + 1;
     expect(await offer()).toMatchObject({ newAccount: { credits: 1 } });

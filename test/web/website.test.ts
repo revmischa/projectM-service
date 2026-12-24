@@ -9,13 +9,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createApp } from '../../src/api/app.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from '../../src/api/files.ts';
 import { FakePayments } from '../../src/payments/fake.ts';
+import { RenderError } from '../../src/render/render.ts';
+import type { RenderServiceOptions } from '../../src/service/service.ts';
 import { harness } from '../unit/service/harness.ts';
 
 let browser: Browser;
 let page: Page;
 let h: Awaited<ReturnType<typeof harness>>;
-let stop: () => Promise<void>;
+let stop: (() => Promise<void>) | undefined;
 let url: string;
+let port: number;
 const problems: string[] = [];
 
 beforeAll(async () => {
@@ -28,11 +31,17 @@ afterAll(() => browser?.close());
 beforeEach(async () => {
   const probe = createServer().listen(0);
   await once(probe, 'listening');
-  const { port } = probe.address() as AddressInfo;
+  ({ port } = probe.address() as AddressInfo);
   await new Promise((done) => probe.close(done));
   url = `http://localhost:${port}`;
 
-  h = await harness({ baseUrl: url, creditsForSale: true });
+  await start({ creditsForSale: true });
+});
+
+/** Can be called again, for a service with other settings. */
+async function start(options: Partial<RenderServiceOptions>) {
+  await stop?.();
+  h = await harness({ baseUrl: url, ...options });
   h.clock.now = Date.now();
   const { service, storage, catalog, dir, worker } = h;
   const payments = new FakePayments(url);
@@ -65,9 +74,10 @@ beforeEach(async () => {
     await new Promise((done) => server.close(done));
     await h.close();
   };
-});
+}
 afterEach(async () => {
-  await stop();
+  await stop?.();
+  stop = undefined;
   expect(problems).toEqual([]);
 });
 
@@ -85,6 +95,8 @@ async function make() {
 async function buy() {
   await button('Buy credits').click();
   await button('Pay').click();
+  await page.getByText('Thank you, your payment went through').waitFor();
+  expect(page.url()).toBe(`${url}/`);
   await page.getByText('Credits: 5').waitFor();
 }
 
@@ -115,7 +127,9 @@ it('makes a video from chosen presets', async () => {
   await page.getByLabel('Pick my own').check();
   await page.getByLabel('Search presets').fill('p7');
   await page.getByTitle('Add p7').click();
-  await page.getByLabel('Search presets').fill('p12');
+  await page.getByLabel('Search presets').fill('p');
+  await page.getByLabel('Kind of preset').selectOption('B');
+  await expect.poll(() => page.getByTitle(/^Add /).count()).toBe(10);
   await page.getByTitle('Add p12').click();
   await make();
   expect(await shown(0)).toEqual(['p7', 'p12', 'p7', 'p12', 'p7']);
@@ -155,6 +169,108 @@ it('explains a missing credit, sells some, then renders in 4K', async () => {
   await expect.poll(() => videos().count()).toBe(2);
   await page.getByText('Credits: 2').waitFor();
   expect(await shown(1)).toHaveLength(5);
+});
+
+it('checks the credits before it uploads anything', async () => {
+  const uploads: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT') uploads.push(request.url());
+  });
+  await page.locator('#file').setInputFiles(song);
+  await page.getByLabel('4K, 3 credits').check();
+  await button('Make the video, 3 credits').click();
+  await page.getByRole('alert').getByText('This costs 3 credits and you have 0. Buy').waitFor();
+
+  const { apiKey } = h.service.createAccount('192.0.2.1');
+  await page.evaluate(`localStorage.setItem('apiKey', '${apiKey}')`);
+  h.service.freeRendersLeft = () => 0;
+  await page.reload();
+  await page.getByText('videos left today: 0').waitFor();
+  await page.locator('#file').setInputFiles(song);
+  await page.getByLabel('720p, free').check();
+  await button('Make the video').click();
+  await page.getByText('You get 3 free videos a day').waitFor();
+  expect(uploads).toEqual([]);
+});
+
+it('offers what costs credits only to those who have some when nothing is for sale', async () => {
+  await start({ creditsForSale: false });
+  await page.getByText('1080p and 4K cost more credits than you have').waitFor();
+  expect(await page.getByLabel('4K, 3 credits').isDisabled()).toBe(true);
+  expect(await page.locator('#account').textContent()).not.toContain('Credits');
+  await page.getByText('Up to 6 minutes, and 200 MB. 3 free videos a day.').waitFor();
+  await make();
+  expect(await button('4K, 3 credits').isVisible()).toBe(false);
+
+  await start({ creditsForSale: false, startingCredits: 1 });
+  // The harness made the first account from this address.
+  h.clock.now += 365 * 24 * 60 * 60 * 1000;
+  await page.reload();
+  await page.getByText('Credits: 1').waitFor();
+  await page.getByText('Up to 6 minutes, or 20 with credits').waitFor();
+  expect(await page.getByLabel('1080p, 1 credit').isDisabled()).toBe(false);
+  await page.getByText('4K costs more credits than you have').waitFor();
+  expect(await page.getByLabel('4K, 3 credits').isDisabled()).toBe(true);
+});
+
+it('offers to choose another file when this one is too big, too long or not a song', async () => {
+  await page.getByText('Up to 6 minutes, or 20 with credits').waitFor();
+  await page.evaluate(`(() => {
+    const files = new DataTransfer();
+    const file = new File(['song'], 'big.wav');
+    Object.defineProperty(File.prototype, 'size', { configurable: true, get: () => 201 * 1024 * 1024 });
+    files.items.add(file);
+    document.getElementById('file').files = files.files;
+    document.getElementById('file').dispatchEvent(new Event('change'));
+    delete File.prototype.size;
+  })()`);
+  await page.getByText('big.wav is too big. Choose another file, of up to 200 MB').waitFor();
+  await page.getByText('Choose a song, or drop it here').waitFor();
+
+  h.renderer.beforeDecoding = () => {
+    throw new RenderError('audio_too_long', 'too long');
+  };
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  await page.getByText('It can be up to 6 minutes, or 20 with credits').waitFor();
+  expect(await button('Try other visuals').count()).toBe(0);
+  const chooser = page.waitForEvent('filechooser');
+  await button('Choose another file').click();
+  await chooser;
+});
+
+it('says how long it has been working, and shows it on a phone', async () => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  h.store.claimRender = () => undefined;
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  await page.getByText('You can close this page').waitFor();
+  const time = page.locator('.video time');
+  await expect.poll(() => time.textContent(), { timeout: 8000 }).toMatch(/^0:0[1-9]$/);
+  const inView = await page.evaluate(
+    "document.querySelector('.video').getBoundingClientRect().bottom <= innerHeight",
+  );
+  expect(inView).toBe(true);
+});
+
+it('shows an example, which only moves for those who like that', async () => {
+  const example = page.locator('#example');
+  const playing = () =>
+    example.evaluate((video) => !(video as unknown as { paused: boolean }).paused);
+  await expect.poll(playing).toBe(true);
+  await button('Pause').click();
+  expect(await playing()).toBe(false);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const loaded: string[] = [];
+  page.on('request', (request) => loaded.push(request.url()));
+  await page.reload();
+  await expect.poll(() => example.getAttribute('poster')).toMatch(/jpg$/);
+  await page.getByText('videos left today').waitFor();
+  expect(await playing()).toBe(false);
+  expect(loaded.filter((address) => address.endsWith('.mp4'))).toEqual([]);
+  await button('Play').click();
+  await expect.poll(playing).toBe(true);
 });
 
 it('asks for a song first, and fits on a phone', async () => {
@@ -224,27 +340,29 @@ it('pays once when the answer gets lost, for a new video and for a retry', async
   page.on('request', (request) => {
     if (request.method() === 'PUT') uploads++;
   });
-  await page.getByLabel('1080p, 1 credit').check();
+  // The second click has to work although fewer than 3 are left.
+  await page.getByLabel('4K, 3 credits').check();
   await page.locator('#file').setInputFiles(song);
   await loseAnswer('/v1/renders');
   await button('Make the video').click();
   await page.getByText('We got no answer').waitFor();
   await button('Make the video').click();
   await videos().first().locator('video').waitFor();
-  await page.getByText('Credits: 4').waitFor();
+  await page.getByText('Credits: 2').waitFor();
   expect(uploads).toBe(1);
+
+  // That was answered, so this is a new one.
+  await page.getByLabel('1080p, 1 credit').check();
+  await button('Make the video, 1 credit').click();
+  await expect.poll(() => videos().count()).toBe(2);
+  await page.getByText('Credits: 1').waitFor();
 
   await loseAnswer('/v1/renders/*/retry');
   await button('Replace all visuals, 1 credit').click();
   await page.getByText('We got no answer').waitFor();
   await button('Replace all visuals, 1 credit').click();
-  await expect.poll(() => videos().count()).toBe(2);
-  await page.getByText('Credits: 3').waitFor();
-
-  // That was answered, so this is a new one.
-  await button('Make the video').click();
   await expect.poll(() => videos().count()).toBe(3);
-  await page.getByText('Credits: 2').waitFor();
+  await page.getByText('Credits: 0').waitFor();
 });
 
 it('says what replacing costs, and replaces a preset everywhere it is shown', async () => {
