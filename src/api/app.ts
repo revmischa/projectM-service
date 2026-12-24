@@ -17,12 +17,16 @@ import {
   createRenderSchema,
   errorSchema,
   newAccountSchema,
+  offerSchema,
   presetQuerySchema,
   presetViewSchema,
   renderSchema,
   retrySchema,
+  toAccountView,
+  toOffer,
   toPresetView,
   toRenderView,
+  toUploadView,
   uploadSchema,
 } from './schemas.ts';
 
@@ -53,11 +57,18 @@ const security = [{ apiKey: [] }];
 const idParam = { params: z.object({ id: z.string() }) };
 const idempotency = z.object({
   'idempotency-key': z.string().min(1).max(200).optional().openapi({
-    description: 'Any unique text. Repeating a request with the same key returns the first render',
+    description:
+      'Any unique text. Repeating a request with the same key returns the first render. With a different request it is refused, as `idempotency_key_reused`',
   }),
 });
 
 const routes = {
+  offer: createRoute({
+    method: 'get',
+    path: '/v1/offer',
+    summary: 'What you get without paying, and whether credits are for sale',
+    responses: { 200: json(offerSchema, 'The offer'), ...errors },
+  }),
   createAccount: createRoute({
     method: 'post',
     path: '/v1/accounts',
@@ -247,22 +258,28 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     app.use(path, authenticate);
   }
 
-  const accountView = (account: Account) => ({
-    ...account,
-    creditsForSale: service.creditsForSale,
-    freeRendersLeft: service.freeRendersLeft(account),
-  });
+  // The validator takes a body of another type for an empty one, and would use the defaults.
+  for (const path of ['/v1/renders', '/v1/renders/:id/retry']) {
+    app.post(path, async (c, next) => {
+      if (!/^application\/json\b/i.test(c.req.header('content-type') ?? '')) {
+        throw new ServiceError('invalid_request', 'Send JSON, with content-type: application/json');
+      }
+      await next();
+    });
+  }
+
   const caller = (c: Context<Env>) => ({
     account: c.get('account'),
     ip: clientIp(c),
     idempotencyKey: c.req.header('idempotency-key'),
   });
 
+  app.openapi(routes.offer, (c) => c.json(toOffer(service, clientIp(c)), 200));
   app.openapi(routes.createAccount, (c) => {
     const { account, apiKey } = service.createAccount(clientIp(c));
-    return c.json({ account: accountView(account), apiKey }, 201);
+    return c.json({ account: toAccountView(service, account), apiKey }, 201);
   });
-  app.openapi(routes.account, (c) => c.json(accountView(c.get('account')), 200));
+  app.openapi(routes.account, (c) => c.json(toAccountView(service, c.get('account')), 200));
   app.openapi(routes.deleteAccount, async (c) => {
     await service.deleteAccount(c.get('account'));
     return c.body(null, 204);
@@ -271,10 +288,9 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     await service.deleteUpload(c.get('account'), c.req.valid('param').id);
     return c.body(null, 204);
   });
-  app.openapi(routes.createUpload, (c) => {
-    const upload = service.createUpload(caller(c));
-    return c.json({ ...upload, expiresAt: new Date(upload.expiresAt).toISOString() }, 201);
-  });
+  app.openapi(routes.createUpload, (c) =>
+    c.json(toUploadView(service.createUpload(caller(c))), 201),
+  );
   app.openapi(routes.createRender, async (c) => {
     const { uploadId, presets: selection, ...spec } = c.req.valid('json');
     const render = await service.createRender(caller(c), { uploadId, spec, selection });
@@ -325,6 +341,11 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
   app.post('/mcp', (c) =>
     handleMcp(c.req.raw, { service, caller: caller(c), ...(payments ? { payments } : {}) }),
   );
+  // There are no sessions, so there is nothing to listen to or to end.
+  app.all('/mcp', (c) => {
+    const message = 'Only POST works here. There are no sessions';
+    return c.json({ error: { code: 'invalid_request', message } }, 405, { allow: 'POST' });
+  });
   app.doc31('/openapi.json', {
     openapi: '3.1.0',
     info: {
@@ -333,6 +354,6 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
       description: 'Turns an audio file into a projectM music visualization video.',
     },
   });
-  app.get('/llms.txt', (c) => c.text(llmsTxt));
+  app.get('/llms.txt', (c) => c.text(llmsTxt(service)));
   return app;
 }

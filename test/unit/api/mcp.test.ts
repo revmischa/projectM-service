@@ -38,15 +38,26 @@ async function call(name: string, args: Record<string, unknown> = {}) {
 it('lists its tools', async () => {
   const { tools } = await client.listTools();
   expect(tools.map(({ name }) => name).sort()).toEqual([
-    ...['buy_credits', 'create_render', 'create_upload', 'delete_video', 'get_account'],
-    ...['get_render', 'list_renders', 'retry_render', 'search_presets'],
+    ...['buy_credits', 'create_render', 'create_upload', 'delete_account', 'delete_upload'],
+    ...[
+      'delete_video',
+      'get_account',
+      'get_render',
+      'list_renders',
+      'retry_render',
+      'search_presets',
+    ],
   ]);
   expect(client.getInstructions()).toContain('create_upload');
+  // Nothing in it is chosen at random.
+  expect((await client.listTools()).tools).toEqual(tools);
 });
 
 it('makes, retries and deletes a video', async () => {
   const upload = await call('create_upload');
   await h.storage.receive(uploadKey(upload.id), new Blob(['song']).stream(), upload.maxBytes);
+  expect(Date.parse(upload.expiresAt)).toBe(h.clock.now + 60 * 60 * 1000);
+  expect(upload.expiresAt).toMatch(/Z$/);
   const { presets, total } = await call('search_presets', { category: 'A', limit: 2 });
   expect([presets.length, total]).toEqual([2, 10]);
   const ids = presets.map(({ id }: { id: string }) => id);
@@ -65,6 +76,36 @@ it('makes, retries and deletes a video', async () => {
   expect((await call('list_renders')).renders).toHaveLength(2);
   expect(await call('delete_video', { id })).toMatchObject({ deleted: id });
   expect(await call('get_account')).toMatchObject({ freeRendersLeft: 1 });
+});
+
+it('refuses options it does not know', async () => {
+  for (const [name, args] of [
+    ['create_render', { uploadId: 'x', qualty: '4k' }],
+    ['retry_render', { id: 'x', kep: [] }],
+    ['search_presets', { categories: 'A' }],
+    ['delete_video', { id: 'x', now: true }],
+  ] as const) {
+    const { isError, content } = await client.callTool({ name, arguments: args });
+    expect(isError).toBe(true);
+    expect(JSON.stringify(content)).toMatch(/unrecognized/i);
+  }
+});
+
+it('deletes an upload, then the account', async () => {
+  const { id } = await call('create_upload');
+  expect(await call('delete_upload', { id })).toEqual({ isError: false, deleted: id });
+  expect(await call('delete_upload', { id })).toMatchObject({ error: { code: 'not_found' } });
+  expect(await call('delete_account')).toMatchObject({ isError: false });
+  await expect(call('get_account')).rejects.toThrow('Unknown API key');
+});
+
+it('only answers POST', async () => {
+  const { apiKey } = h.service.createAccount('192.0.2.1');
+  for (const method of ['GET', 'DELETE']) {
+    const headers = { authorization: `Bearer ${apiKey}`, accept: 'text/event-stream' };
+    const response = await app.request('/mcp', { method, headers });
+    expect([response.status, response.headers.get('allow')]).toEqual([405, 'POST']);
+  }
 });
 
 it('answers with errors an agent can act on', async () => {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
 import { fileRoutes, presetFileRoutes } from '../../../src/api/files.ts';
 import { FakePayments } from '../../../src/payments/fake.ts';
-import { videoKey } from '../../../src/storage/storage.ts';
+import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
 import { DAY, harness, id } from '../service/harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
@@ -28,7 +28,8 @@ function start(maxBytesPerDay?: number) {
     clientIp: () => '192.0.2.5',
     log: (message) => logged.push(message),
   });
-  app.route('/', fileRoutes(h.storage, { now: () => h.clock.now, maxBytesPerDay }));
+  const isKnown = (key: string) => h.store.isFileKnown(key);
+  app.route('/', fileRoutes(h.storage, { isKnown, now: () => h.clock.now, maxBytesPerDay }));
   app.route(
     '/',
     payments.routes((purchase) => h.service.addPurchase(purchase)),
@@ -94,6 +95,67 @@ describe('API', () => {
       status: 402,
       body: { error: { code: 'insufficient_credits', details: { cost: 1, available: 0 } } },
     });
+  });
+
+  it('refuses an idempotency key that was used for something else', async () => {
+    const uploadId = await upload();
+    const headers = { 'idempotency-key': 'k' };
+    const first = await call('POST', '/v1/renders', { uploadId }, headers);
+    // The defaults, written out, ask for the same thing.
+    const same = { uploadId, quality: '720p', presets: { mode: 'random', filter: {} } };
+    expect((await call('POST', '/v1/renders', same, headers)).body.id).toBe(first.body.id);
+    const reused = { status: 409, body: { error: { code: 'idempotency_key_reused' } } };
+    const other = { uploadId, quality: '1080p' };
+    expect(await call('POST', '/v1/renders', other, headers)).toMatchObject(reused);
+
+    await h.worker.runOnce();
+    const path = `/v1/renders/${first.body.id}/retry`;
+    expect(await call('POST', path, {}, headers)).toMatchObject(reused);
+    const [{ id }] = (await call('GET', `/v1/renders/${first.body.id}`)).body.presets;
+    const retry = { 'idempotency-key': 'r' };
+    const retried = await call('POST', path, { drop: [id] }, retry);
+    expect((await call('POST', path, { drop: [id] }, retry)).body.id).toBe(retried.body.id);
+    expect(await call('POST', path, { keep: [id] }, retry)).toMatchObject(reused);
+  });
+
+  it('refuses options it does not know instead of using the defaults', async () => {
+    const uploadId = await upload();
+    const refused = { status: 400, body: { error: { code: 'invalid_request' } } };
+    for (const wrong of [
+      { qualty: '4k' },
+      { presets: { mode: 'random', filter: { category: 'A' } } },
+      { presets: { mode: 'random', ids: [id(1)] } },
+      { presets: { mode: 'list', ids: [id(1)], seed: 1 } },
+    ]) {
+      expect(await call('POST', '/v1/renders', { uploadId, ...wrong })).toMatchObject(refused);
+    }
+    expect(await call('GET', '/v1/presets?categories=A')).toMatchObject(refused);
+    const untyped = { 'content-type': 'text/plain' };
+    expect(await call('POST', '/v1/renders', { uploadId }, untyped)).toMatchObject(refused);
+
+    const { body } = await call('POST', '/v1/renders', { uploadId });
+    await h.worker.runOnce();
+    const path = `/v1/renders/${body.id}/retry`;
+    expect(await call('POST', path, { kep: [id(1)] })).toMatchObject(refused);
+    expect(await call('POST', path, {}, untyped)).toMatchObject(refused);
+    for (const wrong of [{ keep: [id(99)] }, { drop: [id(99)] }]) {
+      expect(await call('POST', path, wrong)).toMatchObject({
+        status: 400,
+        body: { error: { code: 'invalid_request', details: { unknown: [id(99)] } } },
+      });
+    }
+    expect((await call('GET', '/v1/renders')).body.renders).toHaveLength(1);
+  });
+
+  it('says what a new account gets, without making one', async () => {
+    const offer = async () => (await app.request('/v1/offer')).json();
+    // This address already has an account, and only the first gets credits.
+    expect(await offer()).toEqual({
+      creditsForSale: false,
+      newAccount: { credits: 0, freeRendersLeft: 3 },
+    });
+    h.clock.now += DAY + 1;
+    expect(await offer()).toMatchObject({ newAccount: { credits: 1 } });
   });
 
   it('sells credits, once per payment', async () => {
@@ -194,6 +256,27 @@ describe('API', () => {
     expect((await call('GET', '/v1/account')).status).toBe(401);
   });
 
+  it('does not keep a file whose upload has been deleted, before or while it arrives', async () => {
+    const send = async (deleted: 'before' | 'during') => {
+      const { id, url } = (await call('POST', '/v1/uploads')).body;
+      const remove = () => call('DELETE', `/v1/uploads/${id}`);
+      if (deleted === 'before') await remove();
+      const body = new ReadableStream({
+        async pull(controller) {
+          controller.enqueue(new TextEncoder().encode('song'));
+          if (deleted === 'during') await remove();
+          controller.close();
+        },
+      });
+      const put = await app.request(url, { method: 'PUT', body, duplex: 'half' } as RequestInit);
+      expect(put.status).toBe(404);
+      expect(await put.json()).toMatchObject({ error: { code: 'not_found' } });
+      expect(await h.storage.exists(uploadKey(id))).toBe(false);
+    };
+    await send('before');
+    await send('during');
+  });
+
   it('searches presets', async () => {
     const { body } = await call('GET', '/v1/presets?category=A,B&search=p1&limit=2&offset=1');
     expect(body.total).toBe(11);
@@ -202,6 +285,9 @@ describe('API', () => {
       thumbnailUrl: `/v1/presets/${id(10)}/thumbnail.jpg`,
     });
     expect(body.presets).toHaveLength(2);
+    const total = async (query: string) =>
+      (await call('GET', `/v1/presets?category=${query}`)).body.total;
+    expect([await total('%20a,'), await total('a%20,%20B'), await total('C')]).toEqual([10, 20, 0]);
     expect((await call('GET', '/v1/preset-categories')).body.categories).toHaveLength(2);
     expect((await app.request(`/v1/presets/${id(99)}/thumbnail.jpg`)).status).toBe(404);
     await mkdir(join(h.dir, 'A'));
@@ -252,6 +338,7 @@ describe('API', () => {
       'delete /v1/renders/{id}',
       'delete /v1/uploads/{id}',
       'get /v1/account',
+      'get /v1/offer',
       'get /v1/preset-categories',
       'get /v1/presets',
       'get /v1/renders',
@@ -263,6 +350,22 @@ describe('API', () => {
       'post /v1/uploads',
     ]);
     expect(components.securitySchemes.apiKey.scheme).toBe('bearer');
-    expect(await (await app.request('/llms.txt')).text()).toContain('/openapi.json');
+    // Nothing in it is chosen at random.
+    expect((await call('GET', '/openapi.json')).body).toMatchObject({ paths, components });
+  });
+
+  it('has a guide for agents that only offers what is for sale', async () => {
+    const guide = async () => (await app.request('/llms.txt')).text();
+    const text = await guide();
+    expect(text).toContain('/openapi.json');
+    expect(text).toContain('720p at 60 fps for 1 credit,');
+    expect(text).toContain('works for\n   60 minutes');
+    expect(text).toContain('downloaded 10 times a day');
+    expect(text).toContain('not for sale');
+    expect(text).not.toContain('/v1/checkout');
+    await h.close();
+    h = await harness({ creditsForSale: true });
+    start();
+    expect(await guide()).toContain('POST /v1/checkout');
   });
 });

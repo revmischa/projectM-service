@@ -45,6 +45,8 @@ export interface NewRender
   > {
   ip: string;
   idempotencyKey: string | null;
+  /** Tells whether a request with the same key asks for the same thing. */
+  requestHash: string;
 }
 
 export interface RenderFailure {
@@ -165,6 +167,7 @@ export const MIGRATIONS = [
      created_at INTEGER NOT NULL
    ) STRICT;
    CREATE INDEX checkouts_by_account ON checkouts (account_id);`,
+  `ALTER TABLE renders ADD COLUMN request_hash TEXT;`,
 ];
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
@@ -513,11 +516,12 @@ export class Store {
   createRender(render: NewRender): void {
     this.#run(
       `INSERT INTO renders
-         (id, account_id, upload_id, spec, selection, credits, ip, idempotency_key, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, account_id, upload_id, spec, selection, credits, ip, idempotency_key, request_hash,
+          created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ...[render.id, render.accountId, render.uploadId],
       ...[JSON.stringify(render.spec), JSON.stringify(render.selection), render.credits],
-      ...[render.ip, render.idempotencyKey, render.createdAt],
+      ...[render.ip, render.idempotencyKey, render.requestHash, render.createdAt],
     );
   }
 
@@ -526,12 +530,17 @@ export class Store {
     return row && toRender(row);
   }
 
-  renderByIdempotencyKey(accountId: string, key: string): Render | undefined {
+  /** The hash is null for a render from before it was stored. */
+  renderByIdempotencyKey(
+    accountId: string,
+    key: string,
+  ): { render: Render; requestHash: string | null } | undefined {
     const row = this.#get(
       'SELECT * FROM renders WHERE account_id = ? AND idempotency_key = ?',
       ...[accountId, key],
     );
-    return row && toRender(row);
+    const hash = row?.request_hash;
+    return row && { render: toRender(row), requestHash: hash == null ? null : String(hash) };
   }
 
   renders(accountId: string, limit: number): Render[] {

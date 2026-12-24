@@ -1,11 +1,10 @@
 import { mkdir } from 'node:fs/promises';
-import type { Server } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { serve } from '@hono/node-server';
 import { createApp } from './api/app.ts';
 import { clientNetwork } from './api/client.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
+import { listen } from './api/listen.ts';
 import type { Config } from './config.ts';
 import { currentCommit, healthRoutes } from './health.ts';
 import { FakePayments } from './payments/fake.ts';
@@ -76,7 +75,13 @@ export async function startServer(
       '/',
       fake.routes((purchase) => service.addPurchase(purchase)),
     );
-  app.route('/', fileRoutes(storage, { maxBytesPerDay: config.maxDownloadBytesPerDay }));
+  app.route(
+    '/',
+    fileRoutes(storage, {
+      isKnown: (key) => store.isFileKnown(key),
+      maxBytesPerDay: config.maxDownloadBytesPerDay,
+    }),
+  );
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
@@ -92,11 +97,7 @@ export async function startServer(
   app.route('/', healthRoutes({ commit, worker, store }));
   app.route('/', pageRoutes());
 
-  const server = serve({ fetch: app.fetch, port: config.port }) as Server;
-  await new Promise<void>((resolve, reject) => {
-    server.once('listening', resolve);
-    server.once('error', reject);
-  });
+  const server = await listen(app.fetch, config.port);
   log('listening', { url: config.publicUrl, presets: catalog.size, commit });
 
   // Not before: a copy that can't listen shouldn't touch the queue.

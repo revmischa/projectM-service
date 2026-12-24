@@ -16,64 +16,157 @@ function show(message) {
   $('message').textContent = message;
 }
 
-// API
+// What this browser remembers. It may not let us, and then the page works until it is closed.
 
-let apiKey = localStorage.getItem('apiKey');
+let forgetful = false;
+
+function read(name) {
+  try {
+    return localStorage.getItem(name);
+  } catch {
+    forgetful = true;
+    return null;
+  }
+}
+
+function write(name, value) {
+  try {
+    if (value) localStorage.setItem(name, value);
+    else localStorage.removeItem(name);
+  } catch {
+    forgetful = true;
+  }
+}
+
+let apiKey = null;
+let oldKeys = [];
+let songNames = {};
+/** The last file that was uploaded, so that it doesn't have to be sent twice. */
+let uploaded = null;
+
+/** Reads it all again before each change, since other tabs change it too. */
+function recall() {
+  const key = read('apiKey');
+  if (forgetful) return;
+  apiKey = key;
+  oldKeys = JSON.parse(read('oldKeys') ?? '[]');
+  songNames = JSON.parse(read('songs') ?? '{}');
+}
+recall();
 
 /** The key is the only way to someone's videos and credits, so an old one is never thrown away. */
 function useKey(key) {
-  if (apiKey && apiKey !== key) {
-    const old = JSON.parse(localStorage.getItem('oldKeys') ?? '[]');
-    localStorage.setItem('oldKeys', JSON.stringify([...old, apiKey]));
-  }
-  apiKey = key;
-  localStorage.setItem('apiKey', key);
+  recall();
+  setKeys(
+    key,
+    [...oldKeys, apiKey].filter((old) => old && old !== key),
+  );
 }
+
+/** After its account has been deleted. */
+function dropKey(key) {
+  recall();
+  setKeys(
+    key === apiKey ? null : apiKey,
+    oldKeys.filter((old) => old !== key),
+  );
+}
+
+function setKeys(key, old) {
+  apiKey = key;
+  oldKeys = old;
+  uploaded = null;
+  write('apiKey', apiKey);
+  write('oldKeys', oldKeys.length > 0 ? JSON.stringify(oldKeys) : null);
+  drawKeys();
+}
+
+/**
+ * One tab at a time, in browsers that can do that. What a tab stores reaches the others a little
+ * later than the lock does, so the lock is kept for a second more. This tab doesn't wait for that.
+ */
+function exclusively(work) {
+  if (!navigator.locks) return work();
+  return new Promise((resolve) => {
+    let done;
+    const start = () => {
+      done ??= work();
+      resolve(done);
+      return done;
+    };
+    navigator.locks
+      .request('account', async () => {
+        await start();
+        await new Promise((release) => setTimeout(release, 1000));
+      })
+      // The work failed, which the caller hears about, or the browser refused the lock.
+      .catch(start)
+      .catch(() => {});
+  });
+}
+
+// API
 
 async function call(method, path, body, headers = {}, key = apiKey) {
-  const response = await fetch(path, {
-    method,
-    headers: {
-      ...headers,
-      ...(key ? { authorization: `Bearer ${key}` } : {}),
-      ...(body ? { 'content-type': 'application/json' } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  if (response.status === 204) return null;
-  const answer = await response.json();
+  let response;
+  let answer;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: {
+        ...headers,
+        ...(key ? { authorization: `Bearer ${key}` } : {}),
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    if (response.status === 204) return null;
+    answer = await response.json();
+  } catch {
+    throw new Error('We got no answer. Check your connection, then try again');
+  }
   if (response.ok) return answer;
-  throw Object.assign(new Error(answer.error.message), { code: answer.error.code });
+  const { code, message } = answer.error;
+  throw Object.assign(new Error(message), { code, refused: response.status < 500 });
 }
 
-async function signUp() {
-  const created = await call('POST', '/v1/accounts');
-  useKey(created.apiKey);
-  return created.account;
+let signingUp = null;
+/** Only once it is needed: the number of new accounts from one address is limited. */
+function needAccount() {
+  signingUp ??= exclusively(async () => {
+    // Another tab may have made one.
+    recall();
+    if (!apiKey) useKey((await call('POST', '/v1/accounts')).apiKey);
+  }).finally(() => {
+    signingUp = null;
+  });
+  return signingUp;
 }
 
-async function signIn() {
-  if (!apiKey) return signUp();
+async function getAccount() {
+  if (!apiKey) {
+    const { creditsForSale, newAccount } = await call('GET', '/v1/offer');
+    return { ...newAccount, creditsForSale };
+  }
+  const key = apiKey;
   try {
     return await call('GET', '/v1/account');
   } catch (error) {
     if (error.code !== 'unauthorized') throw error;
     // Could be our mistake, so don't replace the key without asking.
     const start = el('button', { type: 'button', textContent: 'Start with a new key' });
-    start.onclick = () =>
-      run(start, async () => {
-        await signUp();
-        location.reload();
-      });
+    start.onclick = () => {
+      recall();
+      if (apiKey === key) useKey(null);
+      run(start, begin);
+    };
     $('account').replaceChildren(start);
     throw new Error('We do not know the key in this browser. Try again later, or start over');
   }
 }
 
-async function showAccount(account) {
-  const { credits, creditsOwed, creditsForSale, freeRendersLeft } =
-    account ?? (await call('GET', '/v1/account'));
-  $('key').value = apiKey;
+async function showAccount() {
+  const { credits, creditsOwed, creditsForSale, freeRendersLeft } = await getAccount();
   const buy = el('button', { type: 'button', className: 'quiet', textContent: 'Buy credits' });
   buy.onclick = () => run(buy, buyCredits);
   $('account').replaceChildren(
@@ -83,6 +176,7 @@ async function showAccount(account) {
 }
 
 async function buyCredits() {
+  await needAccount();
   const { url } = await call('POST', '/v1/checkout');
   location.href = url;
 }
@@ -169,7 +263,17 @@ function selection() {
 
 // Making a video
 
-const songNames = JSON.parse(localStorage.getItem('songs') ?? '{}');
+function refusal({ status, responseText }) {
+  if (status === 413) return 'The file is too big';
+  try {
+    return JSON.parse(responseText).error.message;
+  } catch {
+    return 'The upload was refused';
+  }
+}
+
+const sameFile = (a, b) =>
+  a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
 
 /** Uploads with progress, which fetch can't report. */
 function put(url, file, onProgress) {
@@ -179,7 +283,7 @@ function put(url, file, onProgress) {
     request.upload.onprogress = ({ loaded, total }) => onProgress(loaded / total);
     request.onload = () => {
       if (request.status < 300) resolve();
-      else reject(new Error('The upload was refused. Is the file too big?'));
+      else reject(new Error(refusal(request)));
     };
     request.onerror = () => reject(new Error('The upload failed. Check your connection'));
     request.send(file);
@@ -189,30 +293,50 @@ function put(url, file, onProgress) {
 async function submit() {
   const [file] = $('file').files;
   if (!file) throw new Error('Choose a song first');
-  const presets = selection();
+  // All of it now, since the form can still be changed during the upload.
+  const options = {
+    quality: checked('quality')[0],
+    presetSeconds: Number($('seconds').value),
+    presets: selection(),
+  };
   const button = $('submit');
   const label = button.textContent;
   try {
-    const upload = await call('POST', '/v1/uploads');
-    await put(upload.url, file, (share) => {
-      button.textContent = `Uploading, ${Math.round(share * 100)}%`;
-    });
-    songNames[upload.id] = file.name;
-    localStorage.setItem('songs', JSON.stringify(songNames));
-    await start('/v1/renders', {
-      uploadId: upload.id,
-      quality: checked('quality')[0],
-      presetSeconds: Number($('seconds').value),
-      presets,
-    });
+    await needAccount();
+    if (!uploaded || !sameFile(uploaded.file, file)) {
+      const { id, url } = await call('POST', '/v1/uploads');
+      await put(url, file, (share) => {
+        button.textContent = `Uploading, ${Math.round(share * 100)}%`;
+      });
+      uploaded = { file, id };
+      recall();
+      songNames[id] = file.name;
+      write('songs', JSON.stringify(songNames));
+    }
+    await start('/v1/renders', { uploadId: uploaded.id, ...options });
+  } catch (error) {
+    // Uploads are deleted after a while. The next try sends it again.
+    if (error.code === 'not_found' || error.code === 'upload_missing') uploaded = null;
+    throw error;
   } finally {
     button.textContent = label;
   }
 }
 
+/** Idempotency keys of requests that got no answer. They may have worked, and cost credits. */
+const unanswered = new Map();
+
 async function start(path, body) {
-  const render = await call('POST', path, body, { 'idempotency-key': crypto.randomUUID() });
-  addVideo(render, true);
+  const request = JSON.stringify([path, body]);
+  const key = unanswered.get(request) ?? crypto.randomUUID();
+  unanswered.set(request, key);
+  try {
+    addVideo(await call('POST', path, body, { 'idempotency-key': key }), true);
+    unanswered.delete(request);
+  } catch (error) {
+    if (error.refused) unanswered.delete(request);
+    throw error;
+  }
   await showAccount();
 }
 
@@ -220,6 +344,9 @@ async function start(path, body) {
 
 const clock = (seconds) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+const price = (credits) => (credits ? `, ${credits} credit${credits === 1 ? '' : 's'}` : '');
+const isWorking = ({ status }) => status === 'queued' || status === 'rendering';
 
 function statusText({ status, queuePosition, error, videoUrl, expiresAt }) {
   if (status === 'queued') return queuePosition ? `${queuePosition} ahead in line` : 'Up next';
@@ -229,7 +356,8 @@ function statusText({ status, queuePosition, error, videoUrl, expiresAt }) {
 }
 
 function addVideo(render, first) {
-  const card = el('article', { className: 'video' });
+  if ($(render.id)) return;
+  const card = el('article', { id: render.id, className: 'video', tabIndex: -1 });
   if (first) $('videos').prepend(card);
   else $('videos').append(card);
   $('made').hidden = false;
@@ -238,26 +366,43 @@ function addVideo(render, first) {
 
 function drawVideo(card, render) {
   const name = songNames[render.uploadId] ?? 'Song';
-  const working = render.status === 'queued' || render.status === 'rendering';
+  const working = isWorking(render);
+  const hint = el('p', { className: 'hint', textContent: statusText(render) });
+  const focused = card.contains(document.activeElement);
   card.replaceChildren(
     el('h3', { textContent: `${name}, ${render.quality}` }),
-    el('p', { className: 'hint', textContent: statusText(render) }),
+    hint,
     ...(working ? [el('progress')] : []),
     ...(render.status === 'queued' ? [cancelButton(render)] : []),
     ...(render.videoUrl ? finished(card, render) : []),
   );
-  if (render.status === 'failed') card.append(retryButton(render, 'Try other visuals', () => ({})));
-  if (working) setTimeout(() => poll(card, render), FIRST_POLL_MS);
+  if (render.status === 'failed') {
+    const label = `Try other visuals${price(render.credits)}`;
+    card.append(retryButton(render, label, () => ({})));
+  }
+  // What had the focus is gone. Without this, the next Tab starts at the top of the page.
+  if (focused) card.focus();
+  if (working) watch(card, hint, render);
 }
 
-async function poll(card, render) {
-  try {
-    drawVideo(card, await call('GET', `/v1/renders/${render.id}`));
-    if (!card.querySelector('progress')) await showAccount();
-  } catch {
-    // Probably a dropped connection. Keep trying, but slower.
-    setTimeout(() => poll(card, render), FIRST_POLL_MS * 5);
+/** Draws the card again only when the status changes, so that Cancel keeps the focus. */
+async function watch(card, hint, render) {
+  let now = render;
+  let wait = FIRST_POLL_MS;
+  while (now.status === render.status) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    if (!card.isConnected) return;
+    try {
+      now = await call('GET', `/v1/renders/${render.id}`);
+      hint.textContent = statusText(now);
+      wait = FIRST_POLL_MS;
+    } catch {
+      // Probably a dropped connection. Keep trying, but slower.
+      wait = FIRST_POLL_MS * 5;
+    }
   }
+  drawVideo(card, now);
+  if (!isWorking(now)) await showAccount().catch(() => {});
 }
 
 function cancelButton(render) {
@@ -273,12 +418,42 @@ function retryButton(render, textContent, choose) {
   return button;
 }
 
+/** Links work for an hour, and the page can be open for longer. */
+async function freshUrl(card, render) {
+  const now = await call('GET', `/v1/renders/${render.id}`);
+  if (now.videoUrl) return now.videoUrl;
+  drawVideo(card, now);
+  throw new Error('This video has been deleted');
+}
+
 function finished(card, render) {
   const video = el('video', { src: render.videoUrl, controls: true, preload: 'metadata' });
+  let renewedAt = 0;
+  video.onerror = () => {
+    // Or a video that is really broken would be loaded forever.
+    if (Date.now() - renewedAt < 60_000) return;
+    renewedAt = Date.now();
+    const { currentTime, paused } = video;
+    freshUrl(card, render).then(
+      (url) => {
+        video.src = url;
+        video.currentTime = currentTime;
+        if (!paused) video.play().catch(() => {});
+      },
+      (error) => show(error.message),
+    );
+  };
   follow(video, render.presets);
   const rows = render.presets.map((preset) => {
     const keep = el('input', { type: 'checkbox', checked: true });
     keep.setAttribute('aria-label', `Keep ${preset.name}`);
+    keep.onchange = () => {
+      // A preset is replaced everywhere it is shown.
+      for (const other of rows) {
+        if (other.preset.id === preset.id) other.keep.checked = keep.checked;
+      }
+      retry.textContent = label();
+    };
     const jump = el('button', { type: 'button', textContent: preset.name ?? 'Removed preset' });
     jump.onclick = () => {
       video.currentTime = preset.startSeconds;
@@ -290,12 +465,9 @@ function finished(card, render) {
     const drop = rows.filter(({ keep }) => !keep.checked).map(({ preset }) => preset.id);
     return drop.length > 0 ? { drop } : {};
   };
-  const retry = retryButton(render, 'Replace all visuals', choose);
-  for (const { keep } of rows) {
-    keep.onchange = () => {
-      retry.textContent = choose().drop ? 'Replace the unticked ones' : 'Replace all visuals';
-    };
-  }
+  const label = () =>
+    `${choose().drop ? 'Replace the unticked ones' : 'Replace all visuals'}${price(render.credits)}`;
+  const retry = retryButton(render, label(), choose);
 
   const better = Object.entries({ '1080p': '1080p, 1 credit', '4k': '4K, 3 credits' })
     .filter(([quality]) => render.quality !== '4k' && quality !== render.quality)
@@ -318,6 +490,12 @@ function finished(card, render) {
       $('made').hidden = $('videos').children.length === 0;
     });
   const download = el('a', { href: render.videoUrl, download: '', textContent: 'Download' });
+  download.onclick = (event) => {
+    event.preventDefault();
+    run(download, async () => {
+      el('a', { href: await freshUrl(card, render), download: '' }).click();
+    });
+  };
   return [
     video,
     el('p', {}, download),
@@ -329,26 +507,63 @@ function finished(card, render) {
 
 // Key and data
 
+const DELETE_ALL = 'Delete everything';
+
+async function switchKey(key) {
+  await call('GET', '/v1/account', undefined, {}, key);
+  useKey(key);
+  await begin();
+}
+
+function drawKeys() {
+  // Asks again, since it may be about other keys now.
+  $('delete-all').textContent = DELETE_ALL;
+  $('key').value = apiKey ?? '';
+  $('has-key').hidden = !apiKey;
+  $('no-key').hidden = Boolean(apiKey);
+  $('delete').hidden = !apiKey && oldKeys.length === 0;
+  $('forgetful').hidden = !(forgetful && apiKey);
+  if (forgetful && apiKey) $('key-details').open = true;
+  $('has-old-keys').hidden = oldKeys.length === 0;
+  $('old-keys').replaceChildren(
+    ...oldKeys.map((key) => {
+      const input = el('input', { type: 'text', readOnly: true, value: key });
+      input.setAttribute('aria-label', 'Earlier key');
+      const use = el('button', { type: 'button', className: 'quiet', textContent: 'Switch to it' });
+      use.onclick = () => run(use, () => switchKey(key));
+      return el('div', { className: 'key' }, input, use);
+    }),
+  );
+}
+
 $('copy-key').onclick = () => run($('copy-key'), () => navigator.clipboard.writeText(apiKey));
 $('key-form').onsubmit = (event) => {
   event.preventDefault();
   run($('use-key'), async () => {
-    const key = $('other-key').value.trim();
-    await call('GET', '/v1/account', undefined, {}, key);
-    useKey(key);
-    location.reload();
+    await switchKey($('other-key').value.trim());
+    $('other-key').value = '';
   });
 };
 $('delete-all').onclick = () => {
-  if ($('delete-all').textContent === 'Delete everything') {
-    $('delete-all').textContent = 'Really delete all videos, credits and the key?';
+  if ($('delete-all').textContent === DELETE_ALL) {
+    const others = oldKeys.length > 0 ? ', also of your earlier keys' : '';
+    $('delete-all').textContent = `Really delete all videos, credits and the key${others}?`;
     return;
   }
   run($('delete-all'), async () => {
-    await call('DELETE', '/v1/account');
-    localStorage.removeItem('apiKey');
-    localStorage.removeItem('songs');
-    location.reload();
+    try {
+      for (const key of [apiKey, ...oldKeys].filter(Boolean)) {
+        await call('DELETE', '/v1/account', undefined, {}, key).catch((error) => {
+          // Deleted before.
+          if (error.code !== 'unauthorized') throw error;
+        });
+        dropKey(key);
+      }
+      songNames = {};
+      write('songs', null);
+    } finally {
+      await begin();
+    }
   });
 };
 
@@ -358,40 +573,63 @@ function showFile() {
   $('file-name').textContent = $('file').files[0]?.name ?? 'Choose a song, or drop it here';
 }
 
-async function begin() {
-  const account = await signIn();
-  await showAccount(account);
-  const [{ categories }, { renders }] = await Promise.all([
-    call('GET', '/v1/preset-categories'),
-    call('GET', '/v1/renders'),
-  ]);
-  $('categories').append(
+async function showCategories() {
+  const { categories } = await call('GET', '/v1/preset-categories');
+  $('categories').replaceChildren(
     ...categories.map(({ name }) =>
       el('label', {}, el('input', { type: 'checkbox', name: 'category', value: name }), ` ${name}`),
     ),
   );
+}
+
+let begins = 0;
+/** Shows what belongs to the current key, or what a new one would get. */
+async function begin() {
+  const turn = ++begins;
+  drawKeys();
+  $('videos').replaceChildren();
+  $('made').hidden = true;
+  await showAccount();
+  if (!apiKey) return;
+  const { renders } = await call('GET', '/v1/renders');
+  if (turn !== begins) return;
   for (const render of renders) {
     if (render.status !== 'done' || render.videoUrl) addVideo(render, false);
   }
 }
 
+// Another tab made an account, or switched to another key.
+addEventListener('storage', () => {
+  const before = apiKey;
+  recall();
+  if (apiKey === before) return drawKeys();
+  uploaded = null;
+  begin().catch((error) => show(error.message));
+});
 $('file').onchange = showFile;
-$('drop').ondragover = (event) => {
-  event.preventDefault();
-  $('drop').classList.add('over');
-  reveal(true);
+
+// Anywhere on the page, since the browser would open a file that misses the box.
+const dragsFile = ({ dataTransfer }) => dataTransfer?.types.includes('Files');
+const dragged = (on) => {
+  $('drop').classList.toggle('over', on);
+  reveal(on);
 };
-const dragEnded = () => {
-  $('drop').classList.remove('over');
-  reveal(false);
-};
-$('drop').ondragleave = dragEnded;
-$('drop').ondrop = (event) => {
+addEventListener('dragover', (event) => {
+  if (!dragsFile(event)) return;
   event.preventDefault();
-  dragEnded();
-  if (event.dataTransfer.files.length > 0) $('file').files = event.dataTransfer.files;
+  dragged(true);
+});
+addEventListener('dragleave', ({ relatedTarget }) => {
+  if (!relatedTarget) dragged(false);
+});
+addEventListener('drop', (event) => {
+  if (!dragsFile(event)) return;
+  event.preventDefault();
+  dragged(false);
+  $('file').files = event.dataTransfer.files;
   showFile();
-};
+});
+
 for (const input of document.querySelectorAll('[name="mode"]')) {
   input.onchange = () => {
     const own = checked('mode')[0] === 'list';
@@ -413,4 +651,4 @@ $('form').onsubmit = (event) => {
   event.preventDefault();
   run($('submit'), submit);
 };
-run($('submit'), begin);
+run($('submit'), () => Promise.all([showCategories(), begin()]));

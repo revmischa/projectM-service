@@ -1,11 +1,11 @@
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { PaymentEvent, Purchase } from '../payments/payments.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import type { RenderSpec } from '../render/spec.ts';
 import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
 import { ServiceError } from './errors.ts';
-import { type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
+import { newSeed, type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
 import type { Account, Render, Store } from './store.ts';
 import {
   ACCOUNTS_PER_DAY_PER_IP,
@@ -24,7 +24,8 @@ import {
 } from './tiers.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const LINK_MS = 60 * 60 * 1000;
+/** How long links to upload and to download work. */
+export const LINK_MS = 60 * 60 * 1000;
 /** Stripe closes a payment page after a day. */
 const KEEP_CHECKOUTS_MS = DAY_MS;
 /** Stripe can send a message again for up to 30 days. */
@@ -89,18 +90,23 @@ export class RenderService {
     this.#now = options.now ?? Date.now;
   }
 
+  /** What a new account would get. Only the first one, or making more would be a way to get more. */
+  startingCredits(ip: string): number {
+    const recent = this.#store.accountsSince(ip, this.#now() - DAY_MS);
+    return recent === 0 ? this.#startingCredits : 0;
+  }
+
   createAccount(ip: string): { account: Account; apiKey: string } {
     const recent = this.#store.accountsSince(ip, this.#now() - DAY_MS);
     if (recent >= ACCOUNTS_PER_DAY_PER_IP) {
       throw new ServiceError('rate_limited', 'Too many new accounts from this address today');
     }
-    // Otherwise making more accounts would be a way to get more credits.
-    const credits = recent === 0 ? this.#startingCredits : 0;
+    const credits = this.startingCredits(ip);
     const id = newId('acc');
     // Only a hash is stored, so a leaked database doesn't leak keys.
     const apiKey = newId('pm');
     this.#store.transaction(() => {
-      this.#store.createAccount({ id, keyHash: hashKey(apiKey), ip, createdAt: this.#now() });
+      this.#store.createAccount({ id, keyHash: hash(apiKey), ip, createdAt: this.#now() });
       if (credits > 0) {
         this.#store.addCredits(id, credits, `starting:${id}`, this.#now());
       }
@@ -109,7 +115,7 @@ export class RenderService {
   }
 
   authenticate(apiKey: string): Account {
-    const account = this.#store.accountByKeyHash(hashKey(apiKey));
+    const account = this.#store.accountByKeyHash(hash(apiKey));
     if (!account) throw new ServiceError('unauthorized', 'Unknown API key');
     return account;
   }
@@ -173,38 +179,53 @@ export class RenderService {
   }
 
   async createRender(caller: Caller, request: RenderRequest): Promise<Render> {
-    const { account, ip, idempotencyKey = null } = caller;
-    const repeated = this.#findRepeat(account, idempotencyKey);
-    if (repeated) return repeated;
+    const { uploadId, spec, selection } = request;
+    const asked = hash(JSON.stringify([uploadId, spec, selection]));
+    return this.#findRepeat(caller, asked) ?? this.#createRender(caller, request, asked);
+  }
 
+  /** `asked` is a hash of what the caller sent, before we chose anything. */
+  async #createRender(caller: Caller, request: RenderRequest, asked: string): Promise<Render> {
+    const { account, ip, idempotencyKey = null } = caller;
+    const selection =
+      request.selection.mode === 'random'
+        ? { ...request.selection, seed: request.selection.seed ?? newSeed() }
+        : request.selection;
     this.#checkUpload(account, request.uploadId);
     if (!(await this.#storage.exists(uploadKey(request.uploadId)))) {
       throw new ServiceError('upload_missing', 'PUT the file to the upload URL first');
     }
-    this.#checkSelection(request.selection);
+    this.#checkSelection(selection);
 
     const id = newId('ren');
     const credits = creditCost(request.spec);
     return this.#store.transaction(() => {
       // Again, since another request may have got here while the file was checked.
-      const raced = this.#findRepeat(account, idempotencyKey);
+      const raced = this.#findRepeat(caller, asked);
       if (raced) return raced;
       // The upload may be gone too, on its own or with the whole account.
       this.#checkUpload(account, request.uploadId);
       this.#checkLimits(account.id, ip, credits);
       const createdAt = this.#now();
       this.#store.createRender({
-        ...{ id, credits, ip, idempotencyKey, createdAt },
+        ...{ id, credits, ip, idempotencyKey, requestHash: asked, createdAt },
         ...{ accountId: account.id, uploadId: request.uploadId },
-        ...{ spec: request.spec, selection: request.selection },
+        ...{ spec: request.spec, selection },
       });
       if (credits > 0) this.#store.addCredits(account.id, -credits, `render:${id}`, createdAt);
       return this.getRender(account, id);
     });
   }
 
-  #findRepeat(account: Account, key: string | null): Render | undefined {
-    return key ? this.#store.renderByIdempotencyKey(account.id, key) : undefined;
+  #findRepeat({ account, idempotencyKey: key }: Caller, asked: string): Render | undefined {
+    const first = key ? this.#store.renderByIdempotencyKey(account.id, key) : undefined;
+    if (first && first.requestHash !== null && first.requestHash !== asked) {
+      throw new ServiceError(
+        'idempotency_key_reused',
+        'This idempotency key was used for a different request. Use a new one',
+      );
+    }
+    return first?.render;
   }
 
   #checkUpload(account: Account, id: string): void {
@@ -274,15 +295,21 @@ export class RenderService {
 
   /** The same song and settings with some or all presets replaced. */
   retryRender(caller: Caller, id: string, { keep, drop }: RetryRequest): Promise<Render> {
+    const asked = hash(JSON.stringify(['retry', id, keep, drop]));
+    const repeated = this.#findRepeat(caller, asked);
+    if (repeated) return Promise.resolve(repeated);
     const { uploadId, spec, selection, presets, status } = this.getRender(caller.account, id);
     if (status === 'queued' || status === 'rendering') {
       throw new ServiceError('conflict', 'It has not finished yet');
     }
+    const unknown = [...(keep ?? []), ...(drop ?? [])].filter((p) => !presets?.includes(p));
+    if (unknown.length > 0) {
+      throw new ServiceError('invalid_request', 'Some presets are not in this video', { unknown });
+    }
     if (!presets) {
       // It failed before any were chosen.
-      const seed = randomInt(0x1_0000_0000);
-      const again = selection.mode === 'random' ? { ...selection, seed } : selection;
-      return this.createRender(caller, { uploadId, spec, selection: again });
+      const again = selection.mode === 'random' ? { ...selection, seed: newSeed() } : selection;
+      return this.#createRender(caller, { uploadId, spec, selection: again }, asked);
     }
     const kept = new Set(keep ?? (drop ? presets : []));
     for (const dropped of drop ?? []) kept.delete(dropped);
@@ -294,7 +321,7 @@ export class RenderService {
     const rejected = presets.filter((p) => !kept.has(p));
     const exclude = [...new Set([...rejected, ...(selection.filter.exclude ?? [])])].slice(0, 1000);
     const next = { mode: 'list' as const, ids, filter: { ...selection.filter, exclude } };
-    return this.createRender(caller, { uploadId, spec, selection: next });
+    return this.#createRender(caller, { uploadId, spec, selection: next }, asked);
   }
 
   getRender(account: Account, id: string): Render {
@@ -395,6 +422,6 @@ function newId(prefix: string): string {
   return `${prefix}_${randomBytes(18).toString('base64url')}`;
 }
 
-function hashKey(key: string): string {
-  return createHash('sha256').update(key).digest('hex');
+function hash(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
 }
