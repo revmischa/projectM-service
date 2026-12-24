@@ -518,6 +518,20 @@ it('makes what was asked for, also when the form changes during the upload', asy
   expect(await shown(0)).toHaveLength(5);
 });
 
+it('asks for an account once when that fails, and again on the next click', async () => {
+  let asked = 0;
+  await page.route('**/v1/accounts', (route) => {
+    asked++;
+    return asked === 1 ? route.fulfill({ status: 500, body: 'no' }) : route.continue();
+  });
+  await button('Buy credits').click();
+  await expect.poll(() => page.locator('#message').textContent()).not.toBe('');
+  expect(asked).toBe(1);
+  await button('Buy credits').click();
+  await button('Pay').waitFor();
+  expect(asked).toBe(2);
+});
+
 it('shares one account between tabs', async () => {
   await page.getByText('videos left today: 3').waitFor();
   const other = await page.context().newPage();
@@ -525,6 +539,7 @@ it('shares one account between tabs', async () => {
   await other.addInitScript(
     "addEventListener('storage', (event) => event.stopImmediatePropagation())",
   );
+  other.setDefaultTimeout(8000);
   await other.goto(url);
   await other.getByText('videos left today: 3').waitFor();
   const accounts = () => h.store.accountsSince('192.0.2.1', 0);
