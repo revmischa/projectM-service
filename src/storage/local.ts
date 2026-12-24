@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, renameSync } from 'node:fs';
 import { access, copyFile, mkdir, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -131,6 +131,11 @@ export class LocalStorage implements Storage {
     const target = this.path(key);
     await mkdir(dirname(target), { recursive: true });
     await rename(path, target);
+  }
+
+  /** Gives a file another name, at once and without letting anything else run in between. */
+  rename(from: string, to: string): void {
+    renameSync(this.path(from), this.path(to));
   }
 
   async delete(key: string): Promise<void> {

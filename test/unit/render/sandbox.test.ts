@@ -84,8 +84,9 @@ describe('DockerSandbox', () => {
   });
   afterEach(() => rm(dir, { recursive: true, force: true }));
 
-  async function fakeDocker(script: string) {
-    await writeFile(dockerPath, `#!/bin/sh\n${script}\n`);
+  async function fakeDocker(script: string, security = '["name=seccomp,profile=builtin"]') {
+    const info = `if [ "$1" = info ]; then echo '${security}'; exit; fi`;
+    await writeFile(dockerPath, `#!/bin/sh\n${info}\n${script}\n`);
     await chmod(dockerPath, 0o755);
     return new DockerSandbox({ image: 'img', dockerPath, killGraceMs: 1500 });
   }
@@ -94,6 +95,16 @@ describe('DockerSandbox', () => {
     const sandbox = await fakeDocker('echo out; echo oops >&2; exit 3');
     const result = await sandbox.run(command);
     expect(result).toEqual({ exitCode: 3, stdout: Buffer.from('out\n'), stderr: 'oops\n' });
+  });
+
+  it('runs tools as the user who runs Docker', async () => {
+    const user = async (security?: string) => {
+      const sandbox = await fakeDocker('echo "$@"', security);
+      expect(await sandbox.isRootless()).toBe(security !== undefined);
+      return (await sandbox.run(command)).stdout.toString().match(/--user=(\S+)/)?.[1];
+    };
+    expect(await user()).toBe(`${process.getuid?.()}:${process.getgid?.()}`);
+    expect(await user('["name=seccomp","name=rootless"]')).toBe('0:0');
   });
 
   it('kills the container, not just the client, on timeout', async () => {
@@ -181,7 +192,7 @@ describe('DockerSandbox', () => {
     await expect(sandbox.run(command)).rejects.toThrow(SandboxBrokenError);
     await expect(sandbox.check()).rejects.toThrow('docker image failed');
     const missing = new DockerSandbox({ image: 'img', dockerPath: join(dir, 'nope') });
-    await expect(missing.run(command)).rejects.toThrow('ENOENT');
+    await expect(missing.run(command)).rejects.toThrow('docker info failed');
   });
 
   it('removes the containers of one owner', async () => {

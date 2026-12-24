@@ -115,6 +115,7 @@ const WATCH_MS = 1000;
 export class DockerSandbox implements Sandbox {
   readonly gpu: boolean;
   readonly #options: DockerSandboxOptions;
+  #rootless: Promise<boolean> | undefined;
 
   constructor(options: DockerSandboxOptions) {
     this.#options = options;
@@ -125,7 +126,9 @@ export class DockerSandbox implements Sandbox {
     if (command.signal?.aborted) throw new SandboxStoppedError('Stopped before it started');
     const name = `projectm-${randomUUID()}`;
     const docker = this.#options.dockerPath ?? 'docker';
-    const child = spawn(docker, dockerArgs(name, this.#options, command), {
+    const rootless = await this.isRootless();
+    if (command.signal?.aborted) throw new SandboxStoppedError('Stopped before it started');
+    const child = spawn(docker, dockerArgs(name, { ...this.#options, rootless }, command), {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     // Killing the docker client leaves the container running, so kill that.
@@ -150,7 +153,21 @@ export class DockerSandbox implements Sandbox {
     return result;
   }
 
+  /** Whether Docker itself runs as a normal user. Then so does `root` in a container. */
+  isRootless(): Promise<boolean> {
+    this.#rootless ??= this.#docker('info', '--format={{json .SecurityOptions}}').then(
+      (options) => options.includes('name=rootless'),
+      (error: unknown) => {
+        this.#rootless = undefined;
+        throw error;
+      },
+    );
+    return this.#rootless;
+  }
+
   async check(): Promise<void> {
+    this.#rootless = undefined;
+    await this.isRootless();
     await this.#docker('image', 'inspect', '--format={{.Id}}', this.#options.image);
   }
 
@@ -190,7 +207,7 @@ export class DockerSandbox implements Sandbox {
 
 export function dockerArgs(
   name: string,
-  options: DockerSandboxOptions,
+  options: DockerSandboxOptions & { rootless?: boolean },
   { argv, mounts, owner, timeoutMs, gpu }: SandboxCommand,
 ): string[] {
   return [
@@ -212,8 +229,11 @@ export function dockerArgs(
     `--memory-swap=${options.memoryMb ?? 6144}m`,
     `--ulimit=fsize=${Math.round((options.maxFileMb ?? 12_288) * 1024 * 1024)}`,
     ...(options.cpus ? [`--cpus=${options.cpus}`] : []),
-    // Same user as the worker, so it can read and delete what comes out.
-    `--user=${process.getuid?.() ?? 65534}:${process.getgid?.() ?? 65534}`,
+    // Same user as the worker, so it can read and delete what comes out. That is what 0 means in
+    // rootless Docker, where any other number is a user who can't read our files.
+    options.rootless
+      ? '--user=0:0'
+      : `--user=${process.getuid?.() ?? 65534}:${process.getgid?.() ?? 65534}`,
     ...(options.gpu && gpu
       ? [
           '--gpus=all',
