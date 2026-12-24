@@ -47,6 +47,13 @@ export interface NewRender
   idempotencyKey: string | null;
 }
 
+const BUSY_TIMEOUT_MS = 5000;
+
+/**
+ * Only add to the end, and never change one that has been released. The version
+ * before this one keeps running for a moment during a deploy, so a migration may
+ * only add things, and new columns are nullable or have a default.
+ */
 const MIGRATIONS = [
   `CREATE TABLE accounts (
      id TEXT PRIMARY KEY,
@@ -123,24 +130,54 @@ type Row = Record<string, SQLInputValue>;
 export class Store {
   readonly #db: DatabaseSync;
 
-  constructor(path: string) {
-    this.#db = new DatabaseSync(path);
-    this.#db.exec(
-      'PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;',
-    );
-    this.#migrate();
+  /** The migrations are only passed in by tests. */
+  constructor(path: string, migrations: readonly string[] = MIGRATIONS) {
+    // Set before anything else: another process may be using the database.
+    this.#db = new DatabaseSync(path, { timeout: BUSY_TIMEOUT_MS });
+    try {
+      this.#useWal();
+      this.#db.exec('PRAGMA foreign_keys = ON');
+      this.#migrate(migrations);
+    } catch (error) {
+      this.#db.close();
+      throw error;
+    }
   }
 
   close(): void {
     this.#db.close();
   }
 
-  #migrate(): void {
-    const version = Number(this.#get('PRAGMA user_version')?.user_version ?? 0);
-    for (const [i, sql] of MIGRATIONS.entries()) {
-      if (i < version) continue;
-      this.transaction(() => this.#db.exec(`${sql} PRAGMA user_version = ${i + 1};`));
+  /**
+   * The file remembers this mode, so it is only switched once. SQLite doesn't wait
+   * for others while switching, so two processes creating a database need the loop.
+   */
+  #useWal(): void {
+    const deadline = Date.now() + BUSY_TIMEOUT_MS;
+    while (this.#get('PRAGMA journal_mode')?.journal_mode !== 'wal') {
+      try {
+        this.#db.exec('PRAGMA journal_mode = WAL');
+      } catch (error) {
+        if (Date.now() > deadline) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
     }
+  }
+
+  /** Reads the version under the write lock, so that each migration runs once. */
+  #migrate(migrations: readonly string[]): void {
+    this.transaction(() => {
+      const version = Number(this.#get('PRAGMA user_version')?.user_version);
+      if (version > migrations.length) {
+        throw new Error(
+          `The database is at version ${version}, and this code only knows ${migrations.length}. ` +
+            'Run the newer code, or restore a backup from before the update',
+        );
+      }
+      if (version === migrations.length) return;
+      for (const sql of migrations.slice(version)) this.#db.exec(sql);
+      this.#db.exec(`PRAGMA user_version = ${migrations.length}`);
+    });
   }
 
   /** Can be nested: only the outermost one commits. */

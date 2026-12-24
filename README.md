@@ -76,6 +76,10 @@ set these as well when it runs on a public address:
 Uploads are refused when less than 5 GB of disk is free. One that no video is made from is deleted after
 two hours, the others after three days.
 
+### Operating it
+
+[docs/OPERATIONS.md](docs/OPERATIONS.md) covers updates of a running service.
+
 ## Render one video without the service
 
 Needs Docker. The first image build takes a few minutes.
