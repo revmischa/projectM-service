@@ -1,13 +1,16 @@
 import { once } from 'node:events';
 import { mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
 import { SandboxBrokenError } from '../../../src/render/sandbox.ts';
+import type { RenderLimits } from '../../../src/service/budget.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
+import { RenderService } from '../../../src/service/service.ts';
 import { Worker, type WorkerOptions } from '../../../src/service/worker.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
-import { FREE_SPEC, harness, id, PAID_SPEC } from './harness.ts';
+import { DAY, FREE_SPEC, harness, id, PAID_SPEC } from './harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
 beforeEach(async () => {
@@ -155,10 +158,21 @@ describe('a render whose worker died', () => {
     expect(h.store.failRender(render, 'slow', failure, h.clock.now)).toBe(false);
     expect(h.store.finishRender(renderId, 'slow', 1, 2)).toBe(false);
     expect(h.store.requeueRender(renderId, 'slow', { countAttempt: true })).toBe(false);
-    expect(h.store.setPresets(renderId, 'slow', [], 1)).toBe(false);
+    expect(h.store.startTry(renderId, 'slow', { presets: [], durationSeconds: 1 }, 1)).toBe(false);
     expect(h.store.renewLease(renderId, 'slow', 1)).toBe(false);
     expect(fresh(renderId)).toEqual(done);
     expect(credits()).toBe(2);
+  });
+});
+
+describe('a render without a lease', () => {
+  it('is taken over, since a version before leases may have left it', async () => {
+    const renderId = await start(PAID_SPEC);
+    const db = new DatabaseSync(join(h.dir, 'db.sqlite'));
+    db.exec("UPDATE renders SET status = 'rendering', attempts = 1");
+    db.close();
+    await h.worker.runOnce();
+    expect(fresh(renderId)).toMatchObject({ status: 'done', attempts: 2 });
   });
 });
 
@@ -286,6 +300,146 @@ describe('when Docker fails', () => {
     await expect.poll(() => fresh(next).status).toBe('done');
     stop.abort();
     await running;
+  });
+});
+
+describe('a full disk', () => {
+  /** The machine may be busy. */
+  const patient = { timeout: 8000 };
+  const noSpace = () => Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+
+  it('fails nothing and shows in the health check until there is room', {
+    timeout: 30_000,
+  }, async () => {
+    let full = true;
+    const { worker, logged } = other({
+      render: async (input) => {
+        if (full) throw noSpace();
+        return h.render(input);
+      },
+    });
+    h.store.addCredits(h.account.id, 5, 'more', 1);
+    const first = await start(PAID_SPEC);
+    const second = await start(PAID_SPEC);
+    const stop = new AbortController();
+    const running = worker.run(stop.signal, 1);
+    await expect
+      .poll(
+        () => logged.filter((message) => message === 'worker failed, trying again').length,
+        patient,
+      )
+      .toBeGreaterThan(1);
+    for (const id of [first, second]) {
+      await expect.poll(() => fresh(id), patient).toMatchObject({ status: 'queued', attempts: 0 });
+    }
+    expect(worker.healthy()).toBe(false);
+    full = false;
+    await expect.poll(() => fresh(second).status, patient).toBe('done');
+    await expect.poll(() => worker.healthy(), patient).toBe(true);
+    stop.abort();
+    await running;
+  });
+
+  it('is noticed when a tool only says that it failed', async () => {
+    let free = 2e9;
+    const { worker } = other({
+      freeBytes: async () => free,
+      render: async () => {
+        free = 0;
+        throw new RenderError('render_failed', 'Renderer exited with 1');
+      },
+    });
+    const renderId = await start(PAID_SPEC);
+    await expect(worker.runOnce()).rejects.toThrow('Renderer exited');
+    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
+    // Not even started while there is no room.
+    await expect(worker.runOnce()).rejects.toThrow('The disk is full');
+    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
+  });
+});
+
+describe('the limit on renders', () => {
+  const black = () => {
+    throw new RenderError('bad_picture', 'mostly black');
+  };
+  const limited = async (limits: RenderLimits) => {
+    await h.close();
+    h = await harness({ startingCredits: 100, limits });
+  };
+
+  it('holds for retries with other presets too', async () => {
+    await limited({ perDay: 5 });
+    h.renderer.before = black;
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++, h.clock.now++) ids.push(await start(PAID_SPEC));
+    while (await h.worker.runOnce());
+    expect(h.rendered).toHaveLength(5);
+    expect(ids.map((id) => fresh(id).status)).toEqual(['failed', 'failed', 'queued', 'queued']);
+    const { error } = fresh(ids[1] ?? '');
+    expect(error?.code).toBe('busy');
+    expect(error?.message).toContain('Try again tomorrow');
+    // Two came back.
+    expect(credits()).toBe(100 - 2 * 3);
+  });
+
+  it('lets what waits go on when there is room again', async () => {
+    await limited({ perDay: 1 });
+    await start(PAID_SPEC);
+    h.clock.now += 1;
+    const spent = h.clock.now;
+    // Asked for by a copy without a limit, or before the limit was lowered.
+    const unlimited = new RenderService({
+      ...{ store: h.store, storage: h.storage, catalog: h.catalog, now: () => h.clock.now },
+    });
+    const uploadId = await h.upload();
+    const request = { uploadId, spec: PAID_SPEC, selection: inB };
+    const { id: second } = await unlimited.createRender(h.caller, request);
+    await h.worker.runOnce();
+    expect(await h.worker.runOnce()).toBe(false);
+    expect(fresh(second)).toMatchObject({ status: 'queued', attempts: 0 });
+    h.clock.now = spent + DAY;
+    await h.worker.runOnce();
+    expect(fresh(second).status).toBe('done');
+  });
+
+  it('puts a render back that lost the last place to another copy', async () => {
+    await limited({ perDay: 1 });
+    const renderId = await start(PAID_SPEC);
+    h.renderer.beforeDecoding = () => {
+      const [owner = ''] = h.store.activeOwners(h.clock.now);
+      h.store.startTry(renderId, owner, { presets: [], durationSeconds: 1 }, h.clock.now);
+    };
+    await h.worker.runOnce();
+    expect(h.rendered).toHaveLength(0);
+    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
+  });
+
+  it('counts by the time of rendering, not of asking', async () => {
+    await limited({ perDay: 1 });
+    await start(PAID_SPEC);
+    h.clock.now += DAY;
+    await h.worker.runOnce();
+    await expect(start(PAID_SPEC)).rejects.toMatchObject({ code: 'busy' });
+    h.clock.now += DAY;
+    await start(PAID_SPEC);
+  });
+
+  it('can be for a calendar month, and outlasts the account', async () => {
+    await limited({ perMonth: 1 });
+    h.clock.now = Date.UTC(2027, 11, 5);
+    await start(PAID_SPEC);
+    await h.worker.runOnce();
+    await h.service.deleteAccount(h.account);
+    const { account } = h.service.createAccount('192.0.2.7');
+    const again = async () => {
+      const uploadId = await h.upload(account);
+      const request = { uploadId, spec: FREE_SPEC, selection: inB };
+      return h.service.createRender({ account, ip: '192.0.2.7' }, request);
+    };
+    h.clock.now = Date.UTC(2028, 0, 1) - 1;
+    await expect(again()).rejects.toThrow('limit for this month. Try again on 1 January');
+    h.clock.now += 1;
+    await again();
   });
 });
 

@@ -12,6 +12,8 @@ export interface SandboxCommand {
   argv: [string, ...string[]];
   mounts: Mount[];
   timeoutMs: number;
+  /** Hand over the GPU, if there is one. Not for steps that open an upload. */
+  gpu?: boolean;
   /** Stops the command early. */
   signal?: AbortSignal;
   /** Who started it, for `killOwned`. */
@@ -157,7 +159,7 @@ export class DockerSandbox implements Sandbox {
 export function dockerArgs(
   name: string,
   options: DockerSandboxOptions,
-  { argv, mounts, owner, timeoutMs }: SandboxCommand,
+  { argv, mounts, owner, timeoutMs, gpu }: SandboxCommand,
 ): string[] {
   return [
     'run',
@@ -176,8 +178,13 @@ export function dockerArgs(
     ...(options.cpus ? [`--cpus=${options.cpus}`] : []),
     // Same user as the worker, so it can read and delete what comes out.
     `--user=${process.getuid?.() ?? 65534}:${process.getgid?.() ?? 65534}`,
-    ...(options.gpu
-      ? ['--gpus=all', '--env=NVIDIA_DRIVER_CAPABILITIES=graphics,video,compute,utility']
+    ...(options.gpu && gpu
+      ? [
+          '--gpus=all',
+          '--env=NVIDIA_DRIVER_CAPABILITIES=graphics,video,compute,utility',
+          // Fail when the driver doesn't work. Otherwise OpenGL quietly draws on the CPU.
+          '--env=__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json',
+        ]
       : ['--env=LIBGL_ALWAYS_SOFTWARE=true']),
     ...mounts.map(mountArg),
     options.image,
