@@ -48,6 +48,27 @@ export class SandboxBrokenError extends Error {
   override name = 'SandboxBrokenError';
 }
 
+/** What the sandbox has to know about the job its commands belong to. */
+export interface SandboxJob {
+  owner: string;
+  signal: AbortSignal;
+  /** Called with how long the next step may take. */
+  allow: (ms: number) => void;
+}
+
+/** The same sandbox, for the commands of one job. */
+export function sandboxFor(sandbox: Sandbox, { owner, signal, allow }: SandboxJob): Sandbox {
+  return {
+    gpu: sandbox.gpu,
+    run: async (command) => {
+      allow(command.timeoutMs);
+      const result = await sandbox.run({ ...command, owner, signal });
+      allow(0);
+      return result;
+    },
+  };
+}
+
 export interface DockerSandboxOptions {
   image: string;
   cpus?: number;

@@ -47,6 +47,11 @@ export interface NewRender
   idempotencyKey: string | null;
 }
 
+export interface RenderFailure {
+  code: string;
+  message: string;
+}
+
 const BUSY_TIMEOUT_MS = 5000;
 
 /**
@@ -115,6 +120,10 @@ const MIGRATIONS = [
      disputed INTEGER NOT NULL DEFAULT 0,
      disputed_at INTEGER NOT NULL DEFAULT 0
    ) STRICT;`,
+  // Which worker has a render, and until when it is taken to be alive.
+  `ALTER TABLE renders ADD COLUMN owner TEXT;
+   ALTER TABLE renders ADD COLUMN lease_until INTEGER;
+   UPDATE renders SET owner = '', lease_until = 0 WHERE status = 'rendering';`,
 ];
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
@@ -483,42 +492,54 @@ export class Store {
     );
   }
 
-  /** Hands the next render to a worker, paid ones first. */
-  claimRender(): Render | undefined {
+  /**
+   * Hands the next render to a worker, paid ones first. It belongs to that worker
+   * until the lease runs out, and only the owner can change it.
+   */
+  claimRender(owner: string, leaseUntil: number): Render | undefined {
+    // Looking first keeps an idle worker from taking the write lock all the time.
+    if (this.queuedRenders() === 0) return undefined;
     const row = this.#get(
-      `UPDATE renders SET status = 'rendering', attempts = attempts + 1 WHERE id = (
+      `UPDATE renders SET status = 'rendering', attempts = attempts + 1, owner = ?, lease_until = ?
+       WHERE id = (
          SELECT id FROM renders WHERE status = 'queued'
          ORDER BY credits > 0 DESC, created_at, id LIMIT 1
        ) RETURNING *`,
+      ...[owner, leaseUntil],
     );
     return row && toRender(row);
   }
 
-  /** Called right before each time it is rendered. */
-  setPresets(id: string, presets: string[], durationSeconds: number): void {
-    this.#run(
-      'UPDATE renders SET presets = ?, duration_seconds = ?, tries = tries + 1 WHERE id = ?',
-      ...[JSON.stringify(presets), durationSeconds, id],
-    );
+  /** Changes a render if the owner still has it, and returns whether it did. */
+  #updateOwned(id: string, owner: string, set: string, ...values: SQLInputValue[]): boolean {
+    const sql = `UPDATE renders SET ${set} WHERE id = ? AND owner = ? AND status = 'rendering'`;
+    return this.#run(sql, ...values, id, owner) > 0;
   }
 
-  finishRender(id: string, now: number, expiresAt: number): void {
-    this.#run(
-      "UPDATE renders SET status = 'done', finished_at = ?, expires_at = ? WHERE id = ?",
-      ...[now, expiresAt, id],
-    );
+  renewLease(id: string, owner: string, leaseUntil: number): boolean {
+    return this.#updateOwned(id, owner, 'lease_until = ?', leaseUntil);
+  }
+
+  /** Called right before each time it is rendered. */
+  setPresets(id: string, owner: string, presets: string[], durationSeconds: number): boolean {
+    const set = 'presets = ?, duration_seconds = ?, tries = tries + 1';
+    return this.#updateOwned(id, owner, set, JSON.stringify(presets), durationSeconds);
+  }
+
+  finishRender(id: string, owner: string, now: number, expiresAt: number): boolean {
+    const set = "status = 'done', finished_at = ?, expires_at = ?";
+    return this.#updateOwned(id, owner, set, now, expiresAt);
   }
 
   /** Marks it failed and gives the credits back. */
-  failRender(render: Render, error: { code: string; message: string }, now: number): void {
-    this.transaction(() => {
-      this.#run(
-        "UPDATE renders SET status = 'failed', error = ?, finished_at = ? WHERE id = ?",
-        ...[JSON.stringify(error), now, render.id],
-      );
+  failRender(render: Render, owner: string, error: RenderFailure, now: number): boolean {
+    return this.transaction(() => {
+      const set = "status = 'failed', error = ?, finished_at = ?";
+      if (!this.#updateOwned(render.id, owner, set, JSON.stringify(error), now)) return false;
       if (render.credits > 0) {
         this.addCredits(render.accountId, render.credits, `refund:${render.id}`, now);
       }
+      return true;
     });
   }
 
@@ -538,13 +559,44 @@ export class Store {
     });
   }
 
-  requeueRender(id: string): void {
-    this.#run("UPDATE renders SET status = 'queued' WHERE id = ? AND status = 'rendering'", id);
+  /** Puts it back in the queue. An attempt that was only interrupted doesn't count. */
+  requeueRender(id: string, owner: string, { countAttempt }: { countAttempt: boolean }): boolean {
+    const attempts = countAttempt ? 'attempts' : 'attempts - 1';
+    return this.#updateOwned(id, owner, `status = 'queued', attempts = ${attempts}`);
   }
 
-  /** Left over from a worker that died. */
-  interruptedRenders(): Render[] {
-    return this.#all("SELECT * FROM renders WHERE status = 'rendering'").map(toRender);
+  /**
+   * Puts renders whose worker is gone back in the queue, or fails them if they
+   * have been tried often enough. Returns the ones it found.
+   */
+  releaseAbandoned(now: number, maxAttempts: number, error: RenderFailure): Render[] {
+    const abandoned = () =>
+      this.#all(`SELECT * FROM renders WHERE status = 'rendering' AND lease_until < ?`, now);
+    if (abandoned().length === 0) return [];
+    // Again under the lock, since another worker may be doing the same.
+    return this.transaction(() =>
+      abandoned().map((row) => {
+        const render = toRender(row);
+        const owner = String(row.owner);
+        if (render.attempts >= maxAttempts) this.failRender(render, owner, error, now);
+        else this.requeueRender(render.id, owner, { countAttempt: true });
+        return render;
+      }),
+    );
+  }
+
+  /** Workers that are rendering something right now. */
+  activeOwners(now: number): string[] {
+    return this.#all(
+      "SELECT owner FROM renders WHERE status = 'rendering' AND lease_until >= ?",
+      now,
+    ).map((row) => String(row.owner));
+  }
+
+  /** When the render that has waited longest was asked for. */
+  oldestQueued(): number | null {
+    const row = this.#get("SELECT min(created_at) AS at FROM renders WHERE status = 'queued'");
+    return row?.at == null ? null : Number(row.at);
   }
 
   expiredRenders(now: number): string[] {

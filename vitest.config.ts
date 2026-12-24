@@ -4,13 +4,22 @@ export default defineConfig({
   test: {
     coverage: {
       include: ['src/**/*.ts'],
-      // Only wires things together. test/render/server.test.ts runs it.
+      // Only wires things together. test/processes and test/render run it.
       exclude: ['src/main.ts', 'src/server.ts'],
       reporter: ['text-summary', 'html'],
       thresholds: { statements: 90, branches: 85, functions: 90, lines: 90 },
     },
     projects: [
       { test: { name: 'unit', include: ['test/unit/**/*.test.ts'] } },
+      // Starts, stops and kills the service as its own process. No Docker either.
+      {
+        test: {
+          name: 'processes',
+          include: ['test/processes/**/*.test.ts'],
+          testTimeout: 60_000,
+          hookTimeout: 20_000,
+        },
+      },
       // Needs Chrome, but no Docker: the renderer is a fake.
       // Chrome can take over ten seconds to start on a busy CI machine.
       {

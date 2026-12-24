@@ -1,5 +1,7 @@
 import { mkdir } from 'node:fs/promises';
+import type { Server } from 'node:http';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { serve } from '@hono/node-server';
 import { createApp } from './api/app.ts';
 import { clientNetwork } from './api/client.ts';
@@ -9,18 +11,27 @@ import { FakePayments } from './payments/fake.ts';
 import { StripePayments } from './payments/stripe.ts';
 import { loadCatalog } from './presets/pack.ts';
 import { renderVideo } from './render/render.ts';
-import type { Sandbox } from './render/sandbox.ts';
+import { type Sandbox, sandboxFor } from './render/sandbox.ts';
 import { RenderService } from './service/service.ts';
 import { Store } from './service/store.ts';
 import { Worker } from './service/worker.ts';
 import { LocalStorage } from './storage/local.ts';
 
 const CLEAN_UP_MS = 10 * 60 * 1000;
+/** Stopping takes at most the sum of these two. */
+const PUT_BACK_MS = 10_000;
+const FINISH_REQUESTS_MS = 3000;
 
 export type Log = (message: string, details?: Record<string, unknown>) => void;
 
 /** Starts the API and one render worker in this process. */
-export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
+export async function startServer(
+  config: Config,
+  sandbox: Sandbox,
+  log: Log,
+  /** Shorter times for tests. */
+  times: { leaseMs?: number; slackMs?: number } = {},
+) {
   const presets = join(config.dataDir, 'presets');
   const catalog = await loadCatalog(join(presets, 'index.json'), [
     'presets/removed.json',
@@ -63,34 +74,41 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
-  app.route('/', pageRoutes());
-
   const worker = new Worker({
-    ...{ store, storage, catalog, log },
-    render: (input) => renderVideo(sandbox, input),
+    ...{ store, storage, catalog, log, ...times },
+    render: (input, job) => renderVideo(sandboxFor(sandbox, job), input),
     presetPath: (path) => join(presets, 'pack', path),
     workDir: join(config.dataDir, 'work'),
+    checkSandbox: async () => sandbox.check?.(),
+    killOwned: async (owner) => sandbox.killOwned?.(owner),
   });
-  await worker.recover();
-  const stopping = new AbortController();
-  const working = worker.run(stopping.signal);
-  const cleaning = setInterval(() => {
-    service.cleanUp().catch((error: unknown) => log('clean up failed', { error: String(error) }));
-  }, CLEAN_UP_MS);
+  app.route('/', pageRoutes());
 
-  const server = serve({ fetch: app.fetch, port: config.port });
+  const server = serve({ fetch: app.fetch, port: config.port }) as Server;
   await new Promise<void>((resolve, reject) => {
     server.once('listening', resolve);
     server.once('error', reject);
   });
   log('listening', { url: config.publicUrl, presets: catalog.size });
 
-  /** Finishes the current render first. */
+  // Not before: a copy that can't listen shouldn't touch the queue.
+  const stopping = new AbortController();
+  const working = worker.run(stopping.signal);
+  const cleaning = setInterval(() => {
+    service.cleanUp().catch((error: unknown) => log('clean up failed', { error: String(error) }));
+  }, CLEAN_UP_MS);
+
+  /**
+   * Puts the current render back in the queue while the site still answers, then
+   * closes that. Whatever is left undone here is found by the next process.
+   */
   return async function stop() {
     clearInterval(cleaning);
     stopping.abort();
-    server.close();
-    await working;
+    await Promise.race([working, sleep(PUT_BACK_MS)]);
+    const closed = new Promise((resolve) => server.close(resolve));
+    await Promise.race([closed, sleep(FINISH_REQUESTS_MS)]);
+    server.closeAllConnections();
     store.close();
   };
 }

@@ -12,7 +12,13 @@ const config = loadConfig(process.env);
 const stop = await startServer(config, new DockerSandbox(config.renderer), log);
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.once(signal, () => {
-    log('stopping, waiting for the current render');
-    void stop();
+    log('stopping');
+    stop().then(
+      () => process.exit(0),
+      (error: unknown) => {
+        log('stopping failed', { error: String(error) });
+        process.exit(1);
+      },
+    );
   });
 }

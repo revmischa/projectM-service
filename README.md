@@ -78,7 +78,7 @@ two hours, the others after three days.
 
 ### Operating it
 
-[docs/OPERATIONS.md](docs/OPERATIONS.md) covers updates of a running service.
+[docs/OPERATIONS.md](docs/OPERATIONS.md) covers deploys, restarts and updates of the database.
 
 ## Render one video without the service
 
@@ -133,10 +133,11 @@ Needs Node 24 and pnpm (`corepack enable`).
 
 ```shell
 pnpm install
-pnpm check   # lint, types and unit tests; CI runs the same command
-pnpm fix     # apply formatting and safe lint fixes
-pnpm test:web      # clicks through the website in Chrome (or the browser at CHROME_PATH)
-pnpm test:render   # renders real videos, needs the image from pnpm renderer:build
+pnpm check            # lint, types and unit tests; CI runs the same command
+pnpm fix              # apply formatting and safe lint fixes
+pnpm test:processes   # starts, stops and kills the service, no Docker needed
+pnpm test:web         # clicks through the website in Chrome (or the browser at CHROME_PATH)
+pnpm test:render      # renders real videos, needs the image from pnpm renderer:build
 ```
 
 Conventions for people and coding agents are in [AGENTS.md](AGENTS.md).

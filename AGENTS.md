@@ -3,26 +3,31 @@
 `pnpm check` is the gate. It runs lint, types and unit tests in a few seconds, needs no network,
 Docker or credentials, and is what CI runs first. Run it before every commit.
 
-After touching `public/` or the API, run `pnpm test:web`. After touching `renderer/` or `src/render/`, also run `pnpm test:render` (about 10 seconds once the
-image is built).
+After touching:
+
+- `src/server.ts`, the worker or migrations, run `pnpm test:processes`. It starts, stops and kills the real
+  service, without Docker, and takes about a minute.
+- `public/` or the API, run `pnpm test:web`.
+- `renderer/` or `src/render/`, run `pnpm test:render` (about 20 seconds once the image is built).
 
 ## Layout
 
-| Path            | What                                                                                   |
-| --------------- | -------------------------------------------------------------------------------------- |
-| `renderer/`     | The container image that renders                                                       |
-| `public/`       | The website: plain HTML, CSS and modules, no build. `stage.js` is what moves behind it |
-| `src/api/`      | HTTP routes, MCP tools, schemas for OpenAPI, `llms.txt`. No logic                      |
-| `src/payments/` | Selling credits: Stripe, and a fake for local use                                      |
-| `src/presets/`  | Preset catalog: ids, filters, seeded random picks, blocklists                          |
-| `presets/`      | Blocklists                                                                             |
-| `src/render/`   | What to render and how                                                                 |
-| `src/service/`  | Accounts, limits, credits, render queue, worker. All SQL is in `store.ts`              |
-| `src/storage/`  | Where files live. `LocalStorage` signs URLs like a bucket does                         |
-| `src/server.ts` | Wires everything together, `main.ts` starts it                                         |
-| `test/render/`  | Slow tests that render real videos                                                     |
-| `test/web/`     | Browser tests of the website, with a fake renderer                                     |
-| `test/unit/`    | Fast tests, mirroring `src/`                                                           |
+| Path              | What                                                                                   |
+| ----------------- | -------------------------------------------------------------------------------------- |
+| `renderer/`       | The container image that renders                                                       |
+| `public/`         | The website: plain HTML, CSS and modules, no build. `stage.js` is what moves behind it |
+| `src/api/`        | HTTP routes, MCP tools, schemas for OpenAPI, `llms.txt`. No logic                      |
+| `src/payments/`   | Selling credits: Stripe, and a fake for local use                                      |
+| `src/presets/`    | Preset catalog: ids, filters, seeded random picks, blocklists                          |
+| `presets/`        | Blocklists                                                                             |
+| `src/render/`     | What to render and how                                                                 |
+| `src/service/`    | Accounts, limits, credits, render queue, worker. All SQL is in `store.ts`              |
+| `src/storage/`    | Where files live. `LocalStorage` signs URLs like a bucket does                         |
+| `src/server.ts`   | Wires everything together, `main.ts` starts it                                         |
+| `test/processes/` | Runs the service as its own process: overlap, stop, kill, restart                      |
+| `test/render/`    | Slow tests that render real videos                                                     |
+| `test/web/`       | Browser tests of the website, with a fake renderer                                     |
+| `test/unit/`      | Fast tests, mirroring `src/`                                                           |
 
 ## Conventions
 
@@ -37,6 +42,8 @@ image is built).
   something differently.
 - In `public/app.js`, text goes into the page as text. Never `innerHTML`: preset and file names are
   untrusted. The content security policy blocks inline scripts and styles.
+- A worker only changes a render that it owns. Every update of a running render goes through
+  `Store.#updateOwned`, and a false answer means that another worker has it now.
 - Credits only move through `Store.addCredits` with a unique reference, so nothing is charged or
   refunded twice.
 - Coverage thresholds are in `vitest.config.ts`. Raise coverage, don't lower the threshold.
