@@ -13,7 +13,10 @@ const envSchema = z.object({
   RENDERER_IMAGE: z.string().default('projectm-renderer'),
   RENDERER_CPUS: z.coerce.number().positive().optional(),
   RENDERER_GPU: flag,
-  /** Signs file links. Without it, links stop working when the server restarts, so a public one needs it. */
+  /**
+   * Signs file links and scrambles addresses. Without it, links stop working and the limits per
+   * address start again when the server restarts, so a public one needs it.
+   */
   LINK_SECRET: z.string().min(32).optional(),
   /**
    * How many proxies of ours a request passes, each adding to X-Forwarded-For. 1 for a load

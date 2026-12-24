@@ -1,5 +1,6 @@
 import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
@@ -230,7 +231,6 @@ describe('retryRender', () => {
     const request = { uploadId, spec: FREE_SPEC, selection: random };
     const { id: waiting } = await h.service.createRender(h.caller, request);
     expect(() => h.service.retryRender(h.caller, waiting, {})).toThrow(code('conflict'));
-    await expect(h.service.deleteVideo(h.account, waiting)).rejects.toThrow(code('conflict'));
     await h.worker.runOnce();
     const only = await finished(FREE_SPEC, {
       mode: 'random',
@@ -238,6 +238,74 @@ describe('retryRender', () => {
       filter: { search: 'p13' },
     });
     expect(() => h.service.retryRender(h.caller, only.id, {})).toThrow(code('invalid_request'));
+  });
+});
+
+describe('deleting', () => {
+  const request = async (spec = PAID_SPEC) => ({
+    ...{ uploadId: await h.upload(), spec, selection: random },
+  });
+
+  it('cancels a waiting video and returns the credits, but not a running one', async () => {
+    const { id } = await h.service.createRender(h.caller, await request());
+    await h.service.deleteVideo(h.account, id);
+    expect(h.service.getRender(h.account, id).error?.code).toBe('canceled');
+    expect(credits()).toBe(5);
+    expect(await h.worker.runOnce()).toBe(false);
+
+    const running = await h.service.createRender(h.caller, await request());
+    h.store.claimRender();
+    await expect(h.service.deleteVideo(h.account, running.id)).rejects.toThrow(code('conflict'));
+    await expect(h.service.deleteAccount(h.account)).rejects.toThrow(code('conflict'));
+    expect(credits()).toBe(2);
+  });
+
+  it('deletes an upload unless a video still needs it', async () => {
+    const waiting = await request();
+    const { id } = await h.service.createRender(h.caller, waiting);
+    const remove = (account = h.account) => h.service.deleteUpload(account, waiting.uploadId);
+    await expect(remove()).rejects.toThrow(code('conflict'));
+    await expect(remove(h.service.createAccount('192.0.2.7').account)).rejects.toThrow(
+      code('not_found'),
+    );
+    await h.service.deleteVideo(h.account, id);
+    await remove();
+    expect(await h.storage.exists(uploadKey(waiting.uploadId))).toBe(false);
+    await expect(remove()).rejects.toThrow(code('not_found'));
+  });
+
+  it("deletes an account's files and key, and nobody else's", async () => {
+    const { account, apiKey } = h.service.createAccount('192.0.2.7');
+    const others = await finished();
+    const mine = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
+    const { id } = await h.service.createRender({ account, ip: 'x' }, mine);
+    await h.worker.runOnce();
+    await h.service.createRender({ account, ip: 'x' }, mine);
+
+    await h.service.deleteAccount(account);
+    expect(() => h.service.authenticate(apiKey)).toThrow(code('unauthorized'));
+    expect(await h.storage.exists(uploadKey(mine.uploadId))).toBe(false);
+    expect(await h.storage.exists(videoKey(id))).toBe(false);
+    expect(await h.worker.runOnce()).toBe(false);
+    expect(await h.storage.exists(videoKey(others.id))).toBe(true);
+  });
+
+  it('forgets addresses after a day', async () => {
+    await finished();
+    const known = () => {
+      const db = new DatabaseSync(join(h.dir, 'db.sqlite'), { readOnly: true });
+      const count = (table: string) =>
+        db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ip != ''`).get()?.n;
+      const counts = ['accounts', 'uploads', 'renders'].map(count);
+      db.close();
+      return counts;
+    };
+    h.clock.now += DAY;
+    await h.service.cleanUp();
+    expect(known()).toEqual([1, 1, 1]);
+    h.clock.now += 1;
+    await h.service.cleanUp();
+    expect(known()).toEqual([0, 0, 0]);
   });
 });
 

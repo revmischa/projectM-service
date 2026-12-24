@@ -185,6 +185,15 @@ describe('API', () => {
     await expect.poll(openFiles).toBe(0);
   });
 
+  it('deletes an upload, then everything', async () => {
+    const [first, second] = [await upload(), await upload()];
+    await call('POST', '/v1/renders', { uploadId: second });
+    expect((await call('DELETE', `/v1/uploads/${first}`)).status).toBe(204);
+    expect((await call('DELETE', `/v1/uploads/${first}`)).status).toBe(404);
+    expect((await call('DELETE', '/v1/account')).status).toBe(204);
+    expect((await call('GET', '/v1/account')).status).toBe(401);
+  });
+
   it('searches presets', async () => {
     const { body } = await call('GET', '/v1/presets?category=A,B&search=p1&limit=2&offset=1');
     expect(body.total).toBe(11);
@@ -239,7 +248,9 @@ describe('API', () => {
       Object.keys(methods as object).map((method) => `${method} ${path}`),
     );
     expect(routes.sort()).toEqual([
+      'delete /v1/account',
       'delete /v1/renders/{id}',
+      'delete /v1/uploads/{id}',
       'get /v1/account',
       'get /v1/preset-categories',
       'get /v1/presets',

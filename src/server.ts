@@ -47,7 +47,11 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
       : undefined;
   const payments = fake ?? stripe;
   const app = createApp({
-    ...{ service, log, clientIp: clientNetwork(config.proxies) },
+    ...{
+      service,
+      log,
+      clientIp: clientNetwork({ proxies: config.proxies, secret: config.linkSecret }),
+    },
     ...(payments ? { payments } : {}),
   });
   if (fake)

@@ -30,7 +30,7 @@ export interface AppOptions {
   service: RenderService;
   /** Left out if nothing is for sale. */
   payments?: Payments;
-  /** The caller's address or network, for the limits. */
+  /** Tells callers apart for the limits. */
   clientIp: (c: Context) => string;
   log: (message: string, details: Record<string, unknown>) => void;
   requestsPerMinute?: number;
@@ -78,6 +78,22 @@ const routes = {
     security,
     responses: { 201: json(uploadSchema, 'Where to PUT the file'), ...errors },
   }),
+  deleteAccount: createRoute({
+    method: 'delete',
+    path: '/v1/account',
+    summary: 'Delete all your files and videos, and the key',
+    description: 'Cannot be undone. Credits that are left are lost',
+    security,
+    responses: { 204: { description: 'Deleted' }, ...errors },
+  }),
+  deleteUpload: createRoute({
+    method: 'delete',
+    path: '/v1/uploads/{id}',
+    summary: 'Delete an uploaded file now',
+    security,
+    request: idParam,
+    responses: { 204: { description: 'Deleted' }, ...errors },
+  }),
   createRender: createRoute({
     method: 'post',
     path: '/v1/renders',
@@ -115,7 +131,7 @@ const routes = {
   deleteVideo: createRoute({
     method: 'delete',
     path: '/v1/renders/{id}',
-    summary: 'Delete a video now',
+    summary: 'Delete a video now, or cancel one that is waiting',
     security,
     request: idParam,
     responses: { 204: { description: 'Deleted' }, ...errors },
@@ -223,6 +239,7 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     '/v1/account',
     '/v1/checkout',
     '/v1/uploads',
+    '/v1/uploads/*',
     '/v1/renders',
     '/v1/renders/*',
     '/mcp',
@@ -246,6 +263,14 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     return c.json({ account: accountView(account), apiKey }, 201);
   });
   app.openapi(routes.account, (c) => c.json(accountView(c.get('account')), 200));
+  app.openapi(routes.deleteAccount, async (c) => {
+    await service.deleteAccount(c.get('account'));
+    return c.body(null, 204);
+  });
+  app.openapi(routes.deleteUpload, async (c) => {
+    await service.deleteUpload(c.get('account'), c.req.valid('param').id);
+    return c.body(null, 204);
+  });
   app.openapi(routes.createUpload, (c) => {
     const upload = service.createUpload(caller(c));
     return c.json({ ...upload, expiresAt: new Date(upload.expiresAt).toISOString() }, 201);

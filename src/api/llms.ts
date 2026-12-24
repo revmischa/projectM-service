@@ -41,6 +41,12 @@ A preset is one visual style. Results vary a lot, so expect to try a few times.
 - To get a result you like in higher quality, start a render with the same upload, the same
   \`presetSeconds\` and its preset ids as a list. It looks alike but not identical.
 
+## Delete things
+
+- \`DELETE /v1/renders/{id}\` deletes a video, or cancels it while it is \`queued\` and returns the credits.
+- \`DELETE /v1/uploads/{id}\` deletes the uploaded file. Otherwise that happens after three days.
+- \`DELETE /v1/account\` deletes everything, including the key. Ask before doing this.
+
 ## Limits
 
 - Free: 720p at 30 fps, up to ${minutes(FREE.maxDurationSeconds)}, ${FREE_RENDERS_PER_DAY} a day.

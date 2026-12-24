@@ -40,6 +40,7 @@ export interface RetryRequest {
 
 export interface Caller {
   account: Account;
+  /** Only compared, so it can be a hash. Forgotten after a day. */
   ip: string;
   /** Repeating a request with the same key returns the first render. */
   idempotencyKey?: string | undefined;
@@ -273,11 +274,43 @@ export class RenderService {
     });
   }
 
-  /** Deletes the video. The record stays, or deleting would reset the daily limit. */
+  /** Deletes the file. Videos made from it stay, but can't be retried. */
+  async deleteUpload(account: Account, id: string): Promise<void> {
+    if (!this.#store.upload(id, account.id)) {
+      throw new ServiceError('not_found', 'No such upload, or it has been deleted already');
+    }
+    if (this.#store.isUploadInUse(id)) {
+      throw new ServiceError('conflict', 'A video is being made from it. Cancel that first');
+    }
+    this.#store.markUploadDeleted(id, this.#now());
+    await this.#storage.delete(uploadKey(id));
+  }
+
+  /**
+   * Deletes every file and makes the key useless. What stays is needed for the limits and the
+   * books, and says nothing about who it was.
+   */
+  async deleteAccount(account: Account): Promise<void> {
+    const { uploads, videos } = this.#store.transaction(() => {
+      const renders = this.#store.renders(account.id, -1);
+      if (renders.some(({ status }) => status === 'rendering')) {
+        throw new ServiceError('conflict', 'A video is being rendered. Try again when it is done');
+      }
+      for (const render of renders) this.#store.cancelRender(render, this.#now());
+      return this.#store.closeAccount(account.id, this.#now());
+    });
+    for (const id of uploads) await this.#storage.delete(uploadKey(id));
+    for (const id of videos) await this.#storage.delete(videoKey(id));
+  }
+
+  /**
+   * Deletes the video, or cancels it if it is still waiting. The record stays, or deleting would
+   * reset the daily limit.
+   */
   async deleteVideo(account: Account, id: string): Promise<void> {
-    const { status } = this.getRender(account, id);
-    if (status === 'queued' || status === 'rendering') {
-      throw new ServiceError('conflict', 'It has not finished yet');
+    if (this.#store.cancelRender(this.getRender(account, id), this.#now())) return;
+    if (this.getRender(account, id).status === 'rendering') {
+      throw new ServiceError('conflict', 'It is being rendered. Try again when it is done');
     }
     await this.#storage.delete(videoKey(id));
     this.#store.markVideoDeleted(id);
@@ -286,6 +319,7 @@ export class RenderService {
   /** Deletes what is past its time. */
   async cleanUp(): Promise<void> {
     const now = this.#now();
+    this.#store.forgetAddresses(now - DAY_MS);
     for (const id of this.#store.expiredRenders(now)) {
       await this.#storage.delete(videoKey(id));
       this.#store.markVideoDeleted(id);

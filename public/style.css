@@ -260,7 +260,8 @@ legend {
 }
 
 input[type="number"],
-input[type="search"] {
+input[type="search"],
+input[type="text"] {
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--line);
   border-radius: 0;
@@ -314,6 +315,26 @@ button.quiet {
 
 button.quiet:hover {
   border-color: var(--text);
+}
+
+details {
+  margin-bottom: 0.75rem;
+}
+
+summary {
+  cursor: pointer;
+}
+
+.key {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+  padding: 0;
+}
+
+.key input {
+  flex: 1;
+  min-width: 0;
 }
 
 .credit button {

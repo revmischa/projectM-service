@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { isIPv6 } from 'node:net';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import type { Context } from 'hono';
@@ -30,12 +31,15 @@ export function network(address: string): string {
  * Finds the caller's address. Every proxy adds the address it was called from to the end of
  * X-Forwarded-For, so with two of ours the second to last entry is the caller. What comes before
  * that is up to the caller and can't be trusted.
+ *
+ * Returns a keyed hash, which is enough to count by. Addresses themselves are never stored.
  */
-export function clientNetwork(proxies: number) {
+export function clientNetwork({ proxies, secret }: { proxies: number; secret: string }) {
   return (c: Context): string => {
     const entries = c.req.header('x-forwarded-for')?.split(',') ?? [];
     const forwarded = proxies > 0 ? entries.at(-proxies)?.trim() : undefined;
-    return network(forwarded || getConnInfo(c).remote.address || 'unknown');
+    const caller = network(forwarded || getConnInfo(c).remote.address || 'unknown');
+    return createHmac('sha256', secret).update(`address:${caller}`).digest('base64url');
   };
 }
 
