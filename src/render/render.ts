@@ -133,7 +133,7 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
   ];
   const timeoutMs = renderTimeoutMs(spec, files.durationSeconds);
   try {
-    const result = await sandbox.run({ argv, mounts, timeoutMs });
+    const result = await sandbox.run({ argv, mounts, timeoutMs, gpu: true });
     if (result.exitCode !== 0) {
       throw new RenderError('render_failed', `Renderer exited with ${result.exitCode}`, {
         cause: result.stderr,
