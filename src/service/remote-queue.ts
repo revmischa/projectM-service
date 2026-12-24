@@ -1,15 +1,28 @@
+import { randomUUID } from 'node:crypto';
 import { createWriteStream, openAsBlob } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { z } from 'zod';
 import { renderSpecSchema } from '../render/spec.ts';
-import { type Job, LimitReachedError, type Queue } from './queue.ts';
+import {
+  type FailureCode,
+  type Job,
+  LimitReachedError,
+  type Queue,
+  RefusedError,
+  UnreachableError,
+} from './queue.ts';
 import { selectionSchema } from './selection.ts';
-import type { RenderFailure } from './store.ts';
+import { MAX_UPLOAD_BYTES } from './tiers.ts';
 
-/** For anything but files, which may take as long as they need. */
+/** Goes up when the two sides of `/worker` stop understanding each other. */
+export const PROTOCOL = 1;
+/** For anything but files. */
 const ANSWER_MS = 30_000;
+const MAX_ANSWER_BYTES = 1024 * 1024;
+const FETCH_MS = 60 * 60 * 1000;
+const STORE_MS = 6 * 60 * 60 * 1000;
 
 const jobSchema = z.object({
   id: z.string().regex(/^[\w-]+$/),
@@ -30,11 +43,17 @@ export interface RemoteQueueOptions {
   token: string;
   /** Which presets this worker has. Both sides have to have the same. */
   presets: string;
+  maxUploadBytes?: number;
 }
 
-/** The queue of a service on another machine, see `src/api/worker.ts` for the other end. */
+/**
+ * The queue of a service on another machine, see `src/api/worker.ts` for the other end. That
+ * machine is on the internet, so what it sends is limited like any other input.
+ */
 export class RemoteQueue implements Queue {
   readonly #options: RemoteQueueOptions;
+  /** Asking again after a lost answer is the same try. */
+  readonly #tries = new WeakMap<object, string>();
 
   constructor(options: RemoteQueueOptions) {
     this.#options = options;
@@ -42,7 +61,8 @@ export class RemoteQueue implements Queue {
 
   async claim(owner: string) {
     const { presets } = this.#options;
-    const { job, tookOver } = await this.#post('claim', { owner, presets }, claimedSchema);
+    const body = { owner, presets, protocol: PROTOCOL };
+    const { job, tookOver } = await this.#post('claim', body, claimedSchema);
     return { job: job ?? undefined, tookOver };
   }
 
@@ -55,7 +75,10 @@ export class RemoteQueue implements Queue {
     owner: string,
     chosen: { presets: string[]; durationSeconds: number },
   ) {
-    const answer = await this.#post(`renders/${id}/tries`, { owner, ...chosen }, triedSchema);
+    const tryId = this.#tries.get(chosen) ?? randomUUID();
+    this.#tries.set(chosen, tryId);
+    const body = { owner, tryId, ...chosen };
+    const answer = await this.#post(`renders/${id}/tries`, body, triedSchema);
     if ('limit' in answer) throw new LimitReachedError(answer.limit);
     return answer.mine;
   }
@@ -68,48 +91,90 @@ export class RemoteQueue implements Queue {
     return (await this.#post(`renders/${id}/requeue`, { owner, ...options }, mineSchema)).mine;
   }
 
-  async fail(id: string, owner: string, failure: RenderFailure) {
-    return (await this.#post(`renders/${id}/fail`, { owner, failure }, mineSchema)).mine;
+  async fail(id: string, owner: string, code: FailureCode) {
+    return (await this.#post(`renders/${id}/fail`, { owner, code }, mineSchema)).mine;
   }
 
   async activeOwners() {
-    const signal = AbortSignal.timeout(ANSWER_MS);
-    return ownersSchema.parse(await (await this.#send('owners', { signal })).json()).owners;
+    return this.#json('owners', {}, ownersSchema).then(({ owners }) => owners);
   }
 
-  async fetchUpload({ id }: Job, owner: string, path: string) {
-    const { body } = await this.#send(`renders/${id}/upload?owner=${owner}`, {});
-    if (!body) throw new Error('The upload is empty');
-    await pipeline(Readable.fromWeb(body as ReadableStream), createWriteStream(path));
+  async fetchUpload({ id }: Job, owner: string, path: string, signal: AbortSignal) {
+    const { maxUploadBytes = MAX_UPLOAD_BYTES } = this.#options;
+    await this.#send(`renders/${id}/upload?owner=${owner}`, { signal }, FETCH_MS, (body) =>
+      pipeline(atMost(maxUploadBytes, body), createWriteStream(path)),
+    );
   }
 
-  async storeVideo(id: string, owner: string, path: string) {
-    const body = await openAsBlob(path);
-    await this.#send(`renders/${id}/video?owner=${owner}`, { method: 'PUT', body });
+  async storeVideo(id: string, owner: string, path: string, signal: AbortSignal) {
+    const init = { method: 'PUT', body: await openAsBlob(path), signal };
+    await this.#send(`renders/${id}/video?owner=${owner}`, init, STORE_MS, async () => {});
   }
 
-  async #post<T extends z.ZodType>(path: string, body: object, schema: T): Promise<z.output<T>> {
-    const response = await this.#send(path, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(ANSWER_MS),
+  #post<T extends z.ZodType>(path: string, body: object, schema: T): Promise<z.output<T>> {
+    const headers = { 'content-type': 'application/json' };
+    return this.#json(path, { method: 'POST', headers, body: JSON.stringify(body) }, schema);
+  }
+
+  #json<T extends z.ZodType>(path: string, init: RequestInit, schema: T): Promise<z.output<T>> {
+    return this.#send(path, init, ANSWER_MS, async (body) => {
+      const answer = schema.safeParse(JSON.parse(await textOf(body)));
+      if (!answer.success) throw new RefusedError('The service gave an answer we do not know');
+      return answer.data;
     });
-    return schema.parse(await response.json());
   }
 
-  async #send(path: string, init: RequestInit): Promise<Response> {
+  /** The time limit includes reading the answer. */
+  async #send<T>(
+    path: string,
+    init: RequestInit,
+    maxMs: number,
+    read: (body: Readable) => Promise<T>,
+  ): Promise<T> {
     const { url, token } = this.#options;
-    const response = await fetch(new URL(`/worker/${path}`, url), {
-      ...init,
-      headers: { ...init.headers, authorization: `Bearer ${token}` },
-      // The token is for this service and no other.
-      redirect: 'error',
-    });
-    if (!response.ok) {
-      const text = (await response.text()).slice(0, 500);
-      throw new Error(`The service answered ${response.status}: ${text}`);
+    const signals = [AbortSignal.timeout(maxMs), ...(init.signal ? [init.signal] : [])];
+    try {
+      const response = await fetch(new URL(`/worker/${path}`, url), {
+        ...init,
+        signal: AbortSignal.any(signals),
+        // Nothing we ask for gets smaller, and a few bytes could unpack to gigabytes.
+        headers: {
+          ...init.headers,
+          authorization: `Bearer ${token}`,
+          'accept-encoding': 'identity',
+        },
+        // The token is for this service and no other.
+        redirect: 'error',
+      });
+      const { status, headers, body } = response;
+      if (headers.has('content-encoding')) {
+        await body?.cancel();
+        throw new RefusedError('The service sent something compressed');
+      }
+      const stream = body ? Readable.fromWeb(body as ReadableStream) : Readable.from([]);
+      if (response.ok) return await read(stream);
+      const message = `The service answered ${status}: ${(await textOf(stream)).slice(0, 500)}`;
+      const passes = status >= 500 || status === 408 || status === 429;
+      throw passes ? new UnreachableError(message) : new RefusedError(message);
+    } catch (error) {
+      if (error instanceof RefusedError || error instanceof UnreachableError) throw error;
+      // Our own disk, not the network.
+      if ((error as NodeJS.ErrnoException).code === 'ENOSPC') throw error;
+      throw new UnreachableError('Could not reach the service', { cause: error });
     }
-    return response;
   }
+}
+
+/** Fails as soon as there is more than that, without keeping it. */
+async function* atMost(maxBytes: number, body: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+  let bytes = 0;
+  for await (const chunk of body) {
+    bytes += chunk.length;
+    if (bytes > maxBytes) throw new RefusedError(`The service sent more than ${maxBytes} bytes`);
+    yield chunk;
+  }
+}
+
+async function textOf(body: Readable): Promise<string> {
+  return Buffer.concat(await Array.fromAsync(atMost(MAX_ANSWER_BYTES, body))).toString();
 }

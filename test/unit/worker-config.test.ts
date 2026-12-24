@@ -1,3 +1,6 @@
+import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { loadWorkerConfig } from '../../src/worker-config.ts';
 
@@ -19,4 +22,14 @@ it('only sends its token over an encrypted connection', () => {
   );
   loadWorkerConfig({ SERVICE_URL: 'http://localhost:8080', WORKER_TOKEN });
   expect(() => loadWorkerConfig({ SERVICE_URL: 'https://x', WORKER_TOKEN: 'short' })).toThrow();
+});
+
+it('takes the token from a file, and wants a rootless Docker for a public service', () => {
+  const file = join(tmpdir(), `worker-token-${process.pid}`);
+  writeFileSync(file, `${WORKER_TOKEN}\n`);
+  const env = { SERVICE_URL: 'https://example.com', WORKER_TOKEN: '', WORKER_TOKEN_FILE: file };
+  expect(loadWorkerConfig(env)).toMatchObject({ token: WORKER_TOKEN, needsRootless: true });
+  expect(loadWorkerConfig({ ...env, ALLOW_ROOT_DOCKER: 'true' }).needsRootless).toBe(false);
+  expect(loadWorkerConfig({ ...env, SERVICE_URL: 'http://localhost' }).needsRootless).toBe(false);
+  expect(() => loadWorkerConfig({ SERVICE_URL: 'https://example.com' })).toThrow('WORKER_TOKEN');
 });

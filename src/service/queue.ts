@@ -25,20 +25,31 @@ export interface Queue {
   /** Has to be called more often than once per lease. */
   renew(id: string, owner: string): Promise<boolean>;
   /** Copies the song to a local file. */
-  fetchUpload(job: Job, owner: string, path: string): Promise<void>;
+  fetchUpload(job: Job, owner: string, path: string, signal: AbortSignal): Promise<void>;
   /** Called before each time it is rendered. Throws a LimitReachedError if that is too often. */
   startTry(
     id: string,
     owner: string,
     chosen: { presets: string[]; durationSeconds: number },
   ): Promise<boolean>;
-  /** Takes the file away. */
-  storeVideo(id: string, owner: string, path: string): Promise<void>;
+  /** Hands over the video. May take the file away, but only once it worked. */
+  storeVideo(id: string, owner: string, path: string, signal: AbortSignal): Promise<void>;
   finish(id: string, owner: string): Promise<boolean>;
   /** Puts it back. An attempt that was only interrupted doesn't count. */
   requeue(id: string, owner: string, options: { countAttempt: boolean }): Promise<boolean>;
-  fail(id: string, owner: string, failure: RenderFailure): Promise<boolean>;
+  /** Gives the credits back. What people get to read is up to the service. */
+  fail(id: string, owner: string, code: FailureCode): Promise<boolean>;
   activeOwners(): Promise<string[]>;
+}
+
+/** The service said no. Asking again gets the same answer. */
+export class RefusedError extends Error {
+  override name = 'RefusedError';
+}
+
+/** No answer, or one that may be different in a moment. */
+export class UnreachableError extends Error {
+  override name = 'UnreachableError';
 }
 
 /** Our limit was reached before this could be rendered. The message is for people. */
@@ -46,11 +57,18 @@ export class LimitReachedError extends Error {
   override name = 'LimitReachedError';
 }
 
-/** What people get to know when it isn't their fault. */
-export const internalError: RenderFailure = {
-  code: 'internal',
-  message: 'Something went wrong on our side. Any credits were returned, please try again',
-};
+export const FAILURES = {
+  bad_audio: 'We could not find any audio in that file',
+  audio_too_long: 'The audio is too long for this kind of video',
+  bad_picture: 'These presets came out black, white or frozen. Try others',
+  timeout: 'This took too long. Try another file, other presets or a lower quality',
+  render_failed: 'Rendering failed. Any credits were returned, please try again',
+  /** It came out badly, and our limits don't allow another try. */
+  busy: "This came out black, white or frozen, and we can't try other presets now.",
+  internal: 'Something went wrong on our side. Any credits were returned, please try again',
+} as const;
+export type FailureCode = keyof typeof FAILURES;
+const internalError: RenderFailure = { code: 'internal', message: FAILURES.internal };
 
 export interface LocalQueueOptions {
   store: Store;
@@ -125,9 +143,12 @@ export class LocalQueue implements Queue {
     return this.#store.requeueRender(id, owner, options);
   }
 
-  async fail(id: string, owner: string, failure: RenderFailure) {
+  async fail(id: string, owner: string, code: FailureCode) {
     const render = this.#store.renderOf(id, owner);
-    return render ? this.#store.failRender(render, owner, failure, this.#now()) : false;
+    if (!render) return false;
+    const now = this.#now();
+    const until = code === 'busy' ? ` ${this.#budget.refusal(now) ?? 'Try again later'}` : '';
+    return this.#store.failRender(render, owner, { code, message: FAILURES[code] + until }, now);
   }
 
   async activeOwners() {

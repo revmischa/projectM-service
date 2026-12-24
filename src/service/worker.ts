@@ -8,15 +8,16 @@ import { RenderError, type RenderInput, type RenderResult } from '../render/rend
 import { SandboxBrokenError, type SandboxJob } from '../render/sandbox.ts';
 import { presetCount } from '../render/spec.ts';
 import {
-  internalError,
+  type FailureCode,
   type Job,
   LEASE_MS,
   LimitReachedError,
   MAX_ATTEMPTS,
   type Queue,
+  RefusedError,
+  UnreachableError,
 } from './queue.ts';
 import { replacePresets, resolveSelection } from './selection.ts';
-import type { RenderFailure } from './store.ts';
 import { tierFor } from './tiers.ts';
 
 /** How often a video that came out black or frozen is tried with other presets. */
@@ -120,10 +121,12 @@ export class Worker {
     if ((await this.#freeBytes()) < KEEP_FREE_BYTES) throw new DiskFullError('The disk is full');
     if (stopping.aborted) return false;
 
-    const { job: render, tookOver } = await queue.claim(this.#owner);
+    let { job: render, tookOver } = await queue.claim(this.#owner);
     if (tookOver) {
-      this.#leftovers = true;
-      return this.runOnce(stopping);
+      await this.#removeLeftovers();
+      // If that says the same again, it can wait until the next look.
+      ({ job: render, tookOver } = await queue.claim(this.#owner));
+      if (tookOver) this.#leftovers = true;
     }
     if (!render) return false;
     const lost = new AbortController();
@@ -174,13 +177,13 @@ export class Worker {
       } else if (full || waits) {
         log('render put back', { id, ...describe(error) });
         record = () => queue.requeue(id, this.#owner, { countAttempt: false });
-      } else if (broken && render.attempts < MAX_ATTEMPTS) {
+      } else if ((broken || error instanceof UnreachableError) && render.attempts < MAX_ATTEMPTS) {
         log('render put back', { id, ...describe(error) });
         record = () => queue.requeue(id, this.#owner, { countAttempt: true });
       } else {
-        const failure = failureFor(error);
-        log('render failed', { id, code: failure.code, ...describe(error) });
-        record = () => queue.fail(id, this.#owner, failure);
+        const code = failureCode(error);
+        log('render failed', { id, code, ...describe(error) });
+        record = () => queue.fail(id, this.#owner, code);
       }
     }
     if (!(await this.#record(record))) log('render belongs to another worker now', { id });
@@ -191,13 +194,14 @@ export class Worker {
    * Minutes of work shouldn't be lost because the database was locked for a few
    * seconds. If it stays locked, the lease runs out and the render is started over.
    */
-  async #record<T>(write: () => Promise<T>): Promise<T> {
+  async #record<T>(write: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try {
         return await write();
       } catch (error) {
         const { recordTries = RECORD_TRIES } = this.#options;
-        if (attempt >= recordTries || error instanceof LimitReachedError) throw error;
+        const final = error instanceof LimitReachedError || error instanceof RefusedError;
+        if (final || attempt >= recordTries || signal?.aborted) throw error;
         this.#options.log('could not write to the queue', describe(error));
         await sleep(1000);
       }
@@ -232,12 +236,15 @@ export class Worker {
     try {
       const audioPath = join(work, 'upload');
       const outputPath = join(work, 'video.mp4');
-      await queue.fetchUpload(render, this.#owner, audioPath);
+      await this.#record(() => queue.fetchUpload(render, this.#owner, audioPath, signal), signal);
       const job = { owner: this.#owner, signal, allow: (ms: number) => this.#allow(ms) };
       const result = await this.#renderWithRetries(render, { audioPath, outputPath }, job);
-      if (!(await this.#record(() => queue.renew(render.id, this.#owner))))
+      if (!(await this.#record(() => queue.renew(render.id, this.#owner), signal)))
         throw new Error('Lost the lease');
-      await queue.storeVideo(render.id, this.#owner, outputPath);
+      await this.#record(
+        () => queue.storeVideo(render.id, this.#owner, outputPath, signal),
+        signal,
+      );
       return result;
     } catch (error) {
       // A container may still be running. Then the folder stays, for `#removeLeftovers`.
@@ -295,20 +302,7 @@ function describe(error: unknown): Record<string, unknown> {
   return { error: String(error), cause: String((error as Error).cause ?? '') };
 }
 
-/** What the person who asked for the video gets to know. */
-function failureFor(error: unknown): RenderFailure {
-  if (error instanceof RenderError) return { code: error.code, message: messages[error.code] };
-  if (error instanceof NoMoreTriesError) {
-    const message = `This came out black, white or frozen, and we can't try other presets now. ${error.message}`;
-    return { code: 'busy', message };
-  }
-  return internalError;
+function failureCode(error: unknown): FailureCode {
+  if (error instanceof RenderError) return error.code;
+  return error instanceof NoMoreTriesError ? 'busy' : 'internal';
 }
-
-const messages: Record<RenderError['code'], string> = {
-  bad_audio: 'We could not find any audio in that file',
-  audio_too_long: 'The audio is too long for this kind of video',
-  bad_picture: 'These presets came out black, white or frozen. Try others',
-  timeout: 'This took too long. Try another file, other presets or a lower quality',
-  render_failed: 'Rendering failed. Any credits were returned, please try again',
-};

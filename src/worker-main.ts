@@ -40,7 +40,12 @@ const worker = new Worker({
   render: (input, job) => renderVideo(sandboxFor(sandbox, job), input),
   presetPath: (path) => join(presets, 'pack', path),
   workDir: join(config.dataDir, 'work'),
-  checkSandbox: () => sandbox.check(),
+  checkSandbox: async () => {
+    await sandbox.check();
+    if (config.needsRootless && !(await sandbox.isRootless())) {
+      throw new Error('Docker runs as root. See "Rendering on another machine" in OPERATIONS.md');
+    }
+  },
   killOwned: (owner) => sandbox.killOwned(owner),
   recordTries: RECORD_TRIES,
   ...{ catalog, log },
