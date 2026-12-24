@@ -4,6 +4,11 @@ import { z } from 'zod';
 
 const flag = z.stringbool().default(false);
 
+/** Goes into a header, so it can't have spaces or line breaks. */
+export const tokenSchema = z
+  .string()
+  .regex(/^[\x21-\x7e]{32,}$/, 'Needs 32 or more letters, digits or signs, without spaces');
+
 const envSchema = z.object({
   /** Which address to listen on. 0.0.0.0 is all of them, for when a proxy reaches it from outside. */
   HOST: z.string().default('127.0.0.1'),
@@ -37,11 +42,19 @@ const envSchema = z.object({
   MAX_RENDERS_PER_DAY: z.coerce.number().int().min(0).optional(),
   /** The same for a calendar month in UTC. */
   MAX_RENDERS_PER_MONTH: z.coerce.number().int().min(0).optional(),
+  /**
+   * Leaves rendering to a worker on another machine that knows this token, see `pnpm worker`.
+   * Without it, this process renders.
+   */
+  WORKER_TOKEN: tokenSchema.optional(),
+  /** Lets a public service render with a Docker that runs as root. Not for songs from strangers. */
+  ALLOW_ROOT_DOCKER: z.stringbool().default(false),
   /** Everyone's downloads together. Set this wherever sending data costs money. */
   MAX_DOWNLOAD_GB_PER_DAY: z.coerce.number().min(0).optional(),
 });
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+export const isLocal = (url: string) => LOCAL_HOSTS.includes(new URL(url).hostname);
 
 export type Config = ReturnType<typeof loadConfig>;
 
@@ -54,7 +67,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     throw new Error('PAYMENTS=stripe needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
   }
   const publicUrl = values.PUBLIC_URL ?? `http://localhost:${values.PORT}`;
-  const isPublic = !LOCAL_HOSTS.includes(new URL(publicUrl).hostname);
+  const isPublic = !isLocal(publicUrl);
   if (isPublic && values.PAYMENTS === 'fake') {
     throw new Error('PAYMENTS=fake gives credits away, so it needs a PUBLIC_URL on localhost');
   }
@@ -72,8 +85,10 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     renderer: {
       image: values.RENDERER_IMAGE,
       gpu: values.RENDERER_GPU,
+      rootlessOnly: isPublic && !values.ALLOW_ROOT_DOCKER,
       ...(values.RENDERER_CPUS ? { cpus: values.RENDERER_CPUS } : {}),
     },
+    workerToken: values.WORKER_TOKEN,
     linkSecret: values.LINK_SECRET ?? randomBytes(32).toString('hex'),
     proxies: values.PROXIES,
     startingCredits: values.STARTING_CREDITS,

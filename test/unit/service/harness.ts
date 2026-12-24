@@ -5,6 +5,7 @@ import { type Preset, PresetCatalog } from '../../../src/presets/catalog.ts';
 import type { RenderInput, RenderResult } from '../../../src/render/render.ts';
 import type { RenderSpec } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
+import { LocalQueue } from '../../../src/service/queue.ts';
 import { RenderService, type RenderServiceOptions } from '../../../src/service/service.ts';
 import { Store } from '../../../src/service/store.ts';
 import { Worker } from '../../../src/service/worker.ts';
@@ -57,7 +58,8 @@ export async function harness(
     return { durationSeconds, renderSeconds: 1 };
   };
   const worker = new Worker({
-    ...{ store, storage, catalog, budget, render, now },
+    queue: new LocalQueue({ store, storage, budget, now }),
+    ...{ catalog, render, now },
     presetPath: (path) => path,
     workDir: join(dir, 'work'),
     log: () => {},

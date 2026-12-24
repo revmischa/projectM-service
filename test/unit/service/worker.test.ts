@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
 import { SandboxBrokenError } from '../../../src/render/sandbox.ts';
 import type { RenderLimits } from '../../../src/service/budget.ts';
+import { LocalQueue } from '../../../src/service/queue.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
 import { RenderService } from '../../../src/service/service.ts';
 import { Worker, type WorkerOptions } from '../../../src/service/worker.ts';
@@ -31,8 +32,12 @@ async function start(spec = FREE_SPEC, selection = inB) {
 function other(options: Partial<WorkerOptions>) {
   const logged: string[] = [];
   const worker = new Worker({
-    ...{ store: h.store, storage: h.storage, catalog: h.catalog, render: h.render },
-    ...{ presetPath: (path) => path, workDir: join(h.dir, 'work'), now: () => h.clock.now },
+    queue: new LocalQueue({
+      ...{ store: h.store, storage: h.storage, now: () => h.clock.now },
+      ...(options.leaseMs ? { leaseMs: options.leaseMs } : {}),
+    }),
+    ...{ catalog: h.catalog, render: h.render, now: () => h.clock.now },
+    ...{ presetPath: (path) => path, workDir: join(h.dir, 'work') },
     log: (message) => logged.push(message),
     ...options,
   });

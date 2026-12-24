@@ -11,6 +11,7 @@
   },
   "scripts": {
     "start": "node src/main.ts",
+    "worker": "node src/worker-main.ts",
     "dev": "node --watch src/main.ts",
     "check": "pnpm lint && pnpm typecheck && pnpm test",
     "lint": "biome check --error-on-warnings .",

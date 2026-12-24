@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { normalizeArgv, probeArgv } from '../../src/render/pipeline.ts';
 import { removeTree } from '../../src/render/remove.ts';
 import { renderVideo } from '../../src/render/render.ts';
-import { DockerSandbox, SandboxTimeoutError } from '../../src/render/sandbox.ts';
+import { DockerSandbox, SandboxLimitError, SandboxTimeoutError } from '../../src/render/sandbox.ts';
 import type { RenderSpec } from '../../src/render/spec.ts';
 import { parseProbe } from '../../src/render/verify.ts';
 
@@ -186,11 +186,13 @@ describe.concurrent('DockerSandbox', () => {
 
   it('can always clean up after a tool', async () => {
     const out = await mkdtemp(join(dir, 'locked-'));
-    await sandbox.run({
+    const locking = sandbox.run({
       argv: ['sh', '-c', 'mkdir -p /out/a/b && echo x > /out/a/b/c && chmod 0 /out/a/b /out/a'],
       mounts: [{ host: out, container: '/out', writable: true }],
       timeoutMs: 30_000,
     });
+    // Stopped for hiding files from us, if that is noticed before it is done.
+    await locking.catch((error: unknown) => expect(error).toBeInstanceOf(SandboxLimitError));
     await expect(rm(out, { recursive: true, force: true })).rejects.toThrow('EACCES');
     await removeTree(out);
     await expect(readdir(out)).rejects.toThrow('ENOENT');

@@ -7,18 +7,21 @@ import { removeTree } from '../render/remove.ts';
 import { RenderError, type RenderInput, type RenderResult } from '../render/render.ts';
 import { SandboxBrokenError, type SandboxJob } from '../render/sandbox.ts';
 import { presetCount } from '../render/spec.ts';
-import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
-import { RenderBudget } from './budget.ts';
+import {
+  type FailureCode,
+  type Job,
+  LEASE_MS,
+  LimitReachedError,
+  MAX_ATTEMPTS,
+  type Queue,
+  RefusedError,
+  UnreachableError,
+} from './queue.ts';
 import { replacePresets, resolveSelection } from './selection.ts';
-import type { Render, RenderFailure, Store } from './store.ts';
 import { tierFor } from './tiers.ts';
 
 /** How often a video that came out black or frozen is tried with other presets. */
 const PICTURE_TRIES = 3;
-/** How often a render is started when the process dies halfway, or Docker fails. */
-const MAX_ATTEMPTS = 2;
-/** A worker that hasn't renewed its lease for this long is taken to be dead. */
-const LEASE_MS = 60_000;
 /** Time for everything between two sandbox commands, or between two looks at the queue. */
 const SLACK_MS = 2 * 60_000;
 /**
@@ -26,12 +29,11 @@ const SLACK_MS = 2 * 60_000;
  * database.
  */
 const KEEP_FREE_BYTES = 1e9;
-/** How often to try writing down a result while the database is locked. */
+/** How often to try writing something down while the queue doesn't answer, waiting longer each time. */
 const RECORD_TRIES = 5;
 
 export interface WorkerOptions {
-  store: Store;
-  storage: Storage;
+  queue: Queue;
   catalog: PresetCatalog;
   render: (input: RenderInput, job: SandboxJob) => Promise<RenderResult>;
   presetPath: (relative: string) => string;
@@ -41,28 +43,22 @@ export interface WorkerOptions {
   checkSandbox?: () => Promise<void>;
   /** Stops containers that a dead worker left behind. */
   killOwned?: (owner: string) => Promise<void>;
-  budget?: RenderBudget;
   /** Room on the disk that has `workDir`. */
   freeBytes?: () => Promise<number>;
   leaseMs?: number;
   slackMs?: number;
+  recordTries?: number;
   log: (message: string, details: Record<string, unknown>) => void;
   now?: () => number;
 }
 
-class DiskFullError extends Error {
-  override name = 'DiskFullError';
+/** It came out badly, and our limits don't allow another try. */
+class NoMoreTriesError extends Error {
+  override name = 'NoMoreTriesError';
 }
 
-/** Our limit was reached before this could be rendered. The message is for people. */
-class LimitReachedError extends Error {
-  override name = 'LimitReachedError';
-  readonly isRetry: boolean;
-
-  constructor(message: string, { isRetry }: { isRetry: boolean }) {
-    super(message);
-    this.isRetry = isRetry;
-  }
+class DiskFullError extends Error {
+  override name = 'DiskFullError';
 }
 
 /**
@@ -75,7 +71,6 @@ export class Worker {
   readonly #options: WorkerOptions;
   readonly #now: () => number;
   readonly #leaseMs: number;
-  readonly #budget: RenderBudget;
   /** When it should have made progress by. In the past until the first look at the queue. */
   #deadline = Number.NEGATIVE_INFINITY;
   /** Files or containers of a dead worker may be around, or of this one after Docker failed. */
@@ -85,7 +80,6 @@ export class Worker {
     this.#options = options;
     this.#now = options.now ?? Date.now;
     this.#leaseMs = options.leaseMs ?? LEASE_MS;
-    this.#budget = options.budget ?? new RenderBudget(options.store);
   }
 
   /** False if it is stuck, or if nothing has worked for a while, or yet. */
@@ -122,23 +116,23 @@ export class Worker {
    * would hit the next render as well.
    */
   async runOnce(stopping: AbortSignal = new AbortController().signal): Promise<boolean> {
-    const { store, log } = this.#options;
-    for (const { id } of store.releaseAbandoned(this.#now(), MAX_ATTEMPTS, internalError)) {
-      log('took over a render', { id });
-      this.#leftovers = true;
-    }
+    const { queue, log } = this.#options;
     if (this.#leftovers) await this.#removeLeftovers();
     if ((await this.#freeBytes()) < KEEP_FREE_BYTES) throw new DiskFullError('The disk is full');
     if (stopping.aborted) return false;
-    // What waits stays in the queue until there is room for it again.
-    if (this.#budget.refusal(this.#now())) return false;
 
-    const render = store.claimRender(this.#owner, this.#now() + this.#leaseMs);
+    let { job: render, tookOver } = await queue.claim(this.#owner);
+    if (tookOver) {
+      await this.#removeLeftovers();
+      // If that says the same again, it can wait until the next look.
+      ({ job: render, tookOver } = await queue.claim(this.#owner));
+      if (tookOver) this.#leftovers = true;
+    }
     if (!render) return false;
     const lost = new AbortController();
-    const renewing = setInterval(() => {
+    const renewing = setInterval(async () => {
       try {
-        if (!this.#renew(render)) lost.abort();
+        if (!(await queue.renew(render.id, this.#owner))) lost.abort();
       } catch (error) {
         log('could not renew a lease', { id: render.id, ...describe(error) });
       }
@@ -162,40 +156,34 @@ export class Worker {
     return (await this.#freeBytes().catch(() => Number.POSITIVE_INFINITY)) < KEEP_FREE_BYTES;
   }
 
-  #renew({ id }: Render): boolean {
-    return this.#options.store.renewLease(id, this.#owner, this.#now() + this.#leaseMs);
-  }
-
-  async #work(render: Render, stopping: AbortSignal, signal: AbortSignal): Promise<void> {
-    const { store, log } = this.#options;
+  async #work(render: Job, stopping: AbortSignal, signal: AbortSignal): Promise<void> {
+    const { queue, log } = this.#options;
     const { id } = render;
     /** Something that would hit the next render as well. */
     let trouble: unknown;
-    let record: () => boolean;
+    let record: () => Promise<boolean>;
     try {
       const result = await this.#render(render, signal);
-      const now = this.#now();
-      const expiresAt = now + tierFor(render.credits).keepVideoMs;
-      record = () => store.finishRender(id, this.#owner, now, expiresAt);
+      record = () => queue.finish(id, this.#owner);
       log('render done', { id, ...result });
     } catch (error) {
       const broken = error instanceof SandboxBrokenError;
       const full = await this.#isDiskFull(error);
       if (broken || full) trouble = error;
-      const waits = error instanceof LimitReachedError && !error.isRetry;
+      const waits = error instanceof LimitReachedError;
       if (stopping.aborted) {
         log('render put back', { id });
-        record = () => store.requeueRender(id, this.#owner, { countAttempt: false });
+        record = () => queue.requeue(id, this.#owner, { countAttempt: false });
       } else if (full || waits) {
         log('render put back', { id, ...describe(error) });
-        record = () => store.requeueRender(id, this.#owner, { countAttempt: false });
-      } else if (broken && render.attempts < MAX_ATTEMPTS) {
+        record = () => queue.requeue(id, this.#owner, { countAttempt: false });
+      } else if ((broken || error instanceof UnreachableError) && render.attempts < MAX_ATTEMPTS) {
         log('render put back', { id, ...describe(error) });
-        record = () => store.requeueRender(id, this.#owner, { countAttempt: true });
+        record = () => queue.requeue(id, this.#owner, { countAttempt: true });
       } else {
-        const failure = failureFor(error);
-        log('render failed', { id, code: failure.code, ...describe(error) });
-        record = () => store.failRender(render, this.#owner, failure, this.#now());
+        const code = failureCode(error);
+        log('render failed', { id, code, ...describe(error) });
+        record = () => queue.fail(id, this.#owner, code);
       }
     }
     if (!(await this.#record(record))) log('render belongs to another worker now', { id });
@@ -206,14 +194,16 @@ export class Worker {
    * Minutes of work shouldn't be lost because the database was locked for a few
    * seconds. If it stays locked, the lease runs out and the render is started over.
    */
-  async #record<T>(write: () => T): Promise<T> {
+  async #record<T>(write: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return write();
+        return await write();
       } catch (error) {
-        if (attempt >= RECORD_TRIES || error instanceof LimitReachedError) throw error;
-        this.#options.log('could not write to the database', describe(error));
-        await sleep(1000);
+        const { recordTries = RECORD_TRIES } = this.#options;
+        const final = error instanceof LimitReachedError || error instanceof RefusedError;
+        if (final || attempt >= recordTries || signal?.aborted) throw error;
+        this.#options.log('could not write to the queue', describe(error));
+        await sleep(Math.min(attempt, 15) * 1000);
       }
     }
   }
@@ -223,11 +213,11 @@ export class Worker {
    * writes to it. The folder goes last, so a failure is tried again.
    */
   async #removeLeftovers(): Promise<void> {
-    const { store, workDir, killOwned } = this.#options;
+    const { queue, workDir, killOwned } = this.#options;
     await mkdir(workDir, { recursive: true });
     // In this order: a worker has its render before it makes a folder.
     const owners = await readdir(workDir);
-    const active = new Set(store.activeOwners(this.#now()));
+    const active = new Set(await queue.activeOwners());
     for (const owner of owners) {
       if (active.has(owner)) continue;
       await killOwned?.(owner);
@@ -239,18 +229,22 @@ export class Worker {
     this.#leftovers = false;
   }
 
-  async #render(render: Render, signal: AbortSignal): Promise<RenderResult> {
-    const { storage, workDir } = this.#options;
+  async #render(render: Job, signal: AbortSignal): Promise<RenderResult> {
+    const { queue, workDir } = this.#options;
     const work = join(workDir, this.#owner);
     await mkdir(work, { recursive: true });
     try {
       const audioPath = join(work, 'upload');
       const outputPath = join(work, 'video.mp4');
-      await storage.fetch(uploadKey(render.uploadId), audioPath);
+      await this.#record(() => queue.fetchUpload(render, this.#owner, audioPath, signal), signal);
       const job = { owner: this.#owner, signal, allow: (ms: number) => this.#allow(ms) };
       const result = await this.#renderWithRetries(render, { audioPath, outputPath }, job);
-      if (!(await this.#record(() => this.#renew(render)))) throw new Error('Lost the lease');
-      await storage.store(videoKey(render.id), outputPath);
+      if (!(await this.#record(() => queue.renew(render.id, this.#owner), signal)))
+        throw new Error('Lost the lease');
+      await this.#record(
+        () => queue.storeVideo(render.id, this.#owner, outputPath, signal),
+        signal,
+      );
       return result;
     } catch (error) {
       // A container may still be running. Then the folder stays, for `#removeLeftovers`.
@@ -262,11 +256,11 @@ export class Worker {
   }
 
   async #renderWithRetries(
-    render: Render,
+    render: Job,
     files: { audioPath: string; outputPath: string },
     job: SandboxJob,
   ): Promise<RenderResult> {
-    const { catalog, store } = this.#options;
+    const { catalog, queue } = this.#options;
     const { spec, selection } = render;
     let previous: string[] | null = null;
 
@@ -278,13 +272,12 @@ export class Worker {
         if (!presets) throw new RenderError('render_failed', 'No presets left to use');
         previous = presets;
         const chosen = { presets, durationSeconds };
-        const mine = await this.#record(() =>
-          store.transaction(() => {
-            const now = this.#now();
-            const refusal = this.#budget.refusal(now);
-            if (refusal) throw new LimitReachedError(refusal, { isRetry: attempt > 1 });
-            return store.startTry(render.id, this.#owner, chosen, now);
-          }),
+        const mine = await this.#record(() => queue.startTry(render.id, this.#owner, chosen)).catch(
+          (error: unknown) => {
+            // Before the first try it can wait for its turn. After that, this is a failure.
+            if (!(error instanceof LimitReachedError) || attempt === 1) throw error;
+            throw new NoMoreTriesError(error.message);
+          },
         );
         if (!mine) throw new Error('Lost the lease');
         return presets.map((id) => this.#options.presetPath(catalog.get(id)?.path ?? ''));
@@ -309,25 +302,7 @@ function describe(error: unknown): Record<string, unknown> {
   return { error: String(error), cause: String((error as Error).cause ?? '') };
 }
 
-/** What the person who asked for the video gets to know. */
-function failureFor(error: unknown): RenderFailure {
-  if (error instanceof RenderError) return { code: error.code, message: messages[error.code] };
-  if (error instanceof LimitReachedError) {
-    const message = `This came out black, white or frozen, and we can't try other presets now. ${error.message}`;
-    return { code: 'busy', message };
-  }
-  return internalError;
+function failureCode(error: unknown): FailureCode {
+  if (error instanceof RenderError) return error.code;
+  return error instanceof NoMoreTriesError ? 'busy' : 'internal';
 }
-
-const internalError = {
-  code: 'internal',
-  message: 'Something went wrong on our side. Any credits were returned, please try again',
-};
-
-const messages: Record<RenderError['code'], string> = {
-  bad_audio: 'We could not find any audio in that file',
-  audio_too_long: 'The audio is too long for this kind of video',
-  bad_picture: 'These presets came out black, white or frozen. Try others',
-  timeout: 'This took too long. Try another file, other presets or a lower quality',
-  render_failed: 'Rendering failed. Any credits were returned, please try again',
-};
