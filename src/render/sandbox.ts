@@ -34,6 +34,8 @@ export interface DockerSandboxOptions {
   image: string;
   cpus?: number;
   memoryMb?: number;
+  /** Space in /tmp, which uses memory. Anything big belongs in a mount. */
+  tmpMb?: number;
   /** Render with the host's NVIDIA GPU. Needs the NVIDIA container toolkit. */
   gpu?: boolean;
   dockerPath?: string;
@@ -80,7 +82,7 @@ export function dockerArgs(
     `--name=${name}`,
     '--network=none',
     '--read-only',
-    '--tmpfs=/tmp:size=256m,mode=1777',
+    `--tmpfs=/tmp:size=${Math.round((options.tmpMb ?? 256) * 1024)}k,mode=1777`,
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges',
     '--pids-limit=512',
