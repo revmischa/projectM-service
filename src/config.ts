@@ -4,6 +4,11 @@ import { z } from 'zod';
 
 const flag = z.stringbool().default(false);
 
+/** Goes into a header, so it can't have spaces or line breaks. */
+export const tokenSchema = z
+  .string()
+  .regex(/^[\x21-\x7e]{32,}$/, 'Needs 32 or more letters, digits or signs, without spaces');
+
 const envSchema = z.object({
   /** Which address to listen on. 0.0.0.0 is all of them, for when a proxy reaches it from outside. */
   HOST: z.string().default('127.0.0.1'),
@@ -41,12 +46,15 @@ const envSchema = z.object({
    * Leaves rendering to a worker on another machine that knows this token, see `pnpm worker`.
    * Without it, this process renders.
    */
-  WORKER_TOKEN: z.string().min(32).optional(),
+  WORKER_TOKEN: tokenSchema.optional(),
+  /** Lets a public service render with a Docker that runs as root. Not for songs from strangers. */
+  ALLOW_ROOT_DOCKER: z.stringbool().default(false),
   /** Everyone's downloads together. Set this wherever sending data costs money. */
   MAX_DOWNLOAD_GB_PER_DAY: z.coerce.number().min(0).optional(),
 });
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+const LISTEN_LOCAL = ['localhost', '127.0.0.1', '::1'];
 export const isLocal = (url: string) => LOCAL_HOSTS.includes(new URL(url).hostname);
 
 export type Config = ReturnType<typeof loadConfig>;
@@ -78,6 +86,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     renderer: {
       image: values.RENDERER_IMAGE,
       gpu: values.RENDERER_GPU,
+      rootlessOnly: (isPublic || !LISTEN_LOCAL.includes(values.HOST)) && !values.ALLOW_ROOT_DOCKER,
       ...(values.RENDERER_CPUS ? { cpus: values.RENDERER_CPUS } : {}),
     },
     workerToken: values.WORKER_TOKEN,

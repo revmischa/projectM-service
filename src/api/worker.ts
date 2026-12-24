@@ -13,7 +13,7 @@ import {
   type FailureCode,
   type Job,
   LimitReachedError,
-  type Queue,
+  type LocalQueue,
 } from '../service/queue.ts';
 import { PROTOCOL } from '../service/remote-queue.ts';
 import type { Store } from '../service/store.ts';
@@ -45,7 +45,7 @@ export const failSchema = z.strictObject({
 const onlyOwner = z.strictObject({ owner: ownerSchema });
 
 export interface WorkerRoutesOptions {
-  queue: Queue;
+  queue: LocalQueue;
   store: Store;
   storage: LocalStorage;
   catalog: PresetCatalog;
@@ -144,12 +144,22 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     if (store.renderOf(id(c), owner) && !(await isVideo(storage.path(pending)))) {
       throw new ServiceError('upload_missing', 'PUT the video first');
     }
-    // Nothing else runs from here until it is finished, so it is still this worker's.
     const render = store.renderOf(id(c), owner);
     if (!render) return c.json({ mine: false });
     if (!render.presets) throw new ServiceError('conflict', 'This was never rendered');
-    storage.rename(pending, videoKey(render.id));
-    return c.json({ mine: await queue.finish(render.id, owner) });
+    const video = videoKey(render.id);
+    let published = false;
+    const publish = () => {
+      storage.rename(pending, video);
+      published = true;
+    };
+    try {
+      return c.json({ mine: await queue.finish(render.id, owner, publish) });
+    } catch (error) {
+      // Saving can still fail after it. The worker asks again, and has to find its video.
+      if (published) storage.rename(video, pending);
+      throw error;
+    }
   });
   app.post('/worker/renders/:id/requeue', limit, async (c) => {
     const { owner, countAttempt } = await read(c, requeueSchema);
