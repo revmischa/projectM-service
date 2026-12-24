@@ -21,7 +21,16 @@ export interface FileOptions {
   now?: () => number;
   /** All videos together. Sending data can cost more than rendering it. */
   maxBytesPerDay?: number | undefined;
+  /** Folder with songs and finished videos for everyone, made by `pnpm samples`. */
+  samples?: string | undefined;
 }
+
+const SAMPLE_TYPES: Record<string, string> = {
+  json: 'application/json',
+  mp3: 'audio/mpeg',
+  mp4: 'video/mp4',
+  jpg: 'image/jpeg',
+};
 
 /** Counts what is sent, for each file and in total. Starts again every day and on a restart. */
 class Downloads {
@@ -35,7 +44,7 @@ class Downloads {
   }
 
   /** Throws if this file, or everyone together, is at the limit. */
-  check(key: string, size: number, now: number): void {
+  check(key: string, size: number, now: number, copies = COPIES_PER_DAY): void {
     const day = Math.floor(now / DAY_MS);
     if (day !== this.#day) {
       this.#day = day;
@@ -45,18 +54,18 @@ class Downloads {
     if (this.#total >= this.#maxBytes) {
       throw new ServiceError('busy', 'We have sent all we can today. Try again tomorrow');
     }
-    if ((this.#byKey.get(key) ?? 0) >= size * COPIES_PER_DAY) {
+    if ((this.#byKey.get(key) ?? 0) >= size * copies) {
       const message = `A video can be downloaded ${COPIES_PER_DAY} times a day. Try again tomorrow`;
       throw new ServiceError('rate_limited', message);
     }
   }
 
   /** Counts as the data goes out, so downloads at the same moment share the limit. */
-  counter(key: string, size: number, now: () => number): Transform {
+  counter(key: string, size: number, now: () => number, copies = COPIES_PER_DAY): Transform {
     return new Transform({
       transform: (chunk: Buffer, _encoding, done) => {
         try {
-          this.check(key, size, now());
+          this.check(key, size, now(), copies);
         } catch (error) {
           return done(error as Error);
         }
@@ -72,7 +81,27 @@ class Downloads {
 export function fileRoutes(storage: LocalStorage, options: FileOptions) {
   const now = options.now ?? Date.now;
   const downloads = new Downloads(options.maxBytesPerDay);
+  /** Counts a file on its way out. Asking for its size alone is free. */
+  const counted = (method: string, key: string, copies?: number) =>
+    method === 'HEAD'
+      ? undefined
+      : (size: number) => {
+          downloads.check(key, size, now(), copies);
+          return downloads.counter(key, size, now, copies);
+        };
   return new Hono()
+    .get('/samples/:name{[\\w-]+\\.(json|mp3|mp4|jpg)}', async (c) => {
+      const name = c.req.param('name');
+      const path = options.samples && join(options.samples, name);
+      if (!path || !(await stat(path).catch(() => null))) {
+        if (name === 'index.json') return c.json({ samples: [] });
+        throw missing();
+      }
+      const type = SAMPLE_TYPES[name.split('.')[1] ?? ''] ?? '';
+      const headers = { 'cache-control': 'public, max-age=3600' };
+      const through = counted(c.req.method, `samples/${name}`, Number.POSITIVE_INFINITY);
+      return sendFile(path, type, c.req.header('range'), headers, through);
+    })
     .put('/files/*', async (c) => {
       const request = storage.verify('PUT', new URL(c.req.url), now());
       if (!request) throw expired();
@@ -96,12 +125,8 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
         'cache-control': 'private, max-age=3600',
         'content-disposition': `inline; filename="${extra}"`,
       };
-      const through = (size: number) => {
-        downloads.check(key, size, now());
-        return downloads.counter(key, size, now);
-      };
-      const counted = c.req.method === 'HEAD' ? undefined : through;
-      return sendFile(storage.path(key), 'video/mp4', c.req.header('range'), headers, counted);
+      const through = counted(c.req.method, key);
+      return sendFile(storage.path(key), 'video/mp4', c.req.header('range'), headers, through);
     });
 }
 

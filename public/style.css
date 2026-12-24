@@ -304,6 +304,12 @@ legend {
   color: var(--back);
 }
 
+.choices [aria-pressed="true"] {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--back);
+}
+
 .choices label:has(:focus-visible) {
   outline: 2px solid var(--text);
   outline-offset: 3px;
@@ -486,7 +492,8 @@ summary {
   margin: 0.5rem 0;
 }
 
-.video video {
+.video video,
+#sample {
   display: block;
   width: 100%;
   margin: 0.75rem 0;

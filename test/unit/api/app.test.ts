@@ -29,7 +29,15 @@ function start(maxBytesPerDay?: number) {
     log: (message) => logged.push(message),
   });
   const isKnown = (key: string) => h.store.isFileKnown(key);
-  app.route('/', fileRoutes(h.storage, { isKnown, now: () => h.clock.now, maxBytesPerDay }));
+  app.route(
+    '/',
+    fileRoutes(h.storage, {
+      isKnown,
+      now: () => h.clock.now,
+      maxBytesPerDay,
+      samples: join(h.dir, 'samples'),
+    }),
+  );
   app.route(
     '/',
     payments.routes((purchase) => h.service.addPurchase(purchase)),
@@ -286,6 +294,21 @@ describe('API', () => {
     };
     await send('before');
     await send('during');
+  });
+
+  it('serves the samples, if there are any', async () => {
+    expect((await call('GET', '/samples/index.json')).body).toEqual({ samples: [] });
+    expect((await app.request('/samples/a.mp4')).status).toBe(404);
+    await mkdir(join(h.dir, 'samples'));
+    await writeFile(join(h.dir, 'samples/a.mp4'), '0123456789');
+    await writeFile(join(h.dir, 'secret.mp4'), 'no');
+    const part = await app.request('/samples/a.mp4', { headers: { range: 'bytes=2-4' } });
+    expect([part.status, part.headers.get('content-type'), await part.text()]).toEqual([
+      ...[206, 'video/mp4', '234'],
+    ]);
+    for (const path of ['..%2Fsecret.mp4', 'a.txt', '.mp4']) {
+      expect((await app.request(`/samples/${path}`)).status).toBe(404);
+    }
   });
 
   it('searches presets', async () => {

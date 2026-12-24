@@ -128,6 +128,26 @@ The rest of the page is black and white, so all color comes from the visuals.
 also the example at the top of the page. A test fails
 if one of them is in `presets/removed.json`.
 
+People without a song at hand can try one of ours, and watch what came out of it. `pnpm samples list.json`
+makes those from songs and finished videos and puts them in `data/samples`, which isn't in this repository.
+Without that folder the page leaves them out. The list looks like this:
+
+```json
+{
+  "by": { "name": "Artist", "url": "https://example.com" },
+  "samples": [
+    {
+      "id": "song",
+      "title": "Song",
+      "audio": "song.flac",
+      "video": "song.mp4",
+      "presetSeconds": 10,
+      "presets": ["f5d2fe69f7e4"]
+    }
+  ]
+}
+```
+
 The font is [Martian Mono](https://github.com/evilmartians/mono), under the SIL Open Font License.
 
 ## Benchmark
