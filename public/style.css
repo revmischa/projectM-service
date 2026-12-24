@@ -517,6 +517,12 @@ summary {
   margin: 0.3rem 0 0;
 }
 
+/* Keeps its place, or the row would shift. */
+.shown input[hidden] {
+  display: block;
+  visibility: hidden;
+}
+
 .shown button {
   padding: 0;
   border: 0;

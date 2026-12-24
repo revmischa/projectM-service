@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { shownName } from './names.ts';
 
 export const presetSchema = z.object({
   /** Start of the file's SHA-256, so it survives renames and pack updates. */
@@ -30,12 +31,14 @@ export class PresetCatalog {
 
   constructor(presets: Preset[], blocked: Iterable<string> = []) {
     const skip = new Set(blocked);
-    this.#presets = new Map(presets.filter((p) => !skip.has(p.id)).map((p) => [p.id, p]));
+    const kept = presets.filter((preset) => !skip.has(preset.id));
+    this.#presets = new Map(kept.map((p) => [p.id, { ...p, name: shownName(p) }]));
     this.#text = new Map(
-      [...this.#presets.values()].map(
-        ({ id, name, subcategory = '' }) =>
-          [...[id, `${name} ${subcategory}`.toLowerCase()]] as [string, string],
-      ),
+      // By the author's name for it as well, if we show another one.
+      kept.map((preset) => [
+        preset.id,
+        `${preset.name} ${shownName(preset)} ${preset.subcategory ?? ''}`.toLowerCase(),
+      ]),
     );
   }
 
