@@ -1,8 +1,11 @@
+import { once } from 'node:events';
 import { mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
+import { SandboxBrokenError } from '../../../src/render/sandbox.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
+import { Worker, type WorkerOptions } from '../../../src/service/worker.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
 import { FREE_SPEC, harness, id, PAID_SPEC } from './harness.ts';
 
@@ -19,6 +22,18 @@ const fresh = (renderId: string) => h.service.getRender(h.account, renderId);
 async function start(spec = FREE_SPEC, selection = inB) {
   const uploadId = await h.upload();
   return (await h.service.createRender(h.caller, { uploadId, spec, selection })).id;
+}
+
+/** Another worker on the same database and files. */
+function other(options: Partial<WorkerOptions>) {
+  const logged: string[] = [];
+  const worker = new Worker({
+    ...{ store: h.store, storage: h.storage, catalog: h.catalog, render: h.render },
+    ...{ presetPath: (path) => path, workDir: join(h.dir, 'work'), now: () => h.clock.now },
+    log: (message) => logged.push(message),
+    ...options,
+  });
+  return { worker, logged };
 }
 
 describe('Worker', () => {
@@ -86,19 +101,6 @@ describe('Worker', () => {
     expect(fresh(free).status).toBe('queued');
   });
 
-  it('starts over once after a crash, then gives up and refunds', async () => {
-    const renderId = await start(PAID_SPEC);
-    h.store.claimRender();
-    await mkdir(join(h.dir, 'work/job-old'), { recursive: true });
-    await h.worker.recover();
-    expect(fresh(renderId).status).toBe('queued');
-    expect(await readdir(h.dir)).not.toContain('work');
-    h.store.claimRender();
-    await h.worker.recover();
-    expect(fresh(renderId).status).toBe('failed');
-    expect(credits()).toBe(5);
-  });
-
   it('runs until stopped', async () => {
     const stop = new AbortController();
     const running = h.worker.run(stop.signal, 5);
@@ -106,5 +108,210 @@ describe('Worker', () => {
     await expect.poll(() => fresh(renderId).status).toBe('done');
     stop.abort();
     await running;
+  });
+});
+
+describe('a render whose worker died', () => {
+  it('is started over once its lease runs out', async () => {
+    const killed: string[] = [];
+    const { worker } = other({ killOwned: async (owner) => void killed.push(owner) });
+    const renderId = await start(PAID_SPEC);
+    h.store.claimRender('dead', h.clock.now + 1000);
+    await mkdir(join(h.dir, 'work/dead/half-done'), { recursive: true });
+
+    expect(await worker.runOnce()).toBe(false);
+    expect(fresh(renderId).status).toBe('rendering');
+    expect(await readdir(join(h.dir, 'work'))).toEqual(['dead']);
+    expect(killed).toEqual([]);
+
+    h.clock.now += 1001;
+    await worker.runOnce();
+    expect(fresh(renderId)).toMatchObject({ status: 'done', attempts: 2 });
+    expect(await readdir(join(h.dir, 'work'))).toEqual([]);
+    expect(killed).toEqual(['dead']);
+    expect(credits()).toBe(2);
+  });
+
+  it('is given up on and refunded the second time', async () => {
+    const renderId = await start(PAID_SPEC);
+    h.store.claimRender('dead', h.clock.now - 1);
+    h.store.releaseAbandoned(h.clock.now, 2, { code: 'x', message: '' });
+    expect(fresh(renderId).status).toBe('queued');
+    h.store.claimRender('dead too', h.clock.now - 1);
+    expect(await h.worker.runOnce()).toBe(false);
+    expect(fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'internal' } });
+    expect(credits()).toBe(5);
+  });
+
+  it('is left alone by the old worker if that was only slow', async () => {
+    const renderId = await start(PAID_SPEC);
+    const render = h.store.claimRender('slow', h.clock.now - 1);
+    if (!render) throw new Error('Nothing to claim');
+    await h.worker.runOnce();
+    const done = fresh(renderId);
+    expect(done.status).toBe('done');
+
+    const failure = { code: 'internal', message: '' };
+    expect(h.store.failRender(render, 'slow', failure, h.clock.now)).toBe(false);
+    expect(h.store.finishRender(renderId, 'slow', 1, 2)).toBe(false);
+    expect(h.store.requeueRender(renderId, 'slow', { countAttempt: true })).toBe(false);
+    expect(h.store.setPresets(renderId, 'slow', [], 1)).toBe(false);
+    expect(h.store.renewLease(renderId, 'slow', 1)).toBe(false);
+    expect(fresh(renderId)).toEqual(done);
+    expect(credits()).toBe(2);
+  });
+});
+
+describe('a worker that loses its lease', () => {
+  it('stops rendering and changes nothing', async () => {
+    const { worker, logged } = other({
+      leaseMs: 60,
+      render: async (_input, { signal }) => {
+        h.store.releaseAbandoned(h.clock.now + 1000, 2, { code: 'x', message: '' });
+        h.store.claimRender('another', h.clock.now + 60_000);
+        await once(signal, 'abort');
+        throw new Error('stopped');
+      },
+    });
+    const renderId = await start(PAID_SPEC);
+    await worker.runOnce();
+    expect(fresh(renderId)).toMatchObject({ status: 'rendering', attempts: 2 });
+    expect(h.store.activeOwners(h.clock.now)).toEqual(['another']);
+    expect(credits()).toBe(2);
+    expect(logged).toContain('render belongs to another worker now');
+  });
+});
+
+describe('a worker that lost its lease before rendering', () => {
+  it('does not start', async () => {
+    let rendered = false;
+    const { worker } = other({
+      render: async (input) => {
+        h.store.releaseAbandoned(h.clock.now + 120_000, 2, { code: 'x', message: '' });
+        await input.choosePresets(90);
+        rendered = true;
+        return h.render(input);
+      },
+    });
+    const renderId = await start(PAID_SPEC);
+    await worker.runOnce();
+    expect(rendered).toBe(false);
+    expect(fresh(renderId)).toMatchObject({ status: 'queued', presets: null });
+  });
+});
+
+describe('stopping', () => {
+  it('puts the render back without using up an attempt', async () => {
+    const stop = new AbortController();
+    const { worker } = other({
+      render: async (_input, { signal }) => {
+        setImmediate(() => stop.abort());
+        await once(signal, 'abort');
+        throw new RenderError('render_failed', 'killed');
+      },
+    });
+    const renderId = await start(PAID_SPEC);
+    await worker.run(stop.signal, 5);
+    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0, error: null });
+    expect(credits()).toBe(2);
+  });
+});
+
+describe('when Docker fails', () => {
+  it('tries the render again later, and gives up the second time', async () => {
+    const { worker } = other({
+      render: async () => {
+        throw new SandboxBrokenError('no daemon');
+      },
+    });
+    const renderId = await start(PAID_SPEC);
+    await expect(worker.runOnce()).rejects.toThrow('no daemon');
+    expect(fresh(renderId).status).toBe('queued');
+    await expect(worker.runOnce()).rejects.toThrow('no daemon');
+    expect(fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'internal' } });
+    expect(credits()).toBe(5);
+  });
+
+  it('removes a container that could not be stopped, later', async () => {
+    const killed: string[] = [];
+    const { worker } = other({
+      render: async (input) => {
+        if (killed.length === 0) throw new SandboxBrokenError('did not stop');
+        return h.render(input);
+      },
+      killOwned: async (owner) => void killed.push(owner),
+    });
+    const renderId = await start();
+    await expect(worker.runOnce()).rejects.toThrow('did not stop');
+    const folders = await readdir(join(h.dir, 'work'));
+    expect(folders).toHaveLength(1);
+    await worker.runOnce();
+    expect(killed).toEqual(folders);
+    expect(fresh(renderId).status).toBe('done');
+    expect(await readdir(join(h.dir, 'work'))).toEqual([]);
+  });
+
+  it('waits for it to work before taking the next one', async () => {
+    let works = false;
+    let checks = 0;
+    const { worker, logged } = other({
+      render: async (input) => {
+        if (!works) throw new SandboxBrokenError('no daemon');
+        return h.render(input);
+      },
+      checkSandbox: async () => {
+        checks++;
+        if (!works) throw new SandboxBrokenError('no daemon');
+      },
+    });
+    const renderId = await start();
+    const stop = new AbortController();
+    const running = worker.run(stop.signal, 1);
+    await expect.poll(() => checks).toBeGreaterThan(2);
+    expect(worker.healthy()).toBe(false);
+    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(logged).toContain('worker failed, trying again');
+    works = true;
+    await expect.poll(() => fresh(renderId).status).toBe('done');
+    await expect.poll(() => worker.healthy()).toBe(true);
+
+    works = false;
+    const next = await start();
+    const before = checks;
+    await expect.poll(() => checks).toBeGreaterThan(before + 2);
+    expect(fresh(next)).toMatchObject({ status: 'queued', attempts: 1 });
+    h.clock.now += 10 * 60_000;
+    expect(worker.healthy()).toBe(false);
+    works = true;
+    await expect.poll(() => fresh(next).status).toBe('done');
+    stop.abort();
+    await running;
+  });
+});
+
+describe('healthy', () => {
+  it('allows a command its time, and no more', async () => {
+    const release = new AbortController();
+    let started = false;
+    const { worker } = other({
+      slackMs: 1000,
+      render: async (input, { allow }) => {
+        allow(5000);
+        started = true;
+        await once(release.signal, 'abort');
+        allow(0);
+        return h.render(input);
+      },
+    });
+    await start();
+    const running = worker.runOnce();
+    await expect.poll(() => started).toBe(true);
+    h.clock.now += 6000;
+    expect(worker.healthy()).toBe(true);
+    h.clock.now += 1;
+    expect(worker.healthy()).toBe(false);
+    release.abort();
+    await running;
+    expect(worker.healthy()).toBe(true);
   });
 });

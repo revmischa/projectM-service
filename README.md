@@ -76,6 +76,11 @@ set these as well when it runs on a public address:
 Uploads are refused when less than 5 GB of disk is free. One that no video is made from is deleted after
 two hours, the others after three days.
 
+### Operating it
+
+[docs/OPERATIONS.md](docs/OPERATIONS.md) covers deploys, restarts, health checks, updates of the
+database, and backups.
+
 ## Render one video without the service
 
 Needs Docker. The first image build takes a few minutes.
@@ -129,10 +134,11 @@ Needs Node 24 and pnpm (`corepack enable`).
 
 ```shell
 pnpm install
-pnpm check   # lint, types and unit tests; CI runs the same command
-pnpm fix     # apply formatting and safe lint fixes
-pnpm test:web      # clicks through the website in Chrome (or the browser at CHROME_PATH)
-pnpm test:render   # renders real videos, needs the image from pnpm renderer:build
+pnpm check            # lint, types and unit tests; CI runs the same command
+pnpm fix              # apply formatting and safe lint fixes
+pnpm test:processes   # starts, stops and kills the service, no Docker needed
+pnpm test:web         # clicks through the website in Chrome (or the browser at CHROME_PATH)
+pnpm test:render      # renders real videos, needs the image from pnpm renderer:build
 ```
 
 Conventions for people and coding agents are in [AGENTS.md](AGENTS.md).

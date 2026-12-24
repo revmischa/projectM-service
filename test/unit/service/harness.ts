@@ -72,7 +72,7 @@ export async function harness(options: { baseUrl?: string } & Partial<RenderServ
     await rm(dir, { recursive: true, force: true });
   };
   return {
-    ...{ dir, clock, store, storage, catalog, service, rendered, renderer, worker },
+    ...{ dir, clock, store, storage, catalog, service, rendered, renderer, render, worker },
     ...{ account, caller, upload, close },
   };
 }

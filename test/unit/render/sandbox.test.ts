@@ -2,7 +2,13 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DockerSandbox, dockerArgs, SandboxTimeoutError } from '../../../src/render/sandbox.ts';
+import {
+  DockerSandbox,
+  dockerArgs,
+  SandboxBrokenError,
+  SandboxStoppedError,
+  SandboxTimeoutError,
+} from '../../../src/render/sandbox.ts';
 
 const command = { argv: ['tool', '--flag'] as [string, string], mounts: [], timeoutMs: 5000 };
 
@@ -16,9 +22,18 @@ describe('dockerArgs', () => {
         '--cap-drop=ALL',
         '--security-opt=no-new-privileges',
         '--env=LIBGL_ALWAYS_SOFTWARE=true',
+        '--ulimit=fsize=12884901888',
       ]),
     );
-    expect(args.slice(-3)).toEqual(['img', 'tool', '--flag']);
+    expect(args.slice(-2)).toEqual(['tool', '--flag']);
+  });
+
+  it('gives the container its own time limit, in case nobody is left to stop it', () => {
+    const args = dockerArgs('job', { image: 'img' }, { ...command, owner: 'me' });
+    expect(args.slice(args.indexOf('img'))).toEqual([
+      ...['img', 'timeout', '--kill-after=10', '35', 'tool', '--flag'],
+    ]);
+    expect(args).toContain('--label=projectm-owner=me');
   });
 
   it('mounts read-only unless told otherwise, whatever the file is called', () => {
@@ -59,7 +74,7 @@ describe('DockerSandbox', () => {
   async function fakeDocker(script: string) {
     await writeFile(dockerPath, `#!/bin/sh\n${script}\n`);
     await chmod(dockerPath, 0o755);
-    return new DockerSandbox({ image: 'img', dockerPath });
+    return new DockerSandbox({ image: 'img', dockerPath, killGraceMs: 1500 });
   }
 
   it('returns output and the exit code', async () => {
@@ -83,8 +98,50 @@ describe('DockerSandbox', () => {
     await expect(sandbox.run(command)).rejects.toThrow('Too much output');
   });
 
-  it('fails when docker is missing', async () => {
-    const sandbox = new DockerSandbox({ image: 'img', dockerPath: join(dir, 'nope') });
-    await expect(sandbox.run(command)).rejects.toThrow('ENOENT');
+  it('stops waiting for a docker client that hangs', async () => {
+    const sandbox = await fakeDocker('[ "$1" = kill ] && exit 1; exec sleep 30');
+    const started = Date.now();
+    await expect(sandbox.run({ ...command, timeoutMs: 200 })).rejects.toThrow(SandboxBrokenError);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
+  it('stops when told to, even if the container took a moment to exist', async () => {
+    const sandbox = await fakeDocker(`
+      if [ "$1" = kill ]; then
+        [ -e ${dir}/tried ] || { touch ${dir}/tried; exit 1; }
+        kill "$(cat ${dir}/pid)"; exit
+      fi
+      echo $$ > ${dir}/pid; touch ${dir}/running; exec sleep 30`);
+    const stop = new AbortController();
+    const running = sandbox.run({ ...command, signal: stop.signal });
+    await expect.poll(() => readFile(join(dir, 'running')).then(Boolean, () => false)).toBe(true);
+    stop.abort();
+    await expect(running).rejects.toThrow(SandboxStoppedError);
+    await expect(sandbox.run({ ...command, signal: stop.signal })).rejects.toThrow('Stopped');
+  });
+
+  it("tells a failure of docker's own from one of the tool", async () => {
+    const sandbox = await fakeDocker('echo "no such image" >&2; exit 125');
+    await expect(sandbox.run(command)).rejects.toThrow(SandboxBrokenError);
+    await expect(sandbox.check()).rejects.toThrow('docker image failed');
+    const missing = new DockerSandbox({ image: 'img', dockerPath: join(dir, 'nope') });
+    await expect(missing.run(command)).rejects.toThrow('ENOENT');
+  });
+
+  it('removes the containers of one owner', async () => {
+    const sandbox = await fakeDocker(`
+      echo "$@" >> ${dir}/calls
+      if [ "$1" = ps ] && ! [ -e ${dir}/gone ]; then echo one; echo two; fi
+      if [ "$1" = rm ]; then touch ${dir}/gone; exit 1; fi`);
+    await sandbox.killOwned('me');
+    const calls = (await readFile(join(dir, 'calls'), 'utf8')).trim().split('\n');
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toBe('ps -aq --filter=label=projectm-owner=me');
+    expect(calls[1]).toBe('rm -f one two');
+  });
+
+  it('says so when old containers stay', async () => {
+    const sandbox = await fakeDocker('[ "$1" = ps ] && echo one; exit 0');
+    await expect(sandbox.killOwned('me')).rejects.toThrow('Could not stop old containers');
   });
 });

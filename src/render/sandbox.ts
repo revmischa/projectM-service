@@ -1,5 +1,6 @@
-import { type ChildProcess, spawn } from 'node:child_process';
+import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
 
 export interface Mount {
   host: string;
@@ -11,6 +12,10 @@ export interface SandboxCommand {
   argv: [string, ...string[]];
   mounts: Mount[];
   timeoutMs: number;
+  /** Stops the command early. */
+  signal?: AbortSignal;
+  /** Who started it, for `killOwned`. */
+  owner?: string;
 }
 
 export interface SandboxResult {
@@ -24,10 +29,44 @@ export interface SandboxResult {
 export interface Sandbox {
   readonly gpu: boolean;
   run(command: SandboxCommand): Promise<SandboxResult>;
+  /** Throws if commands can't run at the moment. */
+  check?(): Promise<void>;
+  /** Stops what a process that died has left running. */
+  killOwned?(owner: string): Promise<void>;
 }
 
 export class SandboxTimeoutError extends Error {
   override name = 'SandboxTimeoutError';
+}
+
+export class SandboxStoppedError extends Error {
+  override name = 'SandboxStoppedError';
+}
+
+/** The sandbox itself doesn't work. The files and the tool have nothing to do with it. */
+export class SandboxBrokenError extends Error {
+  override name = 'SandboxBrokenError';
+}
+
+/** What the sandbox has to know about the job its commands belong to. */
+export interface SandboxJob {
+  owner: string;
+  signal: AbortSignal;
+  /** Called with how long the next step may take. */
+  allow: (ms: number) => void;
+}
+
+/** The same sandbox, for the commands of one job. */
+export function sandboxFor(sandbox: Sandbox, { owner, signal, allow }: SandboxJob): Sandbox {
+  return {
+    gpu: sandbox.gpu,
+    run: async (command) => {
+      allow(command.timeoutMs);
+      const result = await sandbox.run({ ...command, owner, signal });
+      allow(0);
+      return result;
+    },
+  };
 }
 
 export interface DockerSandboxOptions {
@@ -36,11 +75,18 @@ export interface DockerSandboxOptions {
   memoryMb?: number;
   /** Space in /tmp, which uses memory. Anything big belongs in a mount. */
   tmpMb?: number;
+  /** The largest file a tool can write. The longest video in the best quality is about 9 GB. */
+  maxFileMb?: number;
   /** Render with the host's NVIDIA GPU. Needs the NVIDIA container toolkit. */
   gpu?: boolean;
   dockerPath?: string;
+  /** How long Docker gets to stop a container before we stop waiting for it. */
+  killGraceMs?: number;
 }
 
+const OWNER_LABEL = 'projectm-owner';
+/** Any other Docker command is done in a moment, or something is wrong. */
+const DOCKER_TIMEOUT_MS = 10_000;
 const MAX_STDOUT_BYTES = 32 * 1024 * 1024;
 const MAX_STDERR_CHARS = 8 * 1024;
 
@@ -58,28 +104,67 @@ export class DockerSandbox implements Sandbox {
   }
 
   async run(command: SandboxCommand): Promise<SandboxResult> {
+    if (command.signal?.aborted) throw new SandboxStoppedError('Stopped before it started');
     const name = `projectm-${randomUUID()}`;
     const docker = this.#options.dockerPath ?? 'docker';
     const child = spawn(docker, dockerArgs(name, this.#options, command), {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     // Killing the docker client leaves the container running, so kill that.
-    return collect(child, command.timeoutMs, () => {
-      spawn(docker, ['kill', name], { stdio: 'ignore' }).on('error', () => child.kill('SIGKILL'));
-    });
+    const kill = () => {
+      const options = {
+        stdio: 'ignore',
+        timeout: DOCKER_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
+      } as const;
+      spawn(docker, ['kill', name], options).on('error', () => {});
+    };
+    const result = await collect(child, command, kill, this.#options.killGraceMs ?? 5000);
+    // Docker's own codes: it failed, or the tool can't be started or isn't in the image.
+    if (result.exitCode >= 125 && result.exitCode <= 127) {
+      throw new SandboxBrokenError(`Docker exited with ${result.exitCode}: ${result.stderr}`);
+    }
+    return result;
+  }
+
+  async check(): Promise<void> {
+    await this.#docker('image', 'inspect', '--format={{.Id}}', this.#options.image);
+  }
+
+  async killOwned(owner: string): Promise<void> {
+    const list = async () =>
+      (await this.#docker('ps', '-aq', `--filter=label=${OWNER_LABEL}=${owner}`))
+        .split('\n')
+        .filter(Boolean);
+    const ids = await list();
+    if (ids.length === 0) return;
+    // Fails if one of them ends by itself just now, so what counts is what is left.
+    await this.#docker('rm', '-f', ...ids).catch(() => {});
+    if ((await list()).length > 0) throw new SandboxBrokenError('Could not stop old containers');
+  }
+
+  async #docker(...args: string[]): Promise<string> {
+    const options = { timeout: DOCKER_TIMEOUT_MS, killSignal: 'SIGKILL' } as const;
+    try {
+      return (await promisify(execFile)(this.#options.dockerPath ?? 'docker', args, options))
+        .stdout;
+    } catch (error) {
+      throw new SandboxBrokenError(`docker ${args[0]} failed`, { cause: error });
+    }
   }
 }
 
 export function dockerArgs(
   name: string,
   options: DockerSandboxOptions,
-  { argv, mounts }: SandboxCommand,
+  { argv, mounts, owner, timeoutMs }: SandboxCommand,
 ): string[] {
   return [
     'run',
     '--rm',
     '--init',
     `--name=${name}`,
+    ...(owner ? [`--label=${OWNER_LABEL}=${owner}`] : []),
     '--network=none',
     '--read-only',
     `--tmpfs=/tmp:size=${Math.round((options.tmpMb ?? 256) * 1024)}k,mode=1777`,
@@ -87,6 +172,7 @@ export function dockerArgs(
     '--security-opt=no-new-privileges',
     '--pids-limit=512',
     `--memory=${options.memoryMb ?? 6144}m`,
+    `--ulimit=fsize=${Math.round((options.maxFileMb ?? 12_288) * 1024 * 1024)}`,
     ...(options.cpus ? [`--cpus=${options.cpus}`] : []),
     // Same user as the worker, so it can read and delete what comes out.
     `--user=${process.getuid?.() ?? 65534}:${process.getgid?.() ?? 65534}`,
@@ -95,6 +181,8 @@ export function dockerArgs(
       : ['--env=LIBGL_ALWAYS_SOFTWARE=true']),
     ...mounts.map(mountArg),
     options.image,
+    // `collect` keeps the time. This one is for when our process is gone.
+    ...['timeout', '--kill-after=10', String(Math.ceil(timeoutMs / 1000) + 30)],
     ...argv,
   ];
 }
@@ -105,21 +193,45 @@ function mountArg({ host, container, writable }: Mount): string {
   return `--mount=type=bind,${source},target=${container}${writable ? '' : ',readonly'}`;
 }
 
-function collect(child: ChildProcess, timeoutMs: number, kill: () => void): Promise<SandboxResult> {
+function collect(
+  child: ChildProcess,
+  { timeoutMs, signal }: SandboxCommand,
+  kill: () => void,
+  graceMs: number,
+): Promise<SandboxResult> {
   return new Promise((resolve, reject) => {
     const stdout: Buffer[] = [];
     let stdoutBytes = 0;
     let stderr = '';
     let failure: Error | undefined;
+    let killing: NodeJS.Timeout | undefined;
+    let grace: NodeJS.Timeout | undefined;
     const fail = (error: Error) => {
       if (failure) return;
       failure = error;
       kill();
+      // Again, since the container may not have existed yet the first time.
+      killing = setInterval(kill, 1000);
+      grace = setTimeout(() => {
+        done();
+        child.kill('SIGKILL');
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        reject(new SandboxBrokenError('Docker did not stop the container', { cause: error }));
+      }, graceMs);
     };
+    const stop = () => fail(new SandboxStoppedError('Stopped'));
     const timer = setTimeout(
       () => fail(new SandboxTimeoutError(`Timed out after ${timeoutMs} ms`)),
       timeoutMs,
     );
+    signal?.addEventListener('abort', stop);
+    const done = () => {
+      clearTimeout(timer);
+      clearInterval(killing);
+      clearTimeout(grace);
+      signal?.removeEventListener('abort', stop);
+    };
     child.stdout?.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > MAX_STDOUT_BYTES) fail(new Error('Too much output'));
@@ -129,11 +241,11 @@ function collect(child: ChildProcess, timeoutMs: number, kill: () => void): Prom
       stderr = (stderr + chunk.toString()).slice(-MAX_STDERR_CHARS);
     });
     child.on('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
+      done();
+      reject(new SandboxBrokenError(`Could not run Docker: ${error.message}`, { cause: error }));
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      done();
       if (failure) reject(failure);
       else resolve({ exitCode: code ?? -1, stdout: Buffer.concat(stdout), stderr });
     });

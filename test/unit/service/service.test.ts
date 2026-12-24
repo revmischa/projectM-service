@@ -308,7 +308,7 @@ describe('deleting', () => {
     expect(await h.worker.runOnce()).toBe(false);
 
     const running = await h.service.createRender(h.caller, await request());
-    h.store.claimRender();
+    h.store.claimRender('worker', h.clock.now + 1000);
     await expect(h.service.deleteVideo(h.account, running.id)).rejects.toThrow(code('conflict'));
     await expect(h.service.deleteAccount(h.account)).rejects.toThrow(code('conflict'));
     expect(credits()).toBe(2);
