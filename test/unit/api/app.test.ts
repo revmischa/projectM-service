@@ -1,6 +1,8 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
-import { fileRoutes, thumbnailRoutes } from '../../../src/api/files.ts';
+import { fileRoutes, presetFileRoutes } from '../../../src/api/files.ts';
 import { FakePayments } from '../../../src/payments/fake.ts';
 import { harness, id } from '../service/harness.ts';
 
@@ -26,7 +28,7 @@ beforeEach(async () => {
     '/',
     payments.routes((purchase) => h.service.addPurchase(purchase)),
   );
-  app.route('/', thumbnailRoutes(h.catalog, h.dir));
+  app.route('/', presetFileRoutes(h.catalog, { thumbnails: h.dir, pack: h.dir }));
   key = '';
   key = (await call('POST', '/v1/accounts')).body.apiKey;
 });
@@ -142,6 +144,12 @@ describe('API', () => {
     expect(body.presets).toHaveLength(2);
     expect((await call('GET', '/v1/preset-categories')).body.categories).toHaveLength(2);
     expect((await app.request(`/v1/presets/${id(99)}/thumbnail.jpg`)).status).toBe(404);
+    await mkdir(join(h.dir, 'A'));
+    await writeFile(join(h.dir, 'A/p3.milk'), 'per_frame_1=zoom = 1;');
+    const source = await app.request(`/v1/presets/${id(3)}/source.milk`);
+    expect(source.headers.get('content-type')).toBe('text/plain');
+    expect(await source.text()).toBe('per_frame_1=zoom = 1;');
+    expect((await app.request(`/v1/presets/${id(99)}/source.milk`)).status).toBe(404);
   });
 
   it.each([

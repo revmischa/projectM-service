@@ -8,21 +8,21 @@ image is built).
 
 ## Layout
 
-| Path            | What                                                                      |
-| --------------- | ------------------------------------------------------------------------- |
-| `renderer/`     | The container image that renders                                          |
-| `public/`       | The website: plain HTML, CSS and one module. No build                     |
-| `src/api/`      | HTTP routes, MCP tools, schemas for OpenAPI, `llms.txt`. No logic         |
-| `src/payments/` | Selling credits: Stripe, and a fake for local use                         |
-| `src/presets/`  | Preset catalog: ids, filters, seeded random picks, blocklists             |
-| `presets/`      | Blocklists                                                                |
-| `src/render/`   | What to render and how                                                    |
-| `src/service/`  | Accounts, limits, credits, render queue, worker. All SQL is in `store.ts` |
-| `src/storage/`  | Where files live. `LocalStorage` signs URLs like a bucket does            |
-| `src/server.ts` | Wires everything together, `main.ts` starts it                            |
-| `test/render/`  | Slow tests that render real videos                                        |
-| `test/web/`     | Browser tests of the website, with a fake renderer                        |
-| `test/unit/`    | Fast tests, mirroring `src/`                                              |
+| Path            | What                                                                                   |
+| --------------- | -------------------------------------------------------------------------------------- |
+| `renderer/`     | The container image that renders                                                       |
+| `public/`       | The website: plain HTML, CSS and modules, no build. `stage.js` is what moves behind it |
+| `src/api/`      | HTTP routes, MCP tools, schemas for OpenAPI, `llms.txt`. No logic                      |
+| `src/payments/` | Selling credits: Stripe, and a fake for local use                                      |
+| `src/presets/`  | Preset catalog: ids, filters, seeded random picks, blocklists                          |
+| `presets/`      | Blocklists                                                                             |
+| `src/render/`   | What to render and how                                                                 |
+| `src/service/`  | Accounts, limits, credits, render queue, worker. All SQL is in `store.ts`              |
+| `src/storage/`  | Where files live. `LocalStorage` signs URLs like a bucket does                         |
+| `src/server.ts` | Wires everything together, `main.ts` starts it                                         |
+| `test/render/`  | Slow tests that render real videos                                                     |
+| `test/web/`     | Browser tests of the website, with a fake renderer                                     |
+| `test/unit/`    | Fast tests, mirroring `src/`                                                           |
 
 ## Conventions
 

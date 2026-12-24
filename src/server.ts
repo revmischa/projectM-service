@@ -4,7 +4,7 @@ import { serve } from '@hono/node-server';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import type { Context } from 'hono';
 import { createApp } from './api/app.ts';
-import { fileRoutes, pageRoutes, thumbnailRoutes } from './api/files.ts';
+import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import type { Config } from './config.ts';
 import { FakePayments } from './payments/fake.ts';
 import { StripePayments } from './payments/stripe.ts';
@@ -57,7 +57,8 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
       fake.routes((purchase) => service.addPurchase(purchase)),
     );
   app.route('/', fileRoutes(storage));
-  app.route('/', thumbnailRoutes(catalog, join(presets, 'thumbnails')));
+  const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
+  app.route('/', presetFileRoutes(catalog, presetFiles));
 
   app.route('/', pageRoutes());
 

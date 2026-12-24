@@ -1,11 +1,13 @@
 import { once } from 'node:events';
+import { mkdir, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { createServer } from 'node:net';
+import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { type Browser, chromium, type Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createApp } from '../../src/api/app.ts';
-import { fileRoutes, pageRoutes, thumbnailRoutes } from '../../src/api/files.ts';
+import { fileRoutes, pageRoutes, presetFileRoutes } from '../../src/api/files.ts';
 import { FakePayments } from '../../src/payments/fake.ts';
 import { harness } from '../unit/service/harness.ts';
 
@@ -37,7 +39,7 @@ beforeEach(async () => {
   const log = (message: string) => problems.push(message);
   const app = createApp({ service, payments, log, clientIp: () => '192.0.2.1' });
   app.route('/', fileRoutes(storage));
-  app.route('/', thumbnailRoutes(catalog, dir));
+  app.route('/', presetFileRoutes(catalog, { thumbnails: dir, pack: dir }));
   app.route(
     '/',
     payments.routes((purchase) => service.addPurchase(purchase)),
@@ -111,6 +113,31 @@ it('makes a video from chosen presets', async () => {
   await page.getByTitle('Add p12').click();
   await make();
   expect(await shown(0)).toEqual(['p7', 'p12', 'p7', 'p12', 'p7']);
+});
+
+it('writes the page in the code of the preset that is playing', async () => {
+  const code = page.locator('#stage-code');
+  const name = page.locator('#stage-name');
+  await expect.poll(() => code.textContent()).toMatch(/GetBlur1.*GetBlur1/s);
+  const first = await name.textContent();
+  await button('Next').click();
+  await expect.poll(() => name.textContent()).not.toBe(first);
+
+  await mkdir(join(h.dir, 'A'));
+  const program = 'per_frame_1=zoom = 1.01 + bass;\nwarp_1=`shader_body { ret = 0; }\n'.repeat(12);
+  await writeFile(join(h.dir, 'A/p7.milk'), `[preset00]\nfDecay=0.98\n${program}`);
+  await page.getByLabel('Pick my own').check();
+  await page.getByLabel('Search presets').fill('p7');
+  await page.getByTitle('Add p7').click();
+  await make();
+  // The fake renderer doesn't make a video that can play.
+  await videos().first().locator('video').dispatchEvent('play');
+  await expect.poll(() => name.textContent()).toBe('p7');
+  await expect.poll(() => code.textContent()).toMatch(/^zoom = 1\.01 \+ bass; shader_body/);
+  expect(await code.textContent()).not.toMatch(/fDecay|warp_1/);
+
+  await button('Delete').click();
+  await expect.poll(() => name.textContent()).not.toBe('p7');
 });
 
 it('explains a missing credit, sells some, then renders in 4K', async () => {
