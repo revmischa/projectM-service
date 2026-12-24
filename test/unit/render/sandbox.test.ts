@@ -55,10 +55,22 @@ describe('dockerArgs', () => {
   });
 
   it('uses the GPU instead of software rendering when asked', () => {
-    const args = dockerArgs('job', { image: 'img', gpu: true, cpus: 4 }, command);
+    const args = dockerArgs(
+      'job',
+      { image: 'img', gpu: true, cpus: 4 },
+      {
+        ...command,
+        gpu: true,
+      },
+    );
     expect(args).toContain('--gpus=all');
     expect(args).toContain('--cpus=4');
     expect(args).not.toContain('--env=LIBGL_ALWAYS_SOFTWARE=true');
+  });
+
+  it('keeps the GPU away from steps that did not ask for it', () => {
+    const args = dockerArgs('job', { image: 'img', gpu: true }, command);
+    expect(args).not.toContain('--gpus=all');
   });
 });
 

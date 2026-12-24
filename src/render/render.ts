@@ -136,7 +136,7 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
     { host: dir, container: '/out', writable: true },
   ];
   const timeoutMs = renderTimeoutMs(spec, files.durationSeconds);
-  const result = await sandbox.run({ argv, mounts, timeoutMs });
+  const result = await sandbox.run({ argv, mounts, timeoutMs, gpu: true });
   if (result.exitCode !== 0) {
     throw new RenderError('render_failed', `Renderer exited with ${result.exitCode}`, {
       cause: result.stderr,
