@@ -6,12 +6,18 @@ import { ServiceError } from '../service/errors.ts';
 
 const MINUTE_MS = 60_000;
 
+/** Some proxies add the port: 192.0.2.1:5000 or [2001:db8::1]:5000. */
+const withoutPort = (address: string) =>
+  address.replace(/^\[(.*)\](:\d+)?$/, '$1').replace(/^(\d+(?:\.\d+){3}):\d+$/, '$1');
+
 /**
  * Who a limit applies to. For IPv6 that is the first half of the address, the
  * smallest part a provider gives out, since one home has all of the other half.
  */
 export function network(address: string): string {
-  const ip = address.replace(/^::ffff:(?=\d+\.)/i, '').replace(/%.*$/, '');
+  const ip = withoutPort(address)
+    .replace(/^::ffff:(?=\d+\.)/i, '')
+    .replace(/%.*$/, '');
   if (!isIPv6(ip)) return ip;
   // Drops an IPv4 ending, which is never in the first half.
   const [head = '', tail] = ip.toLowerCase().split('::');
