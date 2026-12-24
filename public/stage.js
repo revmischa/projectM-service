@@ -1,0 +1,130 @@
+// What is behind the page: the source code of a preset, with the picture it draws showing through
+// the letters. Normally a short loop, but a video that plays on the page takes over.
+
+const $ = (id) => document.getElementById(id);
+const stage = $('stage');
+const loop = $('stage-loop');
+const canvas = $('stage-video');
+const code = $('stage-code');
+
+const EACH_MS = 40_000;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+let backdrops = [];
+let current = 0;
+let paused = calm;
+let following = null;
+let source = '';
+
+/** Leaves only the equations and shaders of a preset, or its settings if it has none. */
+export function equations(milk) {
+  const lines = milk.split(/\r?\n/);
+  const pick = (pattern) =>
+    lines
+      .map((line) => pattern.exec(line)?.[1].replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join(' ');
+  const program = pick(/^(?:per_\w+?|warp|comp|(?:wave|shape)_\d+_\w+?)_?\d+=`?(.*)$/);
+  return program.length > 300 ? program : pick(/^(\w+=.*)$/);
+}
+
+/** Repeats the code until it covers the window. */
+function fill() {
+  if (!source) return;
+  const { fontSize, lineHeight } = getComputedStyle(code);
+  // No letter is narrower than half its height, so this is always enough.
+  const letters =
+    (innerWidth / (Number.parseFloat(fontSize) / 2)) *
+    (innerHeight / Number.parseFloat(lineHeight) + 2);
+  code.textContent = `${source} `.repeat(Math.ceil(letters / source.length));
+}
+
+let loads = 0;
+async function write(name, url) {
+  $('stage-name').textContent = name;
+  const load = ++loads;
+  const response = await fetch(url).catch(() => null);
+  // A slower answer for an earlier preset must not replace this one.
+  if (!response?.ok || load !== loads) return;
+  source = equations(await response.text());
+  fill();
+}
+
+function drawControls() {
+  $('stage-pause').textContent = paused ? 'Play' : 'Pause';
+  $('stage-next').hidden = following !== null;
+}
+
+function showLoop() {
+  const { id, name } = backdrops[current];
+  loop.poster = `/backdrop/${id}.jpg`;
+  loop.src = `/backdrop/${id}.mp4`;
+  if (!paused) loop.play().catch(() => {});
+  write(name, `/backdrop/${id}.milk`);
+}
+
+function next() {
+  current = (current + 1) % backdrops.length;
+  showLoop();
+}
+
+function stopFollowing() {
+  if (!following) return;
+  following = null;
+  canvas.hidden = true;
+  drawControls();
+  showLoop();
+}
+
+/** Puts a playing video behind the page, written in the code of the preset it is showing. */
+export function follow(video, presets) {
+  video.addEventListener('play', () => {
+    if (paused || following === video) return;
+    following = video;
+    loop.pause();
+    drawControls();
+    const context = canvas.getContext('2d');
+    let shown;
+    const draw = () => {
+      if (following !== video) return;
+      if (!video.isConnected) return stopFollowing();
+      const preset = presets.findLast(({ startSeconds }) => startSeconds <= video.currentTime);
+      if (preset && preset !== shown) {
+        shown = preset;
+        write(preset.name ?? 'Removed preset', `/v1/presets/${preset.id}/source.milk`);
+      }
+      if (video.videoWidth > 0) {
+        canvas.hidden = false;
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+      }
+      requestAnimationFrame(draw);
+    };
+    draw();
+  });
+  video.addEventListener('ended', () => following === video && stopFollowing());
+}
+
+/** Shows the whole picture, without letters. */
+export const reveal = (on) => stage.classList.toggle('revealed', on);
+
+$('stage-pause').onclick = () => {
+  paused = !paused;
+  if (paused) loop.pause();
+  if (paused && following) stopFollowing();
+  else if (!paused) loop.play().catch(() => {});
+  drawControls();
+};
+$('stage-next').onclick = next;
+addEventListener('resize', fill);
+addEventListener('pointermove', ({ clientX, clientY, pointerType }) => {
+  if (pointerType !== 'mouse') return;
+  stage.style.setProperty('--x', `${clientX}px`);
+  stage.style.setProperty('--y', `${clientY}px`);
+});
+setInterval(() => {
+  if (!paused && !following && !document.hidden && backdrops.length > 0) next();
+}, EACH_MS);
+
+drawControls();
+backdrops = await fetch('/backdrop/index.json').then((response) => response.json());
+showLoop();

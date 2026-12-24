@@ -1,3 +1,5 @@
+import { follow, reveal } from './stage.js';
+
 const $ = (id) => document.getElementById(id);
 const PAGE = 60;
 const FIRST_POLL_MS = 1500;
@@ -56,7 +58,7 @@ async function showAccount(account) {
   buy.onclick = () => run(buy, buyCredits);
   $('account').replaceChildren(
     `Free videos left today: ${freeRendersLeft}. Credits: ${credits} `,
-    creditsForSale ? buy : '(free during the preview)',
+    ...(creditsForSale ? [buy] : []),
   );
 }
 
@@ -210,7 +212,7 @@ function addVideo(render, first) {
   const card = el('article', { className: 'video' });
   if (first) $('videos').prepend(card);
   else $('videos').append(card);
-  $('empty').hidden = true;
+  $('made').hidden = false;
   drawVideo(card, render);
 }
 
@@ -245,6 +247,7 @@ function retryButton(render, textContent, choose) {
 
 function finished(card, render) {
   const video = el('video', { src: render.videoUrl, controls: true, preload: 'metadata' });
+  follow(video, render.presets);
   const rows = render.presets.map((preset) => {
     const keep = el('input', { type: 'checkbox', checked: true });
     keep.setAttribute('aria-label', `Keep ${preset.name}`);
@@ -284,6 +287,7 @@ function finished(card, render) {
     run(remove, async () => {
       await call('DELETE', `/v1/renders/${render.id}`);
       card.remove();
+      $('made').hidden = $('videos').children.length === 0;
     });
   const download = el('a', { href: render.videoUrl, download: '', textContent: 'Download' });
   return [
@@ -322,11 +326,16 @@ $('file').onchange = showFile;
 $('drop').ondragover = (event) => {
   event.preventDefault();
   $('drop').classList.add('over');
+  reveal(true);
 };
-$('drop').ondragleave = () => $('drop').classList.remove('over');
+const dragEnded = () => {
+  $('drop').classList.remove('over');
+  reveal(false);
+};
+$('drop').ondragleave = dragEnded;
 $('drop').ondrop = (event) => {
   event.preventDefault();
-  $('drop').classList.remove('over');
+  dragEnded();
   if (event.dataTransfer.files.length > 0) $('file').files = event.dataTransfer.files;
   showFile();
 };

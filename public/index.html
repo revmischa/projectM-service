@@ -6,13 +6,20 @@
     <meta name="description" content="Turn a song into a projectM music visualization video." />
     <title>projectM video maker</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="/fonts/martian-mono.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="/style.css" />
     <link rel="alternate" type="text/plain" href="/llms.txt" title="Guide for agents" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
+    <div id="stage" class="stage" aria-hidden="true">
+      <video id="stage-loop" muted loop playsinline></video>
+      <canvas id="stage-video" width="960" height="540" hidden></canvas>
+      <div id="stage-code" class="code"></div>
+    </div>
+
     <header>
-      <h1>Turn a song into a video</h1>
+      <h1><span>Turn a song into a video</span></h1>
       <p id="account" aria-live="polite"></p>
     </header>
 
@@ -22,7 +29,7 @@
       <form id="form">
         <label id="drop" class="drop">
           <input id="file" type="file" accept="audio/*,video/mp4,video/webm" />
-          <span id="file-name">Choose a song, or drop it here</span>
+          <span id="file-name" class="file-name">Choose a song, or drop it here</span>
         </label>
 
         <fieldset>
@@ -59,14 +66,19 @@
         <button id="submit" type="submit">Make the video</button>
       </form>
 
-      <section aria-labelledby="videos-title">
+      <section id="made" class="videos" hidden aria-labelledby="videos-title">
         <h2 id="videos-title">Your videos</h2>
-        <p id="empty" class="hint">Nothing here yet.</p>
         <div id="videos"></div>
       </section>
     </main>
 
     <footer>
+      <p class="credit">
+        The letters behind this page are the code of <b id="stage-name">a preset</b>. The colors are
+        what it draws.
+        <button id="stage-pause" type="button" class="quiet">Pause</button>
+        <button id="stage-next" type="button" class="quiet">Next</button>
+      </p>
       <p>
         Made with <a href="https://github.com/projectM-visualizer/projectm">projectM</a>. Only upload
         music you may use. There is an <a href="/llms.txt">API</a>, also for agents.

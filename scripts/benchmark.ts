@@ -1,12 +1,13 @@
 // Times whole renders, from upload to checked video, to find out what one costs.
 // Every machine gets the same song and presets, so results can be compared.
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadCatalog } from '../src/presets/pack.ts';
 import { renderVideo } from '../src/render/render.ts';
 import { DockerSandbox } from '../src/render/sandbox.ts';
 import { presetCount, renderSpecSchema } from '../src/render/spec.ts';
+import { writeSong } from './song.ts';
 
 const { values } = parseArgs({
   options: {
@@ -42,19 +43,8 @@ const sandbox = new DockerSandbox({
 const work = await mkdtemp(resolve('data/.benchmark-'));
 
 try {
-  const beat =
-    '0.6*sin(2*PI*55*t)*exp(-6*mod(t,0.5))+0.2*sin(2*PI*(220+110*floor(mod(t,4)))*t)+0.15*(random(0)-0.5)*exp(-20*mod(t+0.25,0.5))';
-  const song = await sandbox.run({
-    argv: [
-      ...(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i'] as const),
-      ...[`aevalsrc='${beat}':s=44100:d=${seconds}`, '-f', 'mp3', '-'],
-    ],
-    mounts: [],
-    timeoutMs: 60_000,
-  });
-  if (song.exitCode !== 0) throw new Error(song.stderr);
   const audioPath = join(work, 'song.mp3');
-  await writeFile(audioPath, song.stdout);
+  await writeSong(sandbox, seconds, audioPath);
 
   console.log(`${seconds} s song, ${parallel} at a time, ${values.gpu ? 'GPU' : 'CPU'}\n`);
   console.log('| Format | Time | Speed | Size | Cost per video |\n| --- | --- | --- | --- | --- |');

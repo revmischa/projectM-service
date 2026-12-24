@@ -19,8 +19,6 @@ PAYMENTS=fake pnpm start
 
 Then open http://localhost:8080.
 
-![The website with a finished video and the list of presets in it](docs/website.png)
-
 The website uses the same API as everyone else. `/openapi.json` describes it, and `/llms.txt` is a
 short guide for agents. Making a video takes four requests:
 
@@ -80,6 +78,21 @@ if the song is longer. `pnpm presets:fetch` downloads the
 [Cream of the Crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop) pack, about
 9,800 presets, to `data/presets/pack`. `--gpu` renders on an
 NVIDIA GPU and needs the NVIDIA container toolkit.
+
+## The website
+
+![The website, with the code of a preset behind it](docs/website.jpg)
+
+The letters behind the page are the equations and shaders of a preset, and the colors are the picture
+that code draws. The mouse opens a hole to see the plain picture. When a video on the page plays, it
+takes over, written in the code of the preset it is showing.
+
+The rest of the page is black and white, so all color comes from the visuals.
+
+`pnpm backdrop <preset id> ...` renders the loops in `public/backdrop/` from other presets. A test fails
+if one of them is in `presets/removed.json`.
+
+The font is [Martian Mono](https://github.com/evilmartians/mono), under the SIL Open Font License.
 
 ## Benchmark
 

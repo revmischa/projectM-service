@@ -36,15 +36,27 @@ export function pageRoutes() {
   return new Hono().get('/*', serveStatic({ root: join(import.meta.dirname, '../../public') }));
 }
 
-export function thumbnailRoutes(catalog: PresetCatalog, dir: string) {
-  return new Hono().get('/v1/presets/:id/thumbnail.jpg', async (c) => {
-    // Only ids in the catalog, so removed presets disappear here too.
-    const preset = catalog.get(c.req.param('id'));
+/** What belongs to a preset: a picture, and the equations and shaders it is made of. */
+export function presetFileRoutes(
+  catalog: PresetCatalog,
+  { thumbnails, pack }: { thumbnails: string; pack: string },
+) {
+  const headers = { 'cache-control': 'public, max-age=86400' };
+  // Only ids in the catalog, so removed presets disappear here too.
+  const find = (id: string) => {
+    const preset = catalog.get(id);
     if (!preset) throw missing();
-    return sendFile(join(dir, `${preset.id}.jpg`), 'image/jpeg', undefined, {
-      'cache-control': 'public, max-age=86400',
+    return preset;
+  };
+  return new Hono()
+    .get('/v1/presets/:id/thumbnail.jpg', async (c) => {
+      const { id } = find(c.req.param('id'));
+      return sendFile(join(thumbnails, `${id}.jpg`), 'image/jpeg', undefined, headers);
+    })
+    .get('/v1/presets/:id/source.milk', async (c) => {
+      const { path } = find(c.req.param('id'));
+      return sendFile(join(pack, path), 'text/plain', undefined, headers);
     });
-  });
 }
 
 /** Browsers need ranges to seek in a video, and Safari to play it at all. */
