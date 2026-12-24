@@ -11,13 +11,16 @@ export const presetSchema = z.object({
 });
 export type Preset = z.infer<typeof presetSchema>;
 
-export const presetFilterSchema = z.object({
+export const presetFilterSchema = z.strictObject({
+  /** Capital letters and spaces around a name don't matter. */
   categories: z.array(z.string()).max(20).optional(),
   /** Every word has to appear in the name or the subcategory. */
   search: z.string().max(100).optional(),
   exclude: z.array(z.string()).max(1000).optional(),
 });
 export type PresetFilter = z.infer<typeof presetFilterSchema>;
+
+const plain = (name: string) => name.trim().toLowerCase();
 
 /** The presets on offer: everything in the pack that isn't blocked. */
 export class PresetCatalog {
@@ -53,11 +56,12 @@ export class PresetCatalog {
   }
 
   filter({ categories, search, exclude }: PresetFilter = {}): Preset[] {
-    const wanted = categories?.length ? new Set(categories) : undefined;
+    const names = categories?.map(plain).filter(Boolean) ?? [];
+    const wanted = names.length > 0 ? new Set(names) : undefined;
     const words = search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
     const excluded = new Set(exclude);
     return [...this.#presets.values()].filter((preset) => {
-      if (excluded.has(preset.id) || (wanted && !wanted.has(preset.category))) return false;
+      if (excluded.has(preset.id) || (wanted && !wanted.has(plain(preset.category)))) return false;
       const text = this.#text.get(preset.id) ?? '';
       return words.every((word) => text.includes(word));
     });

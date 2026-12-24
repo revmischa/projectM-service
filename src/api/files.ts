@@ -12,7 +12,7 @@ const expired = () => new ServiceError('unauthorized', 'This link is not valid o
 const missing = () => new ServiceError('not_found', 'No such file');
 
 /** How often a video can be downloaded in full each day. Playing parts of it counts as parts. */
-const COPIES_PER_DAY = 10;
+export const COPIES_PER_DAY = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface FileOptions {
