@@ -57,15 +57,20 @@ describe('accounts', () => {
 });
 
 describe('payments', () => {
-  const buy = (payment: string) =>
+  const buy = (payment: string, accountId = h.account.id) =>
     h.service.handlePayment({
-      ...{ type: 'purchase', accountId: h.account.id, credits: 5 },
+      ...{ type: 'purchase', accountId, credits: 5, amount: 500 },
       ...{ reference: `stripe:${payment}`, payment },
     });
-  const refund = (id: string, share: number, payment = 'pi_1') =>
-    h.service.handlePayment({ type: 'refund', id, payment, share });
-  const dispute = (id: string, held: boolean, at: number, payment = 'pi_1') =>
-    h.service.handlePayment({ type: 'dispute', id, payment, held, at });
+  /** The messages of one refund have the same name before the dash. */
+  const refund = (id: string, amount: number, { failed = false, payment = 'pi_1' } = {}) => {
+    const [name = ''] = id.split('-');
+    return h.service.handlePayment({ type: 'refund', id, refund: name, payment, amount, failed });
+  };
+  const dispute = (id: string, held: boolean, at: number, payment = 'pi_1') => {
+    const [name = ''] = id.split('-');
+    return h.service.handlePayment({ type: 'dispute', id, dispute: name, payment, held, at });
+  };
   const balance = () => {
     const account = h.store.account(h.account.id);
     return [account?.credits, account?.creditsOwed];
@@ -74,39 +79,135 @@ describe('payments', () => {
   it('takes back the refunded part, once', () => {
     expect([buy('pi_1'), buy('pi_1')]).toEqual([true, false]);
     expect(balance()).toEqual([10, 0]);
-    expect(refund('a', 0.3)).toBe(true);
+    expect(refund('a-1', 150)).toBe(true);
     expect(balance()).toEqual([8, 0]);
-    expect([refund('a', 0.3), refund('old', 0.1)]).toEqual([false, false]);
-    refund('b', 1);
+    expect([refund('a-1', 150), refund('a-2', 150)]).toEqual([false, false]);
+    refund('b', 350);
     expect(balance()).toEqual([5, 0]);
     // The bank can't take what has been returned already.
     expect(dispute('c', true, 1)).toBe(false);
     expect(balance()).toEqual([5, 0]);
   });
 
+  it('gives credits back when a refund fails, in any order', () => {
+    buy('pi_1');
+    refund('a-1', 200);
+    refund('b-1', 300);
+    expect(balance()).toEqual([5, 0]);
+    expect(refund('b-2', 300, { failed: true })).toBe(true);
+    expect(balance()).toEqual([8, 0]);
+    expect(refund('b-2', 300, { failed: true })).toBe(false);
+    // The message that it was made comes last.
+    expect(refund('c-2', 300, { failed: true })).toBe(false);
+    expect(refund('c-1', 300)).toBe(false);
+    expect(balance()).toEqual([8, 0]);
+    refund('d-1', 300);
+    expect(balance()).toEqual([5, 0]);
+  });
+
   it('gives credits back when a dispute is won, even if the messages arrive in the wrong order', () => {
     buy('pi_1');
-    dispute('a', true, 1);
+    dispute('a-1', true, 1);
+    // The same news, as the money leaving.
+    expect(dispute('a-2', true, 1)).toBe(false);
     expect(balance()).toEqual([5, 0]);
-    dispute('b', false, 2);
+    dispute('a-4', false, 2);
     expect(balance()).toEqual([10, 0]);
-    expect(dispute('late', true, 1)).toBe(false);
+    expect(dispute('a-5', false, 2)).toBe(false);
+    expect([dispute('a-1', true, 1), dispute('a-3', true, 2)]).toEqual([false, false]);
     expect(balance()).toEqual([10, 0]);
+  });
+
+  it('keeps the credits of a lost dispute when another one about the same payment is won', () => {
+    buy('pi_1');
+    dispute('lost-1', true, 1);
+    dispute('won-1', true, 2);
+    dispute('won-2', false, 3);
+    expect(balance()).toEqual([5, 0]);
   });
 
   it('makes the account owe what it has spent, which the next credits pay for', async () => {
     buy('pi_1');
     for (let i = 0; i < 2; i++) await finished(PAID_SPEC);
-    refund('a', 1);
+    refund('a', 500);
     expect(balance()).toEqual([0, 1]);
     await expect(finished(PAID_SPEC)).rejects.toThrow(code('insufficient_credits'));
     buy('pi_2');
     expect(balance()).toEqual([4, 0]);
   });
 
-  it('asks to hear again about a refund of a purchase it does not know yet', () => {
-    expect(() => refund('a', 1)).toThrow(code('not_found'));
-    expect(dispute('b', true, 1)).toBe(false);
+  it('remembers a refund or dispute that arrives before its purchase', () => {
+    expect(dispute('a-1', true, 1)).toBe(false);
+    expect(refund('b-1', 100, { payment: 'pi_2' })).toBe(false);
+    expect([buy('pi_1'), buy('pi_1')]).toEqual([true, false]);
+    expect(balance()).toEqual([5, 0]);
+    expect(dispute('a-1', true, 1)).toBe(false);
+    buy('pi_2');
+    expect(balance()).toEqual([9, 0]);
+    dispute('a-2', false, 2);
+    expect(balance()).toEqual([14, 0]);
+  });
+
+  it('forgets payments of other products after 30 days, but nothing about ours', async () => {
+    const remembered = () => {
+      const db = new DatabaseSync(join(h.dir, 'db.sqlite'), { readOnly: true });
+      const rows = db.prepare('SELECT id FROM refunds UNION SELECT id FROM disputes').all();
+      db.close();
+      return rows.map(({ id }) => id);
+    };
+    buy('pi_1');
+    refund('ours', 100);
+    refund('other', 100, { payment: 'pi_x' });
+    dispute('another', true, 1, 'pi_y');
+    h.clock.now += 30 * DAY;
+    await h.service.cleanUp();
+    expect(remembered()).toHaveLength(3);
+    h.clock.now += 1;
+    await h.service.cleanUp();
+    expect(remembered()).toEqual(['ours']);
+  });
+
+  describe('after deleting the account', () => {
+    const logged: [string, Record<string, unknown>][] = [];
+    const expired: string[] = [];
+    beforeEach(async () => {
+      logged.length = 0;
+      expired.length = 0;
+      await h.close();
+      h = await harness({
+        log: (...line) => logged.push(line),
+        expireCheckout: async (id) => {
+          expired.push(id);
+          if (id === 'paid') throw new Error('It is not open');
+        },
+      });
+    });
+
+    it('closes the payment pages that may still be open', async () => {
+      const { account: other } = h.service.createAccount('192.0.2.7');
+      await h.service.addCheckout(h.account.id, 'old');
+      h.clock.now += DAY + 1;
+      await h.service.cleanUp();
+      await h.service.addCheckout(h.account.id, 'paid');
+      await h.service.addCheckout(h.account.id, 'open');
+      await h.service.addCheckout(other.id, "someone else's");
+      await h.service.deleteAccount(h.account);
+      expect(expired).toEqual(['paid', 'open']);
+      expect(logged.map(([message]) => message)).toEqual(['could not close a payment page']);
+      // Asked for before, and only made now.
+      await h.service.addCheckout(h.account.id, 'late');
+      expect(expired).toEqual(['paid', 'open', 'late']);
+    });
+
+    it('reports a payment once, adds no credits, and knows its refund', async () => {
+      await h.service.deleteAccount(h.account);
+      expect([buy('pi_1'), buy('pi_1')]).toEqual([false, false]);
+      expect(balance()).toEqual([0, 0]);
+      const details = { level: 'error', accountId: h.account.id, payment: 'pi_1', amount: 500 };
+      expect(logged).toEqual([['paid after deleting the account, refund this', details]]);
+      expect(refund('a', 500)).toBe(false);
+      expect(balance()).toEqual([0, 0]);
+    });
   });
 });
 

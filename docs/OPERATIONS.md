@@ -58,6 +58,24 @@ can't write a file over 12 GB, but nothing limits all its files together. Use a 
 Uploads are refused below 5 GB. Below 1 GB nothing is rendered: videos stay in the queue without losing an
 attempt, and go on by themselves once there is room. After two minutes of that `/health` fails.
 
+## Payments that need a refund
+
+Deleting an account closes its open Stripe Checkout pages. Someone can still pay in the same moment, a slow
+payment method can take days, and Stripe may not have been reachable to close the page. No credits are
+added then, and the log has this line, once for each payment:
+
+```json
+{
+  "message": "paid after deleting the account, refund this",
+  "level": "error",
+  "accountId": "acc_…",
+  "payment": "pi_…",
+  "amount": 500
+}
+```
+
+Set an alert on `"level":"error"`, and refund the payment in Stripe's dashboard. Nothing does that by itself.
+
 ## Database updates
 
 The database is updated when the service starts. If two copies start together, one does it and the
@@ -98,7 +116,7 @@ After that:
   and uploads that aren't there can't be downloaded or used again.
 - Videos that were waiting or rendering at the time of the backup are made again.
 - Purchases, refunds and disputes since the backup are missing. Resend their webhook events from Stripe's
-  dashboard, oldest first. An event that was already counted does nothing. An account made after the backup is
+  dashboard, in any order. That works for 15 days, and for 30 with `stripe events resend`. An event that was already counted does nothing. An account made after the backup is
   gone, so refund what it bought.
 - Accounts, uploads and videos that people deleted since the backup are back, and nothing deletes them
   again. If the old database can still be read, this lists the accounts:

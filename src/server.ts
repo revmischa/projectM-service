@@ -47,17 +47,21 @@ export async function startServer(
     secret: config.linkSecret,
   });
   const budget = new RenderBudget(store, config.renderLimits);
+  const fake = config.payments === 'fake' ? new FakePayments(config.publicUrl) : undefined;
+  const stripe =
+    config.payments === 'stripe' && config.stripe
+      ? new StripePayments({
+          ...{ ...config.stripe, publicUrl: config.publicUrl },
+          onCheckout: (accountId, checkout) => service.addCheckout(accountId, checkout),
+        })
+      : undefined;
   const service = new RenderService({
     ...{ store, storage, catalog, budget },
     startingCredits: config.startingCredits,
     creditsForSale: config.payments !== 'off',
+    expireCheckout: stripe && ((checkout) => stripe.expireCheckout(checkout)),
+    log,
   });
-
-  const fake = config.payments === 'fake' ? new FakePayments(config.publicUrl) : undefined;
-  const stripe =
-    config.payments === 'stripe' && config.stripe
-      ? new StripePayments({ ...config.stripe, publicUrl: config.publicUrl })
-      : undefined;
   const payments = fake ?? stripe;
   const app = createApp({
     ...{

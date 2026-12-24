@@ -25,6 +25,10 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LINK_MS = 60 * 60 * 1000;
+/** Stripe closes a payment page after a day. */
+const KEEP_CHECKOUTS_MS = DAY_MS;
+/** Stripe can send a message again for up to 30 days. */
+const KEEP_UNKNOWN_PAYMENTS_MS = 30 * DAY_MS;
 
 export interface RenderRequest {
   uploadId: string;
@@ -55,6 +59,9 @@ export interface RenderServiceOptions {
   startingCredits?: number;
   budget?: RenderBudget;
   creditsForSale?: boolean;
+  /** Closes a payment page, so that nobody can pay there anymore. */
+  expireCheckout?: ((checkout: string) => Promise<void>) | undefined;
+  log?: (message: string, details: Record<string, unknown>) => void;
   now?: () => number;
 }
 
@@ -66,6 +73,8 @@ export class RenderService {
   readonly creditsForSale: boolean;
   readonly #startingCredits: number;
   readonly #budget: RenderBudget;
+  readonly #expireCheckout: (checkout: string) => Promise<void>;
+  readonly #log: (message: string, details: Record<string, unknown>) => void;
   readonly #now: () => number;
 
   constructor(options: RenderServiceOptions) {
@@ -75,6 +84,8 @@ export class RenderService {
     this.creditsForSale = options.creditsForSale ?? false;
     this.#startingCredits = options.startingCredits ?? 0;
     this.#budget = options.budget ?? new RenderBudget(options.store);
+    this.#expireCheckout = options.expireCheckout ?? (async () => {});
+    this.#log = options.log ?? (() => {});
     this.#now = options.now ?? Date.now;
   }
 
@@ -105,22 +116,39 @@ export class RenderService {
 
   /** Safe to call again for the same purchase. */
   addPurchase(purchase: Purchase): boolean {
-    if (!this.#store.account(purchase.accountId)) {
-      throw new ServiceError('not_found', 'No such account');
+    const { accountId, payment, amount } = purchase;
+    if (!this.#store.account(accountId)) throw new ServiceError('not_found', 'No such account');
+    return this.#store.transaction(() => {
+      if (!this.#store.isClosed(accountId)) return this.#store.addPurchase(purchase, this.#now());
+      // Written down without credits, so that its refund is known and this is logged once.
+      if (this.#store.addPurchase({ ...purchase, credits: 0 }, this.#now())) {
+        const details = { level: 'error', accountId, payment, amount };
+        this.#log('paid after deleting the account, refund this', details);
+      }
+      return false;
+    });
+  }
+
+  /** Remembers a payment page until it closes by itself. */
+  async addCheckout(accountId: string, checkout: string): Promise<void> {
+    // The account may have been deleted while the page was being made.
+    if (this.#store.isClosed(accountId)) await this.#closeCheckout(checkout);
+    else this.#store.addCheckout(checkout, accountId, this.#now());
+  }
+
+  /** If this fails and someone pays there after all, `addPurchase` reports it. */
+  async #closeCheckout(checkout: string): Promise<void> {
+    try {
+      await this.#expireCheckout(checkout);
+    } catch (error) {
+      this.#log('could not close a payment page', { checkout, error: String(error) });
     }
-    return this.#store.addPurchase(purchase, this.#now());
   }
 
   /** Returns false if it changed nothing. An error makes the provider send it again later. */
   handlePayment(event: PaymentEvent): boolean {
     if (event.type === 'purchase') return this.addPurchase(event);
-    const known = this.#store.hasPurchase(event.payment);
-    if (event.type === 'refund') {
-      // Marked as ours, so we have yet to hear about the purchase itself.
-      if (!known) throw new ServiceError('not_found', 'No such purchase');
-      return this.#store.refundPurchase(event, this.#now());
-    }
-    return known && this.#store.disputePurchase(event, this.#now());
+    return this.#store.returnPayment(event, this.#now());
   }
 
   freeRendersLeft(account: Account): number {
@@ -308,11 +336,11 @@ export class RenderService {
   }
 
   /**
-   * Deletes every file and makes the key useless. What stays is needed for the limits and the
+   * Deletes every file, closes payment pages and makes the key useless. What stays is needed for the limits and the
    * books, and says nothing about who it was.
    */
   async deleteAccount(account: Account): Promise<void> {
-    const { uploads, videos } = this.#store.transaction(() => {
+    const { uploads, videos, checkouts } = this.#store.transaction(() => {
       const renders = this.#store.renders(account.id, -1);
       if (renders.some(({ status }) => status === 'rendering')) {
         throw new ServiceError('conflict', 'A video is being rendered. Try again when it is done');
@@ -322,6 +350,7 @@ export class RenderService {
     });
     for (const id of uploads) await this.#storage.delete(uploadKey(id));
     for (const id of videos) await this.#storage.delete(videoKey(id));
+    for (const id of checkouts) await this.#closeCheckout(id);
   }
 
   /**
@@ -341,6 +370,8 @@ export class RenderService {
   async cleanUp(): Promise<void> {
     const now = this.#now();
     this.#store.forgetAddresses(now - DAY_MS);
+    this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS);
+    this.#store.forgetUnknownPayments(now - KEEP_UNKNOWN_PAYMENTS_MS);
     for (const id of this.#store.expiredRenders(now)) {
       await this.#storage.delete(videoKey(id));
       this.#store.markVideoDeleted(id);
