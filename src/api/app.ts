@@ -66,7 +66,7 @@ const routes = {
   offer: createRoute({
     method: 'get',
     path: '/v1/offer',
-    summary: 'What you get without paying, and whether credits are for sale',
+    summary: 'Limits, prices, and what a new account gets',
     responses: { 200: json(offerSchema, 'The offer'), ...errors },
   }),
   createAccount: createRoute({
@@ -192,7 +192,12 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     secureHeaders({
       crossOriginResourcePolicy: 'same-origin',
       // Once files are in a bucket, its address goes in connectSrc and mediaSrc.
-      contentSecurityPolicy: { defaultSrc: ["'self'"], frameAncestors: ["'none'"] },
+      contentSecurityPolicy: {
+        defaultSrc: ["'self'"],
+        // The page looks at how long a song is before it uploads it.
+        mediaSrc: ["'self'", 'blob:'],
+        frameAncestors: ["'none'"],
+      },
     }),
   );
   // Hono answers HEAD with the GET handler and forgets the body, which would leave its file open.

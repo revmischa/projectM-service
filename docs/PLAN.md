@@ -171,7 +171,7 @@ the two can't drift apart.
 
 |                               |                                                            |
 | ----------------------------- | ---------------------------------------------------------- |
-| `GET /v1/offer`               | What is free, and whether credits are for sale. No key     |
+| `GET /v1/offer`               | Limits, prices and what a new account gets. No key needed  |
 | `POST /v1/accounts`           | Create an account, returns an API key                      |
 | `GET /v1/account`             | Credits and what is left of today's free renders           |
 | `POST /v1/uploads`            | Returns a URL to `PUT` the audio to                        |
@@ -230,8 +230,8 @@ One page, no framework, talking to the same API:
   now. Adding an id to `presets/removed.json` takes one out. A smaller set with permission from
   its authors would remove the question.
 - **Textures** come from the texture pack and are in the same position.
-- **Preset names** include profanity and worse. Search results show them, so either filter them or
-  show our own titles.
+- **Preset names** include profanity and worse. Those are shown as "Untitled" and the start of the id,
+  by the word list in `src/presets/names.ts`. The code behind the page can still have such words in it.
 - **Software.** projectM is LGPL and this repo is GPL. Running them as a service is fine. x264 is
   GPL. H.264 has a patent pool, whose terms for a paid service need checking.
 
