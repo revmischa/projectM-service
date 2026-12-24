@@ -59,3 +59,37 @@ version is usually better.
 
 A copy that is still running keeps working while a newer one updates the database, as long as
 migrations only add things. `MIGRATIONS` in `src/service/store.ts` has the rules.
+
+## Backup and restore
+
+```shell
+pnpm backup /backups/$(date +%F)                    # everything in DATA_DIR, except work in progress
+pnpm backup /backups/db-$(date +%FT%H%M) --database-only
+```
+
+The service can keep running. The folder only gets its final name once the backup is complete and its database
+has been checked. Don't copy `service.sqlite` yourself while the service runs: recent changes are in
+`service.sqlite-wal`, so the copy would miss them.
+
+Nothing runs these on its own. Schedule them, copy the result to another machine, and delete old ones. Accounts,
+keys and credits are all in the database, and it is small, so back that up often. What was written after the last
+backup is lost.
+
+To restore, stop the service, move the old `DATA_DIR` away and run:
+
+```shell
+DATA_DIR=/new/data pnpm restore /backups/2027-01-31
+DATA_DIR=/new/data pnpm start
+```
+
+After that:
+
+- If the backup has only the database, run `pnpm presets:fetch` as well (it writes to `data/presets`). Videos
+  and uploads that aren't there can't be downloaded or used again.
+- Videos that were waiting or rendering at the time of the backup are made again.
+- Purchases, refunds and disputes since the backup are missing. Resend their webhook events from Stripe's
+  dashboard, oldest first. An event that was already counted does nothing. An account made after the backup is
+  gone, so refund what it bought.
+
+`pnpm test:processes` backs up a running service, restores it to an empty folder and starts it there. Still, try
+it with your own data once.

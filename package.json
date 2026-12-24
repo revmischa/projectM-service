@@ -24,6 +24,8 @@
     "render": "node scripts/render.ts",
     "benchmark": "node scripts/benchmark.ts",
     "backdrop": "node scripts/backdrop.ts",
+    "backup": "node scripts/backup.ts",
+    "restore": "node scripts/restore.ts",
     "presets:fetch": "scripts/fetch-presets.sh",
     "presets:screen": "node scripts/screen-presets.ts"
   },

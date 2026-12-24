@@ -16,8 +16,12 @@ export interface ServiceProcess {
 const started: ServiceProcess[] = [];
 
 /** Starts the service as a process of its own and waits until it answers. */
-export async function startService(dataDir: string, env: NodeJS.ProcessEnv = {}) {
-  await writePresets(dataDir);
+export async function startService(
+  dataDir: string,
+  env: NodeJS.ProcessEnv = {},
+  { presets = true } = {},
+) {
+  if (presets) await writePresets(dataDir);
   const probe = createServer().listen(0);
   await once(probe, 'listening');
   const { port } = probe.address() as AddressInfo;
