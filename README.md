@@ -137,7 +137,8 @@ compared. Options: `--gpu`, `--cpus`, `--parallel`, `--formats 1080p60,4k30`, `-
 ## Presets
 
 A preset's id is the start of its file's SHA-256, so it stays the same when a file is renamed or the
-pack is updated. Two lists of id to reason keep presets out of the service:
+pack is updated. Names with profanity in them are shown as "Untitled" and the start of the id, by the word
+list in `src/presets/names.ts`. Two lists of id to reason keep presets out of the service:
 
 - `presets/removed.json` is edited by hand, for authors who ask and for anything unsuitable.
 - `presets/screened-out.json` is written by `pnpm presets:screen`. It renders 8 seconds of every

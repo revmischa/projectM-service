@@ -211,6 +211,13 @@ it('offers what costs credits only to those who have some when nothing is for sa
   expect(await page.getByLabel('1080p, 1 credit').isDisabled()).toBe(false);
   await page.getByText('4K costs more credits than you have').waitFor();
   expect(await page.getByLabel('4K, 3 credits').isDisabled()).toBe(true);
+
+  // With the last credit gone, there is nothing left to offer.
+  await page.getByLabel('1080p, 1 credit').check();
+  await make();
+  await button('Delete').waitFor();
+  expect(await button(/Replace|1080p|4K/).count()).toBe(0);
+  expect(await page.getByText('Untick what').isVisible()).toBe(false);
 });
 
 it('offers to choose another file when this one is too big, too long or not a song', async () => {
@@ -237,6 +244,78 @@ it('offers to choose another file when this one is too big, too long or not a so
   const chooser = page.waitForEvent('filechooser');
   await button('Choose another file').click();
   await chooser;
+});
+
+/** Silence, in a format every browser can read. */
+function wav(seconds: number) {
+  const rate = 8000;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + rate * seconds, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(rate * seconds, 40);
+  return Buffer.concat([header, Buffer.alloc(rate * seconds, 128)]);
+}
+
+it('refuses a song that is too long before it uploads it', async () => {
+  const uploads: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT') uploads.push(request.url());
+  });
+  const long = { name: 'long.wav', mimeType: 'audio/wav', buffer: wav(400) };
+  await page.locator('#file').setInputFiles(long);
+  await button('Make the video').click();
+  await page.getByText('long.wav is 6:40 long. Choose a song of up to 6 minutes, or 20').waitFor();
+  expect(uploads).toEqual([]);
+
+  await buy();
+  await page.locator('#file').setInputFiles(long);
+  await page.getByLabel('1080p, 1 credit').check();
+  await button('Make the video').click();
+  await videos().first().locator('video').waitFor();
+  expect(uploads).toHaveLength(1);
+});
+
+it('checks the size of a file that was chosen before the page knew the limit', async () => {
+  const held = Promise.withResolvers<void>();
+  await page.route('**/v1/offer', async (route) => {
+    await held.promise;
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), maxUploadBytes: 3 } });
+  });
+  await page.reload();
+  await page.locator('#file').setInputFiles(song);
+  held.resolve();
+  await button('Make the video').click();
+  await page.getByText('is too big. Choose another file').waitFor();
+});
+
+it('lets the keyboard pass the presets with one Tab, and move between them with arrows', async () => {
+  await page.getByLabel('Pick my own').check();
+  await page.getByTitle('Add p19').waitFor();
+  const focused = () => page.evaluate('document.activeElement.title');
+  await page.getByLabel('Search presets').focus();
+  await page.keyboard.press('Tab');
+  expect(await focused()).toBe('Add p0');
+  await page.keyboard.press('ArrowRight');
+  expect(await focused()).toBe('Add p1');
+  // Three in a row.
+  await page.keyboard.press('ArrowDown');
+  expect(await focused()).toBe('Add p4');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Remove p4' }).waitFor();
+  await page.keyboard.press('Tab');
+  expect(await page.evaluate('document.activeElement.id')).toBe('seconds');
+  await page.keyboard.press('Shift+Tab');
+  expect(await focused()).toBe('Add p4');
 });
 
 it('says how long it has been working, and shows it on a phone', async () => {
@@ -395,6 +474,7 @@ it('makes what was asked for, also when the form changes during the upload', asy
   await sending;
   await page.getByLabel('4K, 3 credits').check();
   await page.locator('#seconds').fill('45');
+  expect(await page.locator('#submit').textContent()).toMatch(/^Uploading|^Make the video$/);
   held.resolve();
   await videos().first().locator('video').waitFor();
   expect(await videos().first().locator('h3').textContent()).toMatch(/720p$/);

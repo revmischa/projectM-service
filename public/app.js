@@ -190,6 +190,16 @@ function maxMinutes() {
   return `${free / 60} minutes${more}`;
 }
 
+/** During an upload, the button shows how far it is. */
+let sending = false;
+
+/** Shown only to those who have or can buy the credits for it. */
+function priced(element, credits) {
+  element.dataset.credits = credits;
+  element.hidden = !offer.creditsForSale && !canPay(credits);
+  return element;
+}
+
 /** Says what everything costs, and takes away what this account has no way to pay for. */
 function drawPrices() {
   if (!offer) return;
@@ -206,11 +216,11 @@ function drawPrices() {
     locked.push(input.parentElement.textContent.trim().split(',')[0]);
     if (input.checked) document.querySelector('[name="quality"]').checked = true;
   }
-  for (const button of document.querySelectorAll('[data-credits]')) {
-    button.hidden = !creditsForSale && !canPay(Number(button.dataset.credits));
+  for (const element of document.querySelectorAll('[data-credits]')) {
+    priced(element, Number(element.dataset.credits));
   }
   const cost = costOf(checked('quality')[0]);
-  $('submit').textContent = `Make the video${price(cost)}`;
+  if (!sending) $('submit').textContent = `Make the video${price(cost)}`;
   const hint =
     locked.length > 0
       ? `${locked.join(' and ')} ${locked.length > 1 ? 'cost' : 'costs'} more credits than you have, and they are not for sale yet`
@@ -289,7 +299,7 @@ function presetCard(preset) {
   image.onerror = () => image.replaceWith(el('span', { className: 'thumb' }));
   const card = el(
     'button',
-    { type: 'button', className: 'preset', title: `Add ${preset.name}` },
+    { type: 'button', className: 'preset', title: `Add ${preset.name}`, tabIndex: -1 },
     image,
     el('span', { className: 'name', textContent: preset.name }),
   );
@@ -300,6 +310,26 @@ function presetCard(preset) {
   return card;
 }
 
+/** Tab goes to one preset, and the arrow keys from there to the others. */
+function reachable(card) {
+  for (const other of $('presets').querySelectorAll('[tabindex="0"]')) other.tabIndex = -1;
+  if (card) card.tabIndex = 0;
+}
+
+$('presets').addEventListener('focusin', ({ target }) => reachable(target));
+$('presets').onkeydown = (event) => {
+  const cards = [...$('presets').querySelectorAll('.preset')];
+  const at = cards.indexOf(event.target);
+  const columns = cards.filter(({ offsetTop }) => offsetTop === cards[0].offsetTop).length;
+  const to = {
+    ...{ ArrowLeft: at - 1, ArrowRight: at + 1, ArrowUp: at - columns, ArrowDown: at + columns },
+    ...{ Home: 0, End: cards.length - 1 },
+  }[event.key];
+  if (to === undefined) return;
+  event.preventDefault();
+  cards[to]?.focus();
+};
+
 async function loadPresets(offset) {
   const search = ++searches;
   const filter = { category: $('category').value, search: $('search').value };
@@ -309,6 +339,7 @@ async function loadPresets(offset) {
   if (search !== searches) return;
   if (offset === 0) $('presets').replaceChildren();
   $('presets').append(...presets.map(presetCard));
+  if (offset === 0) reachable($('presets').querySelector('.preset'));
   shownPresets = offset + presets.length;
   $('more').hidden = shownPresets >= total;
   if (total === 0) $('presets').append(el('p', { className: 'hint', textContent: 'No matches.' }));
@@ -354,6 +385,31 @@ function put(url, file, onProgress) {
   });
 }
 
+function checkSize({ name, size }) {
+  if (size <= offer.maxUploadBytes) return;
+  const most = offer.maxUploadBytes / 1024 / 1024;
+  throw new Error(`${name} is too big. Choose another file, of up to ${most} MB`);
+}
+
+/** How long a song is, or null if this browser can't tell. The service can read more formats. */
+function secondsOf(file) {
+  const audio = el('audio', { preload: 'metadata', src: URL.createObjectURL(file) });
+  return new Promise((resolve) => {
+    audio.onloadedmetadata = () => resolve(Number.isFinite(audio.duration) ? audio.duration : null);
+    audio.onerror = () => resolve(null);
+    setTimeout(resolve, 5000, null);
+  }).finally(() => URL.revokeObjectURL(audio.src));
+}
+
+async function checkLength(file, paid) {
+  const seconds = await secondsOf(file);
+  const most = paid ? offer.maxSeconds.paid : offer.maxSeconds.free;
+  // A second more may be rounding, so the service decides.
+  if (seconds === null || seconds <= most + 1) return;
+  const limit = paid ? `${most / 60} minutes` : maxMinutes();
+  throw new Error(`${file.name} is ${clock(seconds)} long. Choose a song of up to ${limit}`);
+}
+
 async function submit() {
   const [file] = $('file').files;
   if (!file) throw new Error('Choose a song first');
@@ -366,7 +422,11 @@ async function submit() {
   const button = $('submit');
   try {
     offer ??= await call('GET', '/v1/offer');
-    await checkBudget(costOf(checked('quality')[0]));
+    checkSize(file);
+    const cost = costOf(options.quality);
+    await checkBudget(cost);
+    await checkLength(file, cost > 0);
+    sending = true;
     await needAccount();
     if (!uploaded || !sameFile(uploaded.file, file)) {
       const { id, url } = await call('POST', '/v1/uploads');
@@ -384,6 +444,7 @@ async function submit() {
     if (error.code === 'not_found' || error.code === 'upload_missing') uploaded = null;
     throw error;
   } finally {
+    sending = false;
     drawPrices();
   }
 }
@@ -516,7 +577,7 @@ function retryButton(render, textContent, choose) {
       await checkBudget(render.credits);
       await start(`/v1/renders/${render.id}/retry`, choose());
     });
-  return button;
+  return priced(button, render.credits);
 }
 
 /** Links work for an hour, and the page can be open for longer. */
@@ -548,6 +609,7 @@ function finished(card, render) {
   const rows = render.presets.map((preset) => {
     const keep = el('input', { type: 'checkbox', checked: true });
     keep.setAttribute('aria-label', `Keep ${preset.name}`);
+    priced(keep, render.credits);
     keep.onchange = () => {
       // A preset is replaced everywhere it is shown.
       for (const other of rows) {
@@ -576,8 +638,6 @@ function finished(card, render) {
       const cost = costOf(quality);
       const textContent = `${name}${price(cost)}`;
       const button = el('button', { type: 'button', className: 'quiet', textContent });
-      button.dataset.credits = cost;
-      button.hidden = !offer.creditsForSale && !canPay(cost);
       button.title = 'Looks alike, but not identical';
       const body = {
         ...{ uploadId: render.uploadId, quality, presetSeconds: render.presetSeconds },
@@ -588,7 +648,7 @@ function finished(card, render) {
           await checkBudget(cost);
           await start('/v1/renders', body);
         });
-      return button;
+      return priced(button, cost);
     });
 
   const remove = el('button', { type: 'button', className: 'quiet', textContent: 'Delete' });
@@ -608,7 +668,10 @@ function finished(card, render) {
   return [
     video,
     el('p', {}, download),
-    el('p', { className: 'hint', textContent: 'Untick what you want replaced:' }),
+    priced(
+      el('p', { className: 'hint', textContent: 'Untick what you want replaced:' }),
+      render.credits,
+    ),
     el('ol', { className: 'shown' }, ...rows.map(({ row }) => row)),
     el('div', { className: 'actions' }, retry, ...better, remove),
   ];
@@ -681,10 +744,11 @@ $('delete-all').onclick = () => {
 function showFile() {
   const [file] = $('file').files;
   show('');
-  if (offer && file?.size > offer.maxUploadBytes) {
+  try {
+    if (offer && file) checkSize(file);
+  } catch (error) {
     $('file').value = '';
-    const most = offer.maxUploadBytes / 1024 / 1024;
-    show(`${file.name} is too big. Choose another file, of up to ${most} MB`);
+    show(error.message);
   }
   $('file-name').textContent = $('file').files[0]?.name ?? 'Choose a song, or drop it here';
 }
