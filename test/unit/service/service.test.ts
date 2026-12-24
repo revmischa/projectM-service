@@ -1,6 +1,7 @@
 import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RenderError } from '../../../src/render/render.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
 import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
 import { DAY, FREE_SPEC, harness, id, PAID_SPEC } from './harness.ts';
@@ -130,6 +131,52 @@ describe('createRender', () => {
     expect(credits()).toBe(5);
     h.clock.now += DAY + 1;
     expect((await finished(PAID_SPEC)).status).toBe('done');
+  });
+
+  it('counts every time something is rendered toward the limit for everyone', async () => {
+    await h.close();
+    h = await harness({ startingCredits: 5, maxRendersPerDay: 3 });
+    h.renderer.before = () => {
+      throw new RenderError('bad_picture', 'black');
+    };
+    expect((await finished()).status).toBe('failed');
+    expect(h.rendered).toHaveLength(3);
+    await expect(finished()).rejects.toThrow(code('busy'));
+  });
+
+  it("doesn't count files without audio toward the limit for everyone", async () => {
+    await h.close();
+    h = await harness({ maxRendersPerDay: 1 });
+    h.renderer.beforeDecoding = () => {
+      throw new RenderError('bad_audio', 'no audio');
+    };
+    expect((await finished()).error?.code).toBe('bad_audio');
+    expect((await finished()).error?.code).toBe('bad_audio');
+  });
+
+  it('limits failed videos per account and address, unless it was our fault', async () => {
+    const fail = (error: Error) => {
+      h.renderer.before = () => {
+        throw error;
+      };
+    };
+    fail(new Error('disk full'));
+    for (let i = 0; i < 6; i++) expect((await finished()).error?.code).toBe('internal');
+    fail(new RenderError('timeout', 'slow'));
+    for (let i = 0; i < 5; i++) await finished(PAID_SPEC);
+    await expect(finished(PAID_SPEC)).rejects.toThrow(code('rate_limited'));
+    expect(credits()).toBe(5);
+
+    const other = async () => {
+      const { account } = h.service.createAccount('192.0.2.7');
+      const request = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
+      await h.service.createRender({ ...h.caller, account }, request);
+      await h.worker.runOnce();
+    };
+    for (let i = 0; i < 5; i++) await other();
+    await expect(other()).rejects.toThrow(code('rate_limited'));
+    h.clock.now += DAY + 1;
+    await other();
   });
 
   it('limits uploads per account and per IP address', () => {

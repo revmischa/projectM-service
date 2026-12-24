@@ -138,12 +138,13 @@ and use Alchemy or Pulumi directly if not. Everything runs in us-west-2.
 | Videos kept | 3 days       | 30 days                   |
 
 **During the preview nothing is for sale.** New accounts get free credits instead, set with
-`STARTING_CREDITS`, once a day per IP address. `MAX_RENDERS_PER_DAY` caps everyone together, so a busy
-day can't cost more than planned.
+`STARTING_CREDITS`, once a day per IP address. `MAX_RENDERS_PER_DAY` caps everyone together, and counts
+each time something is rendered, so a busy day can't cost more than planned.
 
 In the code 1080p costs 1 credit and 4K costs 3, and 5 credits are $5. Those are placeholders until the
 benchmark is done. Whatever the price, sell credits in packs: card fees have a fixed part of around 30
-cents, which would eat a third of a $1 sale. A failed render gives the credits back.
+cents, which would eat a third of a $1 sale. A failed render gives the credits back. The price should
+also depend on the length: 20 minutes cost five times as much to render as 4.
 
 ## Presets, filters and retries
 
@@ -208,7 +209,8 @@ One page, no framework, talking to the same API:
   AWS role can do nothing but write logs, and its network only reaches storage. On Lambda, videos that
   share an environment can only share one if this is tight enough. Otherwise, one at a time.
 - **Free renders** are limited per account and per IP address, with one at a time per account and a
-  cap on the queue. Accounts are free to make, so before launch creating one needs a Turnstile check.
+  cap on the queue. Failed ones have a limit of their own. An IPv6 address counts as its /64 network.
+  Accounts are free to make, so before the preview creating one needs a Turnstile check.
 - **Links** to videos are signed and expire. Ids are random and can't be guessed.
 
 ## Copyright
@@ -238,7 +240,7 @@ One page, no framework, talking to the same API:
    except that a refund or chargeback in Stripe doesn't take the credits back yet.
 6. **Website and MCP server.** Done.
 7. **Preview**: infrastructure as code, one GPU function, S3 and R2, the benchmark on real instances, then a
-   public preview with free credits. Needs an AWS spending limit.
+   public preview with free credits. Needs an AWS spending limit and a Turnstile check on new accounts.
 8. **Launch**: domain, terms and privacy pages, takedown address, email sign-in to recover an
    account, alerts and a daily spending limit.
 

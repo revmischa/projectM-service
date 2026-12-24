@@ -9,6 +9,8 @@ import type { Account, Render, Store } from './store.ts';
 import {
   ACCOUNTS_PER_DAY_PER_IP,
   creditCost,
+  FAILED_RENDERS_PER_DAY,
+  FAILED_RENDERS_PER_DAY_PER_IP,
   FREE_RENDERS_PER_DAY,
   FREE_RENDERS_PER_DAY_PER_IP,
   KEEP_UNUSED_UPLOAD_MS,
@@ -177,8 +179,18 @@ export class RenderService {
   }
 
   #checkLimits(accountId: string, ip: string, credits: number): void {
-    if (this.#store.rendersSince(this.#now() - DAY_MS) >= this.#maxRendersPerDay) {
+    const since = this.#now() - DAY_MS;
+    if (this.#store.renderTriesSince(since) >= this.#maxRendersPerDay) {
       throw new ServiceError('busy', 'We have reached our limit for today. Try again tomorrow');
+    }
+    if (
+      this.#store.failedRendersSince({ accountId }, since) >= FAILED_RENDERS_PER_DAY ||
+      this.#store.failedRendersSince({ ip }, since) >= FAILED_RENDERS_PER_DAY_PER_IP
+    ) {
+      throw new ServiceError(
+        'rate_limited',
+        'Too many of your videos failed today. Try again tomorrow, with another song or other presets',
+      );
     }
     const { maxActive } = tierFor(credits);
     if (this.#store.activeRenders(accountId) >= maxActive) {
@@ -201,7 +213,6 @@ export class RenderService {
     if (this.#store.queuedRenders() >= MAX_QUEUED) {
       throw new ServiceError('busy', 'Too many videos are waiting. Try again in a few minutes');
     }
-    const since = this.#now() - DAY_MS;
     if (
       this.#store.freeRendersSince({ accountId }, since) >= FREE_RENDERS_PER_DAY ||
       this.#store.freeRendersSince({ ip }, since) >= FREE_RENDERS_PER_DAY_PER_IP

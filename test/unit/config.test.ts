@@ -10,11 +10,12 @@ describe('loadConfig', () => {
   });
 
   it('reads flags as words, so that "false" is off', () => {
-    const { renderer, trustProxy } = loadConfig({
-      ...{ RENDERER_GPU: 'true', TRUST_PROXY: 'false', RENDERER_CPUS: '4' },
+    const { renderer, proxies } = loadConfig({
+      ...{ RENDERER_GPU: 'true', PROXIES: '2', RENDERER_CPUS: '4' },
     });
     expect(renderer).toMatchObject({ gpu: true, cpus: 4 });
-    expect(trustProxy).toBe(false);
+    expect(proxies).toBe(2);
+    expect(loadConfig({ RENDERER_GPU: 'false' }).renderer.gpu).toBe(false);
   });
 
   it('needs both Stripe keys to use Stripe', () => {

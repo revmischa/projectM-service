@@ -22,10 +22,18 @@ export type PresetFilter = z.infer<typeof presetFilterSchema>;
 /** The presets on offer: everything in the pack that isn't blocked. */
 export class PresetCatalog {
   readonly #presets: Map<string, Preset>;
+  /** What a search looks at, prepared once because there are thousands. */
+  readonly #text: Map<string, string>;
 
   constructor(presets: Preset[], blocked: Iterable<string> = []) {
     const skip = new Set(blocked);
     this.#presets = new Map(presets.filter((p) => !skip.has(p.id)).map((p) => [p.id, p]));
+    this.#text = new Map(
+      [...this.#presets.values()].map(
+        ({ id, name, subcategory = '' }) =>
+          [...[id, `${name} ${subcategory}`.toLowerCase()]] as [string, string],
+      ),
+    );
   }
 
   get size(): number {
@@ -50,7 +58,7 @@ export class PresetCatalog {
     const excluded = new Set(exclude);
     return [...this.#presets.values()].filter((preset) => {
       if (excluded.has(preset.id) || (wanted && !wanted.has(preset.category))) return false;
-      const text = `${preset.name} ${preset.subcategory ?? ''}`.toLowerCase();
+      const text = this.#text.get(preset.id) ?? '';
       return words.every((word) => text.includes(word));
     });
   }

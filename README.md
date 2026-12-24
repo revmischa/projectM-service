@@ -64,7 +64,10 @@ To let people try the paid qualities for free, leave `PAYMENTS` off and set `STA
 set these as well when it runs on a public address:
 
 - `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart.
-- `MAX_RENDERS_PER_DAY` limits everyone's videos together.
+- `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to
+  tell people apart, and it is only safe if nobody can go around those proxies.
+- `MAX_RENDERS_PER_DAY` limits everyone's videos together. Rendering one again because it came out
+  black or frozen counts again.
 - `MAX_DOWNLOAD_GB_PER_DAY` limits everyone's downloads together. A single video can be downloaded 10
   times a day.
 

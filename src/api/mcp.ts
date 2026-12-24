@@ -17,6 +17,9 @@ Order: create_upload, PUT the audio file to the URL it returns, create_render, t
 few seconds until it is done. Results vary a lot, so offer to retry_render the parts the person
 doesn't like. Try things in 720p, which is free, before spending credits on 1080p or 4k.`;
 
+/** In one request. Clients rarely send more than one. */
+const MAX_CALLS = 5;
+
 const idempotencyKey = z
   .string()
   .min(1)
@@ -31,6 +34,12 @@ export async function handleMcp(
   { service, caller, payments }: { service: RenderService; caller: Caller; payments?: Payments },
 ): Promise<Response> {
   const { account } = caller;
+  const body: unknown = await request.json().catch(() => {
+    throw new ServiceError('invalid_request', 'The body is not JSON');
+  });
+  if (Array.isArray(body) && body.length > MAX_CALLS) {
+    throw new ServiceError('invalid_request', `Send up to ${MAX_CALLS} calls in one request`);
+  }
   const server = new McpServer({ name: 'projectm-service', version: '1' }, { instructions });
   const view = (render: Parameters<typeof toRenderView>[1]) => toRenderView(service, render);
   const reading = { annotations: { readOnlyHint: true } };
@@ -131,7 +140,7 @@ export async function handleMcp(
 
   const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
   await server.connect(transport);
-  return transport.handleRequest(request);
+  return transport.handleRequest(request, { parsedBody: body });
 }
 
 /** Problems the agent can fix are part of the answer. Anything else stays out of it. */

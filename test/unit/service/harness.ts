@@ -40,11 +40,13 @@ export async function harness(options: { baseUrl?: string } & Partial<RenderServ
   const rendered: { presets: string[]; input: RenderInput }[] = [];
   const renderer = {
     durationSeconds: 90,
+    beforeDecoding: (): void => {},
     /** Throw to fail a render. */
     before: (_attempt: number): void => {},
   };
   const render = async (input: RenderInput): Promise<RenderResult> => {
     const { durationSeconds } = renderer;
+    renderer.beforeDecoding();
     rendered.push({ presets: await input.choosePresets(durationSeconds), input });
     renderer.before(rendered.length);
     await writeFile(input.outputPath, `video of ${await readFile(input.audioPath, 'utf8')}`);
