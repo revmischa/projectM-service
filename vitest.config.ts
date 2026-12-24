@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     coverage: {
       include: ['src/**/*.ts'],
+      // Only wires things together. test/render/server.test.ts runs it.
+      exclude: ['src/main.ts', 'src/server.ts'],
       reporter: ['text-summary', 'html'],
       thresholds: { statements: 90, branches: 85, functions: 90, lines: 90 },
     },

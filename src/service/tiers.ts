@@ -16,6 +16,7 @@ export const PAID: Tier = { maxDurationSeconds: 20 * 60, keepVideoMs: 30 * DAY_M
 export const FREE_RENDERS_PER_DAY = 3;
 /** Accounts cost nothing to make, so free renders are also counted by IP address. */
 export const FREE_RENDERS_PER_DAY_PER_IP = 10;
+export const ACCOUNTS_PER_DAY_PER_IP = 20;
 export const MAX_QUEUED = 200;
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 export const UPLOADS_PER_DAY = 30;

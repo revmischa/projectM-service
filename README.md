@@ -6,7 +6,38 @@ visualizing it.
 This is being rebuilt from scratch, see [the plan](docs/PLAN.md). The 2024 prototype (a Rust Lambda
 deployed with CDK) is in the git history.
 
-## Render a video
+## Run the service
+
+Needs Docker, Node 24 and pnpm.
+
+```shell
+pnpm install
+pnpm renderer:build    # a few minutes the first time
+pnpm presets:fetch
+STARTING_CREDITS=10 pnpm start
+```
+
+The API is then at http://localhost:8080, described by `/openapi.json`, with a short guide for agents
+at `/llms.txt`. Making a video takes four requests:
+
+```shell
+api=http://localhost:8080
+key=$(curl -s -X POST $api/v1/accounts | jq -r .apiKey)
+auth="Authorization: Bearer $key"
+
+upload=$(curl -s -X POST -H "$auth" $api/v1/uploads)
+curl -T song.mp3 "$(jq -r .url <<<"$upload")"
+
+curl -s -H "$auth" -H 'content-type: application/json' $api/v1/renders \
+  -d "{\"uploadId\": $(jq .id <<<"$upload"), \"presets\": {\"mode\": \"random\", \"filter\": {\"categories\": [\"Fractal\"]}}}"
+
+curl -s -H "$auth" $api/v1/renders | jq '.renders[0]'   # has videoUrl once it is done
+```
+
+Everything is stored in `data/`. Settings are environment variables, listed in
+[`src/config.ts`](src/config.ts).
+
+## Render one video without the service
 
 Needs Docker. The first image build takes a few minutes.
 
@@ -19,7 +50,8 @@ pnpm render song.mp3 video.mp4 --quality 1080p --preset one.milk --preset two.mi
 Presets are shown in the order given, 15 seconds each by default (`--preset-seconds`), starting over
 if the song is longer. `pnpm presets:fetch` downloads the
 [Cream of the Crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop) pack, about
-9,800 presets, to `data/presets/pack`. `--gpu` renders on an NVIDIA GPU and needs the NVIDIA container toolkit.
+9,800 presets, to `data/presets/pack`. `--gpu` renders on an
+NVIDIA GPU and needs the NVIDIA container toolkit.
 
 ## Presets
 

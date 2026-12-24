@@ -51,7 +51,7 @@ export async function harness(options: { startingCredits?: number } = {}) {
     log: () => {},
   });
 
-  const { account } = service.createAccount();
+  const { account } = service.createAccount('192.0.2.1');
   const upload = async (owner = account) => {
     const created = service.createUpload(owner);
     const body = new Blob(['song']).stream();

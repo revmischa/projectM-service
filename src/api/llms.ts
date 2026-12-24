@@ -1,0 +1,47 @@
+import {
+  creditCost,
+  FREE,
+  FREE_RENDERS_PER_DAY,
+  MAX_UPLOAD_BYTES,
+  PAID,
+} from '../service/tiers.ts';
+
+const minutes = (seconds: number) => `${seconds / 60} minutes`;
+const cost = (quality: '1080p' | '4k') => creditCost({ quality, fps: 30 });
+
+export const llmsTxt = `# projectM service
+
+> Turns an audio file into a projectM (Milkdrop) music visualization video, as MP4.
+
+The full API is described in [/openapi.json](/openapi.json).
+
+## Make a video
+
+1. \`POST /v1/accounts\` returns \`apiKey\`. Keep it, and send it as \`Authorization: Bearer <key>\`.
+2. \`POST /v1/uploads\` returns \`id\` and \`url\`. \`PUT\` the audio file to \`url\` as the raw body.
+   Up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB, any common format.
+3. \`POST /v1/renders\` with \`{"uploadId": "..."}\` returns a render.
+4. \`GET /v1/renders/{id}\` every 5 seconds until \`status\` is \`done\` or \`failed\`. It takes about as
+   long as the song. Then download \`videoUrl\`.
+
+Send an \`Idempotency-Key\` header when starting a render, so that repeating a request that timed out
+doesn't make or charge for a second one.
+
+## Choose presets
+
+A preset is one visual style. Results vary a lot, so expect to try a few times.
+
+- Random is the default. Narrow it down with
+  \`"presets": {"mode": "random", "filter": {"categories": ["Fractal"], "search": "geiss"}}\`.
+- For specific ones use \`"presets": {"mode": "list", "ids": ["..."]}\`, from \`GET /v1/presets\`.
+- A finished render lists its presets and when each starts. To replace some and keep the rest,
+  \`POST /v1/renders/{id}/retry\` with \`{"drop": ["<id>"]}\` or \`{"keep": ["<id>"]}\`.
+- To get a result you like in higher quality, start a render with the same upload, the same
+  \`presetSeconds\` and its preset ids as a list. It looks alike but not identical.
+
+## Limits
+
+- Free: 720p at 30 fps, up to ${minutes(FREE.maxDurationSeconds)}, ${FREE_RENDERS_PER_DAY} a day.
+- With credits: 1080p for ${cost('1080p')}, 4k for ${cost('4k')}, up to ${minutes(PAID.maxDurationSeconds)}. Failed renders are refunded.
+- Errors look like \`{"error": {"code": "...", "message": "..."}}\`. The message says what to do.
+`;
