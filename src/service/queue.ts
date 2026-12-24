@@ -132,11 +132,17 @@ export class LocalQueue implements Queue {
     await this.#storage.store(videoKey(id), path);
   }
 
-  async finish(id: string, owner: string) {
-    const render = this.#store.renderOf(id, owner);
-    if (!render) return false;
-    const now = this.#now();
-    return this.#store.finishRender(id, owner, now, now + tierFor(render.credits).keepVideoMs);
+  /** `publish` puts the video in its place. If either fails, neither has happened. */
+  async finish(id: string, owner: string, publish?: () => void) {
+    return this.#store.transaction(() => {
+      const render = this.#store.renderOf(id, owner);
+      if (!render) return false;
+      const now = this.#now();
+      const expiresAt = now + tierFor(render.credits).keepVideoMs;
+      if (!this.#store.finishRender(id, owner, now, expiresAt)) return false;
+      publish?.();
+      return true;
+    });
   }
 
   async requeue(id: string, owner: string, options: { countAttempt: boolean }) {

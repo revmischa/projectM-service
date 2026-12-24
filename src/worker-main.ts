@@ -10,8 +10,8 @@ import { loadWorkerConfig } from './worker-config.ts';
 
 /** How often to ask for work. */
 const POLL_MS = 5000;
-/** A video that is done is worth waiting for the network to come back. */
-const RECORD_TRIES = 600;
+/** About ten minutes, since a video that is done is worth waiting for the network. */
+const RECORD_TRIES = 45;
 const CLEAN_UP_MS = 10 * 60_000;
 const PUT_BACK_MS = 10_000;
 
@@ -40,12 +40,7 @@ const worker = new Worker({
   render: (input, job) => renderVideo(sandboxFor(sandbox, job), input),
   presetPath: (path) => join(presets, 'pack', path),
   workDir: join(config.dataDir, 'work'),
-  checkSandbox: async () => {
-    await sandbox.check();
-    if (config.needsRootless && !(await sandbox.isRootless())) {
-      throw new Error('Docker runs as root. See "Rendering on another machine" in OPERATIONS.md');
-    }
-  },
+  checkSandbox: () => sandbox.check(),
   killOwned: (owner) => sandbox.killOwned(owner),
   recordTries: RECORD_TRIES,
   ...{ catalog, log },
