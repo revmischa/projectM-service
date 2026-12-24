@@ -19,6 +19,9 @@ PAYMENTS=fake pnpm start
 
 Then open http://localhost:8080.
 
+The preset picker shows no pictures until `pnpm presets:screen` has made them, see
+[Presets](#presets). Everything else works without.
+
 The website uses the same API as everyone else. `/openapi.json` describes it, and `/llms.txt` is a
 short guide for agents. Making a video takes four requests:
 

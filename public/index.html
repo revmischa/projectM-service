@@ -73,15 +73,28 @@
     </main>
 
     <footer>
-      <details>
+      <details id="key-details">
         <summary>Your key and your data</summary>
-        <p>
-          There is no sign-in. This key is the only way to your videos and credits, so save it if you
-          want to keep them:
+        <p id="no-key">
+          There is no sign-in. You get a key when you make your first video, and it is the only way to
+          your videos and credits.
         </p>
-        <div class="key">
-          <input id="key" type="text" readonly aria-label="Your key" />
-          <button id="copy-key" type="button" class="quiet">Copy</button>
+        <div id="has-key" hidden>
+          <p>
+            There is no sign-in. This key is the only way to your videos and credits, so save it if
+            you want to keep them:
+          </p>
+          <div class="key">
+            <input id="key" type="text" readonly aria-label="Your key" />
+            <button id="copy-key" type="button" class="quiet">Copy</button>
+          </div>
+          <p id="forgetful" hidden>
+            This browser doesn't let us store the key, so it is gone when you close the page.
+          </p>
+        </div>
+        <div id="has-old-keys" hidden>
+          <p>Keys you used here before:</p>
+          <div id="old-keys"></div>
         </div>
         <form id="key-form" class="key">
           <input id="other-key" type="text" required autocomplete="off" placeholder="A key you saved" aria-label="A key you saved" />
@@ -92,7 +105,7 @@
           days. For one day we remember a scrambled form of your address, to apply the daily limits. We
           don't see the names of your files.
         </p>
-        <p><button id="delete-all" type="button" class="quiet">Delete everything</button></p>
+        <p id="delete" hidden><button id="delete-all" type="button" class="quiet">Delete everything</button></p>
       </details>
       <p class="credit">
         The letters behind this page are the code of <b id="stage-name">a preset</b>. The colors are

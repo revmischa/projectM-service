@@ -82,6 +82,12 @@ async function make() {
   await videos().first().locator('video').waitFor();
 }
 
+async function buy() {
+  await button('Buy credits').click();
+  await button('Pay').click();
+  await page.getByText('Credits: 5').waitFor();
+}
+
 it('makes a video, replaces one visual and remembers both', async () => {
   await page.getByText('videos left today: 3').waitFor();
   await page.getByLabel('B', { exact: true }).check();
@@ -144,9 +150,7 @@ it('explains a missing credit, sells some, then renders in 4K', async () => {
   await make();
   await button('4K, 3 credits').click();
   await page.getByText('This costs 3 credits and you have 0').waitFor();
-  await button('Buy credits').click();
-  await button('Pay').click();
-  await page.getByText('Credits: 5').waitFor();
+  await buy();
   await button('4K, 3 credits').click();
   await expect.poll(() => videos().count()).toBe(2);
   await page.getByText('Credits: 2').waitFor();
@@ -161,7 +165,7 @@ it('asks for a song first, and fits on a phone', async () => {
   expect(width).toBeLessThanOrEqual(360);
 });
 
-it('never replaces a key without asking, and can go back to a saved one', async () => {
+it('never replaces a key without asking, and can go back to an earlier one', async () => {
   await page.getByText('videos left today: 3').waitFor();
   const key = () => page.evaluate("localStorage.getItem('apiKey')");
   await page.evaluate("localStorage.setItem('apiKey', 'pm_unknown')");
@@ -170,22 +174,165 @@ it('never replaces a key without asking, and can go back to a saved one', async 
   expect(await key()).toBe('pm_unknown');
   await button('Start with a new key').click();
   await page.getByText('videos left today: 3').waitFor();
-  const second = await key();
-  expect(second).not.toBe('pm_unknown');
+  expect(await key()).toBeNull();
   expect(await page.evaluate("localStorage.getItem('oldKeys')")).toBe('["pm_unknown"]');
 
   const { apiKey } = h.service.createAccount('192.0.2.1');
   await page.getByText('Your key and your data').click();
-  expect(await page.getByLabel('Your key').inputValue()).toBe(second);
+  expect(await page.getByLabel('Earlier key').inputValue()).toBe('pm_unknown');
   await page.getByLabel('A key you saved').fill('pm_wrong');
   await button('Use it').click();
   await page.getByText('Unknown API key').waitFor();
   await page.getByLabel('A key you saved').fill(apiKey);
   await button('Use it').click();
   await expect.poll(key).toBe(apiKey);
+  expect(await page.getByLabel('Your key').inputValue()).toBe(apiKey);
+
+  const second = h.service.createAccount('192.0.2.1').apiKey;
+  await page.getByLabel('A key you saved').fill(second);
+  await button('Use it').click();
+  await expect.poll(key).toBe(second);
+  await button('Switch to it').nth(1).click();
+  await expect.poll(key).toBe(apiKey);
 });
 
-it('deletes everything after asking twice', async () => {
+it('makes an account only when someone makes a video', async () => {
+  await page.getByLabel('A', { exact: true }).waitFor();
+  await page.getByText('videos left today: 3').waitFor();
+  // The harness has one already.
+  const accounts = () => h.store.accountsSince('192.0.2.1', 0);
+  expect(accounts()).toBe(1);
+  await make();
+  expect(accounts()).toBe(2);
+});
+
+/** Lets the next request through to the service, and loses the answer. */
+async function loseAnswer(path: string) {
+  await page.route(
+    `${url}${path}`,
+    async (route) => {
+      await route.fetch();
+      await route.abort();
+    },
+    { times: 1 },
+  );
+}
+
+it('pays once when the answer gets lost, for a new video and for a retry', async () => {
+  await buy();
+  let uploads = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'PUT') uploads++;
+  });
+  await page.getByLabel('1080p, 1 credit').check();
+  await page.locator('#file').setInputFiles(song);
+  await loseAnswer('/v1/renders');
+  await button('Make the video').click();
+  await page.getByText('We got no answer').waitFor();
+  await button('Make the video').click();
+  await videos().first().locator('video').waitFor();
+  await page.getByText('Credits: 4').waitFor();
+  expect(uploads).toBe(1);
+
+  await loseAnswer('/v1/renders/*/retry');
+  await button('Replace all visuals, 1 credit').click();
+  await page.getByText('We got no answer').waitFor();
+  await button('Replace all visuals, 1 credit').click();
+  await expect.poll(() => videos().count()).toBe(2);
+  await page.getByText('Credits: 3').waitFor();
+
+  // That was answered, so this is a new one.
+  await button('Make the video').click();
+  await expect.poll(() => videos().count()).toBe(3);
+  await page.getByText('Credits: 2').waitFor();
+});
+
+it('says what replacing costs, and replaces a preset everywhere it is shown', async () => {
+  await buy();
+  await page.getByLabel('Pick my own').check();
+  for (const name of ['p7', 'p12']) {
+    await page.getByLabel('Search presets').fill(name);
+    await page.getByTitle(`Add ${name}`).click();
+  }
+  await page.getByLabel('4K, 3 credits').check();
+  await make();
+  await button('Replace all visuals, 3 credits').waitFor();
+  const ticks = videos().first().locator('.shown input');
+  const ticked = () =>
+    ticks.evaluateAll((inputs) =>
+      inputs.map((i) => (i as unknown as { checked: boolean }).checked),
+    );
+  await ticks.nth(2).uncheck();
+  expect(await ticked()).toEqual([false, true, false, true, false]);
+  await button('Replace the unticked ones, 3 credits').waitFor();
+  await ticks.nth(4).check();
+  expect(await ticked()).toEqual([true, true, true, true, true]);
+});
+
+it('gets new links when the old ones have expired', async () => {
+  await make();
+  const video = videos().first().locator('video');
+  const old = await video.getAttribute('src');
+  h.clock.now += 2 * 60 * 60 * 1000;
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByText('Download').click(),
+  ]);
+  expect(await download.failure()).toBeNull();
+  expect(download.url()).not.toBe(old);
+
+  // As if it had been playing. The fake renderer doesn't make a video that can.
+  await page.evaluate('const later = Date.now() + 7_200_000; Date.now = () => later');
+  await video.dispatchEvent('error');
+  await expect.poll(() => video.getAttribute('src')).not.toBe(old);
+  // The new one can't be played either, and that has to be the end of it.
+  let asked = 0;
+  page.on('request', (request) => {
+    if (request.url().includes('/v1/')) asked++;
+  });
+  await video.dispatchEvent('error');
+  await page.waitForTimeout(300);
+  expect(asked).toBe(0);
+});
+
+it('keeps the focus on Cancel while it waits', async () => {
+  h.store.claimRender = () => undefined;
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  await button('Cancel').focus();
+  for (let i = 0; i < 2; i++) await page.waitForResponse(/\/v1\/renders\/ren_/);
+  const focused = () => page.evaluate('document.activeElement.textContent');
+  expect(await focused()).toBe('Cancel');
+  await page.keyboard.press('Enter');
+  await page.getByText('You canceled this').waitFor();
+});
+
+it('works when the browser stores nothing, and says that the key will be gone', async () => {
+  await page.addInitScript(`Object.defineProperty(window, 'localStorage', {
+    get() { throw new DOMException('Blocked', 'SecurityError'); },
+  })`);
+  await page.reload();
+  await make();
+  await page.getByText("This browser doesn't let us store the key").waitFor();
+  const key = await page.getByLabel('Your key').inputValue();
+  expect(h.service.authenticate(key)).toMatchObject({ credits: 0 });
+});
+
+it('takes a file that is dropped beside the box', async () => {
+  const canceled = await page.evaluate(`(() => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['song'], 'dropped.mp3'));
+    const options = { dataTransfer, bubbles: true, cancelable: true };
+    return ['dragover', 'drop'].map((type) => !document.body.dispatchEvent(new DragEvent(type, options)));
+  })()`);
+  expect(canceled).toEqual([true, true]);
+  await page.getByText('dropped.mp3').waitFor();
+});
+
+it('deletes everything after asking twice, also what belongs to earlier keys', async () => {
+  const earlier = h.service.createAccount('192.0.2.1').apiKey;
+  await page.evaluate(`localStorage.setItem('oldKeys', '["${earlier}", "pm_gone"]')`);
+  await page.reload();
   await make();
   const before = await page.evaluate("localStorage.getItem('apiKey')");
   await page.getByText('Your key and your data').click();
@@ -193,5 +340,7 @@ it('deletes everything after asking twice', async () => {
   await button('Really delete').click();
   await page.getByText('videos left today: 3').waitFor();
   expect(await videos().count()).toBe(0);
+  expect(await page.evaluate('localStorage.length')).toBe(0);
+  expect(() => h.service.authenticate(earlier)).toThrow('Unknown API key');
   expect(() => h.service.authenticate(String(before))).toThrow('Unknown API key');
 });
