@@ -181,6 +181,31 @@ export class Store {
     return this.#get('SELECT id, credits FROM accounts WHERE id = ?', id) as Account | undefined;
   }
 
+  /** Limits look back one day, so nothing needs them after that. */
+  forgetAddresses(createdBefore: number): void {
+    for (const table of ['accounts', 'uploads', 'renders']) {
+      this.#run(`UPDATE ${table} SET ip = '' WHERE ip != '' AND created_at < ?`, createdBefore);
+    }
+  }
+
+  /** Makes the key useless and returns the files that have to go. */
+  closeAccount(id: string, now: number): { uploads: string[]; videos: string[] } {
+    return this.transaction(() => {
+      this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', `closed:${id}`, id);
+      this.#run('UPDATE renders SET idempotency_key = NULL WHERE account_id = ?', id);
+      const uploads = this.#all(
+        'UPDATE uploads SET deleted_at = ? WHERE account_id = ? AND deleted_at IS NULL RETURNING id',
+        ...[now, id],
+      );
+      const videos = this.#all(
+        'UPDATE renders SET expires_at = NULL WHERE account_id = ? AND expires_at IS NOT NULL RETURNING id',
+        id,
+      );
+      const ids = (rows: Row[]) => rows.map((row) => String(row.id));
+      return { uploads: ids(uploads), videos: ids(videos) };
+    });
+  }
+
   /**
    * Adds or takes credits. Each reference counts once: applying it again does
    * nothing and returns false. Going below zero throws.
@@ -243,6 +268,10 @@ export class Store {
     );
   }
 
+  isUploadInUse(id: string): boolean {
+    return this.#count("renders WHERE upload_id = ? AND status IN ('queued', 'rendering')", id) > 0;
+  }
+
   markUploadDeleted(id: string, now: number): void {
     this.#run('UPDATE uploads SET deleted_at = ? WHERE id = ?', now, id);
   }
@@ -301,12 +330,12 @@ export class Store {
     return Number(row?.n);
   }
 
-  /** Not counting the ones that were our fault. */
+  /** Not counting the ones that were our fault or that were canceled. */
   failedRendersSince(by: Whose, since: number): number {
     const [column, value] = whose(by);
     return this.#count(
       `renders WHERE ${column} = ? AND status = 'failed' AND created_at > ?
-         AND json_extract(error, '$.code') != 'internal'`,
+         AND json_extract(error, '$.code') NOT IN ('internal', 'canceled')`,
       ...[value, since],
     );
   }
@@ -365,6 +394,22 @@ export class Store {
       if (render.credits > 0) {
         this.addCredits(render.accountId, render.credits, `refund:${render.id}`, now);
       }
+    });
+  }
+
+  /** Returns false if it isn't waiting anymore. */
+  cancelRender(render: Render, now: number): boolean {
+    return this.transaction(() => {
+      const canceled = this.#run(
+        `UPDATE renders SET status = 'failed', error = ?, finished_at = ?
+         WHERE id = ? AND status = 'queued'`,
+        ...[JSON.stringify({ code: 'canceled', message: 'You canceled this' }), now, render.id],
+      );
+      if (canceled === 0) return false;
+      if (render.credits > 0) {
+        this.addCredits(render.accountId, render.credits, `refund:${render.id}`, now);
+      }
+      return true;
     });
   }
 

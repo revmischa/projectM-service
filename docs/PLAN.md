@@ -177,7 +177,9 @@ the two can't drift apart.
 | `POST /v1/renders`            | Start a render. `402` says what it costs and where to pay  |
 | `GET /v1/renders/{id}`        | Status, progress, the presets used, a video link when done |
 | `POST /v1/renders/{id}/retry` | New render with some presets kept or dropped               |
-| `DELETE /v1/renders/{id}`     | Delete the video now                                       |
+| `DELETE /v1/renders/{id}`     | Delete the video now, or cancel it while it waits          |
+| `DELETE /v1/uploads/{id}`     | Delete the uploaded file now                               |
+| `DELETE /v1/account`          | Delete all files and the key                               |
 | `GET /v1/presets`             | Search and filter                                          |
 | `POST /v1/checkout`           | Buy credits, returns a payment page                        |
 
@@ -211,6 +213,8 @@ One page, no framework, talking to the same API:
 - **Free renders** are limited per account and per IP address, with one at a time per account and a
   cap on the queue. Failed ones have a limit of their own. An IPv6 address counts as its /64 network.
   Accounts are free to make, so before the preview creating one needs a Turnstile check.
+- **Addresses** are stored as a keyed hash and cleared after a day, which is as far as the limits look
+  back. File names never leave the browser.
 - **Links** to videos are signed and expire. Ids are random and can't be guessed.
 
 ## Copyright

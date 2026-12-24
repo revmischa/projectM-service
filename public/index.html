@@ -73,6 +73,27 @@
     </main>
 
     <footer>
+      <details id="yours">
+        <summary>Your key and your data</summary>
+        <p>
+          There is no sign-in. This key is the only way to your videos and credits, so save it if you
+          want to keep them:
+        </p>
+        <div class="key">
+          <input id="key" type="text" readonly aria-label="Your key" />
+          <button id="copy-key" type="button" class="quiet">Copy</button>
+        </div>
+        <form id="key-form" class="key">
+          <input id="other-key" type="text" required autocomplete="off" placeholder="A key you saved" aria-label="A key you saved" />
+          <button id="use-key" type="submit" class="quiet">Use it</button>
+        </form>
+        <p>
+          We delete songs after three days, and free videos too. Videos made with credits stay for 30
+          days. For one day we remember a scrambled form of your address, to apply the daily limits. We
+          don't see the names of your files.
+        </p>
+        <p><button id="delete-all" type="button" class="quiet">Delete everything</button></p>
+      </details>
       <p class="credit">
         The letters behind this page are the code of <b id="stage-name">a preset</b>. The colors are
         what it draws.

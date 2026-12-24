@@ -160,3 +160,38 @@ it('asks for a song first, and fits on a phone', async () => {
   const width = await page.evaluate('document.documentElement.scrollWidth');
   expect(width).toBeLessThanOrEqual(360);
 });
+
+it('never replaces a key without asking, and can go back to a saved one', async () => {
+  await page.getByText('videos left today: 3').waitFor();
+  const key = () => page.evaluate("localStorage.getItem('apiKey')");
+  await page.evaluate("localStorage.setItem('apiKey', 'pm_unknown')");
+  await page.reload();
+  await page.getByText('We do not know the key in this browser').waitFor();
+  expect(await key()).toBe('pm_unknown');
+  await button('Start with a new key').click();
+  await page.getByText('videos left today: 3').waitFor();
+  const second = await key();
+  expect(second).not.toBe('pm_unknown');
+  expect(await page.evaluate("localStorage.getItem('oldKeys')")).toBe('["pm_unknown"]');
+
+  const { apiKey } = h.service.createAccount('192.0.2.1');
+  await page.getByText('Your key and your data').click();
+  expect(await page.getByLabel('Your key').inputValue()).toBe(second);
+  await page.getByLabel('A key you saved').fill('pm_wrong');
+  await button('Use it').click();
+  await page.getByText('Unknown API key').waitFor();
+  await page.getByLabel('A key you saved').fill(apiKey);
+  await button('Use it').click();
+  await expect.poll(key).toBe(apiKey);
+});
+
+it('deletes everything after asking twice', async () => {
+  await make();
+  const before = await page.evaluate("localStorage.getItem('apiKey')");
+  await page.getByText('Your key and your data').click();
+  await button('Delete everything').click();
+  await button('Really delete').click();
+  await page.getByText('videos left today: 3').waitFor();
+  expect(await videos().count()).toBe(0);
+  expect(() => h.service.authenticate(String(before))).toThrow('Unknown API key');
+});

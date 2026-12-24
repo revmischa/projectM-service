@@ -20,8 +20,8 @@ describe('network', () => {
 });
 
 describe('clientNetwork', () => {
-  const ask = async (proxies: number, forwarded?: string) => {
-    const find = clientNetwork(proxies);
+  const ask = async (proxies: number, forwarded?: string, secret = 's') => {
+    const find = clientNetwork({ proxies, secret });
     const app = new Hono().get('/', (c) => c.text(find(c)));
     const headers = forwarded ? { 'x-forwarded-for': forwarded } : undefined;
     const incoming = { socket: { remoteAddress: '198.51.100.1' } };
@@ -30,14 +30,21 @@ describe('clientNetwork', () => {
 
   it('takes the entry our own outermost proxy added', async () => {
     const forwarded = 'forged, 192.0.2.1, 203.0.113.9';
-    expect(await ask(2, forwarded)).toBe('192.0.2.1');
-    expect(await ask(1, forwarded)).toBe('203.0.113.9');
+    expect(await ask(2, forwarded)).toBe(await ask(1, '192.0.2.1'));
+    expect(await ask(1, forwarded)).toBe(await ask(1, '203.0.113.9'));
+    expect(await ask(1, forwarded)).not.toBe(await ask(2, forwarded));
   });
 
   it('uses the connection without proxies, or when the header is too short', async () => {
-    expect(await ask(0, '192.0.2.1')).toBe('198.51.100.1');
-    expect(await ask(1)).toBe('198.51.100.1');
-    expect(await ask(2, '192.0.2.1')).toBe('198.51.100.1');
+    const connection = await ask(1, '198.51.100.1');
+    expect(await ask(0, '192.0.2.1')).toBe(connection);
+    expect(await ask(1)).toBe(connection);
+    expect(await ask(2, '192.0.2.1')).toBe(connection);
+  });
+
+  it('returns a hash that needs the secret', async () => {
+    expect(await ask(0)).toMatch(/^[\w-]{43}$/);
+    expect(await ask(0)).not.toBe(await ask(0, undefined, 'other'));
   });
 });
 

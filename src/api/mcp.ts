@@ -117,7 +117,8 @@ export async function handleMcp(
   server.registerTool(
     'delete_video',
     {
-      description: 'Delete a finished video. This cannot be undone',
+      description:
+        'Delete a finished video, which cannot be undone, or cancel one that is still waiting',
       inputSchema: { id: renderId },
       annotations: { destructiveHint: true },
     },

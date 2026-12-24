@@ -20,12 +20,22 @@ function show(message) {
 
 let apiKey = localStorage.getItem('apiKey');
 
-async function call(method, path, body, headers = {}) {
+/** The key is the only way to someone's videos and credits, so an old one is never thrown away. */
+function useKey(key) {
+  if (apiKey && apiKey !== key) {
+    const old = JSON.parse(localStorage.getItem('oldKeys') ?? '[]');
+    localStorage.setItem('oldKeys', JSON.stringify([...old, apiKey]));
+  }
+  apiKey = key;
+  localStorage.setItem('apiKey', key);
+}
+
+async function call(method, path, body, headers = {}, key = apiKey) {
   const response = await fetch(path, {
     method,
     headers: {
       ...headers,
-      ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      ...(key ? { authorization: `Bearer ${key}` } : {}),
       ...(body ? { 'content-type': 'application/json' } : {}),
     },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -36,19 +46,28 @@ async function call(method, path, body, headers = {}) {
   throw Object.assign(new Error(answer.error.message), { code: answer.error.code });
 }
 
-async function signIn() {
-  if (apiKey) {
-    try {
-      return await call('GET', '/v1/account');
-    } catch (error) {
-      if (error.code !== 'unauthorized') throw error;
-      apiKey = null;
-    }
-  }
+async function signUp() {
   const created = await call('POST', '/v1/accounts');
-  apiKey = created.apiKey;
-  localStorage.setItem('apiKey', apiKey);
+  useKey(created.apiKey);
   return created.account;
+}
+
+async function signIn() {
+  if (!apiKey) return signUp();
+  try {
+    return await call('GET', '/v1/account');
+  } catch (error) {
+    if (error.code !== 'unauthorized') throw error;
+    // Could be our mistake, so don't replace the key without asking.
+    const start = el('button', { type: 'button', textContent: 'Start with a new key' });
+    start.onclick = () =>
+      run(start, async () => {
+        await signUp();
+        location.reload();
+      });
+    $('account').replaceChildren(start);
+    throw new Error('We do not know the key in this browser. Try again later, or start over');
+  }
 }
 
 async function showAccount(account) {
@@ -223,6 +242,7 @@ function drawVideo(card, render) {
     el('h3', { textContent: `${name}, ${render.quality}` }),
     el('p', { className: 'hint', textContent: statusText(render) }),
     ...(working ? [el('progress')] : []),
+    ...(render.status === 'queued' ? [cancelButton(render)] : []),
     ...(render.videoUrl ? finished(card, render) : []),
   );
   if (render.status === 'failed') card.append(retryButton(render, 'Try other visuals', () => ({})));
@@ -237,6 +257,13 @@ async function poll(card, render) {
     // Probably a dropped connection. Keep trying, but slower.
     setTimeout(() => poll(card, render), FIRST_POLL_MS * 5);
   }
+}
+
+function cancelButton(render) {
+  const button = el('button', { type: 'button', className: 'quiet', textContent: 'Cancel' });
+  // The next poll shows that it was canceled.
+  button.onclick = () => run(button, () => call('DELETE', `/v1/renders/${render.id}`));
+  return button;
 }
 
 function retryButton(render, textContent, choose) {
@@ -298,6 +325,34 @@ function finished(card, render) {
     el('div', { className: 'actions' }, retry, ...better, remove),
   ];
 }
+
+// Key and data
+
+$('yours').ontoggle = () => {
+  $('key').value = apiKey ?? '';
+};
+$('copy-key').onclick = () => run($('copy-key'), () => navigator.clipboard.writeText(apiKey));
+$('key-form').onsubmit = (event) => {
+  event.preventDefault();
+  run($('use-key'), async () => {
+    const key = $('other-key').value.trim();
+    await call('GET', '/v1/account', undefined, {}, key);
+    useKey(key);
+    location.reload();
+  });
+};
+$('delete-all').onclick = () => {
+  if ($('delete-all').textContent === 'Delete everything') {
+    $('delete-all').textContent = 'Really delete all videos, credits and the key?';
+    return;
+  }
+  run($('delete-all'), async () => {
+    await call('DELETE', '/v1/account');
+    localStorage.removeItem('apiKey');
+    localStorage.removeItem('songs');
+    location.reload();
+  });
+};
 
 // Page
 
