@@ -83,7 +83,8 @@ set these as well when it runs on a public address:
 - `WORKER_TOKEN` to render on another machine, or a rootless Docker to render on this one. See
   [Rendering on another machine](docs/OPERATIONS.md#rendering-on-another-machine) for both.
 - `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to
-  tell people apart, and it is only safe if nobody can go around those proxies.
+  tell people apart, and it is only safe if nobody can go around those proxies. Addresses in
+  `X-Forwarded-For` may have a port, which is ignored.
 - `MAX_RENDERS_PER_DAY` and `MAX_RENDERS_PER_MONTH` limit everyone's videos together, in any 24 hours and
   in a calendar month in UTC. Rendering one again because it came out black or frozen counts again. Neither
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
@@ -140,7 +141,8 @@ compared. Options: `--gpu`, `--cpus`, `--parallel`, `--formats 1080p60,4k30`, `-
 ## Presets
 
 A preset's id is the start of its file's SHA-256, so it stays the same when a file is renamed or the
-pack is updated. Two lists of id to reason keep presets out of the service:
+pack is updated. Names with profanity in them are shown as "Untitled" and the start of the id, by the word
+list in `src/presets/names.ts`. Two lists of id to reason keep presets out of the service:
 
 - `presets/removed.json` is edited by hand, for authors who ask and for anything unsuitable.
 - `presets/screened-out.json` is written by `pnpm presets:screen`. It renders 8 seconds of every

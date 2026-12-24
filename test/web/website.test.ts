@@ -47,7 +47,7 @@ async function start(options: Partial<RenderServiceOptions>) {
   const payments = new FakePayments(url);
   const log = (message: string) => problems.push(message);
   const app = createApp({ service, payments, log, clientIp: () => '192.0.2.1' });
-  app.route('/', fileRoutes(storage));
+  app.route('/', fileRoutes(storage, { isKnown: (key) => h.store.isFileKnown(key) }));
   app.route('/', presetFileRoutes(catalog, { thumbnails: dir, pack: dir }));
   app.route(
     '/',
@@ -59,7 +59,7 @@ async function start(options: Partial<RenderServiceOptions>) {
   const working = worker.run(stopping.signal, 20);
 
   problems.length = 0;
-  page = await browser.newPage();
+  page = await (await browser.newContext()).newPage();
   page.setDefaultTimeout(8000);
   page.on('pageerror', (error) => problems.push(error.message));
   page.on('console', (message) => {
@@ -68,7 +68,7 @@ async function start(options: Partial<RenderServiceOptions>) {
   await page.goto(url);
 
   stop = async () => {
-    await page.close();
+    await page.context().close();
     stopping.abort();
     await working;
     await new Promise((done) => server.close(done));
@@ -211,6 +211,13 @@ it('offers what costs credits only to those who have some when nothing is for sa
   expect(await page.getByLabel('1080p, 1 credit').isDisabled()).toBe(false);
   await page.getByText('4K costs more credits than you have').waitFor();
   expect(await page.getByLabel('4K, 3 credits').isDisabled()).toBe(true);
+
+  // With the last credit gone, there is nothing left to offer.
+  await page.getByLabel('1080p, 1 credit').check();
+  await make();
+  await button('Delete').waitFor();
+  expect(await button(/Replace|1080p|4K/).count()).toBe(0);
+  expect(await page.getByText('Untick what').isVisible()).toBe(false);
 });
 
 it('offers to choose another file when this one is too big, too long or not a song', async () => {
@@ -237,6 +244,78 @@ it('offers to choose another file when this one is too big, too long or not a so
   const chooser = page.waitForEvent('filechooser');
   await button('Choose another file').click();
   await chooser;
+});
+
+/** Silence, in a format every browser can read. */
+function wav(seconds: number) {
+  const rate = 8000;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0);
+  header.writeUInt32LE(36 + rate * seconds, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(rate * seconds, 40);
+  return Buffer.concat([header, Buffer.alloc(rate * seconds, 128)]);
+}
+
+it('refuses a song that is too long before it uploads it', async () => {
+  const uploads: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT') uploads.push(request.url());
+  });
+  const long = { name: 'long.wav', mimeType: 'audio/wav', buffer: wav(400) };
+  await page.locator('#file').setInputFiles(long);
+  await button('Make the video').click();
+  await page.getByText('long.wav is 6:40 long. Choose a song of up to 6 minutes, or 20').waitFor();
+  expect(uploads).toEqual([]);
+
+  await buy();
+  await page.locator('#file').setInputFiles(long);
+  await page.getByLabel('1080p, 1 credit').check();
+  await button('Make the video').click();
+  await videos().first().locator('video').waitFor();
+  expect(uploads).toHaveLength(1);
+});
+
+it('checks the size of a file that was chosen before the page knew the limit', async () => {
+  const held = Promise.withResolvers<void>();
+  await page.route('**/v1/offer', async (route) => {
+    await held.promise;
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), maxUploadBytes: 3 } });
+  });
+  await page.reload();
+  await page.locator('#file').setInputFiles(song);
+  held.resolve();
+  await button('Make the video').click();
+  await page.getByText('is too big. Choose another file').waitFor();
+});
+
+it('lets the keyboard pass the presets with one Tab, and move between them with arrows', async () => {
+  await page.getByLabel('Pick my own').check();
+  await page.getByTitle('Add p19').waitFor();
+  const focused = () => page.evaluate('document.activeElement.title');
+  await page.getByLabel('Search presets').focus();
+  await page.keyboard.press('Tab');
+  expect(await focused()).toBe('Add p0');
+  await page.keyboard.press('ArrowRight');
+  expect(await focused()).toBe('Add p1');
+  // Three in a row.
+  await page.keyboard.press('ArrowDown');
+  expect(await focused()).toBe('Add p4');
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Remove p4' }).waitFor();
+  await page.keyboard.press('Tab');
+  expect(await page.evaluate('document.activeElement.id')).toBe('seconds');
+  await page.keyboard.press('Shift+Tab');
+  expect(await focused()).toBe('Add p4');
 });
 
 it('says how long it has been working, and shows it on a phone', async () => {
@@ -363,6 +442,88 @@ it('pays once when the answer gets lost, for a new video and for a retry', async
   await button('Replace all visuals, 1 credit').click();
   await expect.poll(() => videos().count()).toBe(3);
   await page.getByText('Credits: 0').waitFor();
+});
+
+it('does not send the same file twice when it is chosen again', async () => {
+  const path = join(h.dir, 'song.mp3');
+  await writeFile(path, 'song');
+  let uploads = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'PUT') uploads++;
+  });
+  await page.locator('#file').setInputFiles(path);
+  await loseAnswer('/v1/renders');
+  await button('Make the video').click();
+  await page.getByText('We got no answer').waitFor();
+  await page.locator('#file').setInputFiles(path);
+  await button('Make the video').click();
+  await videos().first().locator('video').waitFor();
+  expect(uploads).toBe(1);
+  await page.getByText('videos left today: 2').waitFor();
+});
+
+it('makes what was asked for, also when the form changes during the upload', async () => {
+  const held = Promise.withResolvers<void>();
+  await page.route('**/files/uploads/**', async (route) => {
+    await held.promise;
+    await route.continue();
+  });
+  await page.locator('#file').setInputFiles(song);
+  const sending = page.waitForRequest(/files\/uploads/);
+  await button('Make the video').click();
+  await sending;
+  await page.getByLabel('4K, 3 credits').check();
+  await page.locator('#seconds').fill('45');
+  expect(await page.locator('#submit').textContent()).toMatch(/^Uploading|^Make the video$/);
+  held.resolve();
+  await videos().first().locator('video').waitFor();
+  expect(await videos().first().locator('h3').textContent()).toMatch(/720p$/);
+  expect(await shown(0)).toHaveLength(5);
+});
+
+it('asks for an account once when that fails, and again on the next click', async () => {
+  let asked = 0;
+  await page.route('**/v1/accounts', (route) => {
+    asked++;
+    return asked === 1 ? route.fulfill({ status: 500, body: 'no' }) : route.continue();
+  });
+  await button('Buy credits').click();
+  await expect.poll(() => page.locator('#message').textContent()).not.toBe('');
+  expect(asked).toBe(1);
+  await button('Buy credits').click();
+  await button('Pay').waitFor();
+  expect(asked).toBe(2);
+});
+
+it('shares one account between tabs', async () => {
+  await page.getByText('videos left today: 3').waitFor();
+  const other = await page.context().newPage();
+  // This one hears nothing from the first, as if it had been asleep.
+  await other.addInitScript(
+    "addEventListener('storage', (event) => event.stopImmediatePropagation())",
+  );
+  other.setDefaultTimeout(8000);
+  await other.goto(url);
+  await other.getByText('videos left today: 3').waitFor();
+  const accounts = () => h.store.accountsSince('192.0.2.1', 0);
+  const before = accounts();
+  const buyIn = (tab: Page) => tab.getByRole('button', { name: 'Buy credits' }).click();
+  await Promise.all([buyIn(page), buyIn(other)]);
+  await button('Pay').click();
+  await page.getByText('Credits: 5').waitFor();
+  await other.getByRole('button', { name: 'Pay' }).click();
+  await other.getByText('Credits: 10').waitFor();
+  expect(accounts()).toBe(before + 1);
+
+  // The first one does hear about it.
+  const key = h.service.createAccount('192.0.2.1').apiKey;
+  await other.getByText('Your key and your data').click();
+  await other.getByLabel('A key you saved').fill(key);
+  await other.getByRole('button', { name: 'Use it' }).click();
+  await page.getByText('Credits: 0').waitFor();
+  await page.getByText('Your key and your data').click();
+  expect(await page.getByLabel('Your key').inputValue()).toBe(key);
+  expect(await page.getByLabel('Earlier key').count()).toBe(1);
 });
 
 it('says what replacing costs, and replaces a preset everywhere it is shown', async () => {

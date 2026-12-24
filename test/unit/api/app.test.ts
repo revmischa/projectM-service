@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
 import { fileRoutes, presetFileRoutes } from '../../../src/api/files.ts';
 import { FakePayments } from '../../../src/payments/fake.ts';
-import { videoKey } from '../../../src/storage/storage.ts';
+import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
 import { DAY, harness, id } from '../service/harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
@@ -28,7 +28,8 @@ function start(maxBytesPerDay?: number) {
     clientIp: () => '192.0.2.5',
     log: (message) => logged.push(message),
   });
-  app.route('/', fileRoutes(h.storage, { now: () => h.clock.now, maxBytesPerDay }));
+  const isKnown = (key: string) => h.store.isFileKnown(key);
+  app.route('/', fileRoutes(h.storage, { isKnown, now: () => h.clock.now, maxBytesPerDay }));
   app.route(
     '/',
     payments.routes((purchase) => h.service.addPurchase(purchase)),
@@ -264,6 +265,27 @@ describe('API', () => {
     expect((await call('DELETE', `/v1/uploads/${first}`)).status).toBe(404);
     expect((await call('DELETE', '/v1/account')).status).toBe(204);
     expect((await call('GET', '/v1/account')).status).toBe(401);
+  });
+
+  it('does not keep a file whose upload has been deleted, before or while it arrives', async () => {
+    const send = async (deleted: 'before' | 'during') => {
+      const { id, url } = (await call('POST', '/v1/uploads')).body;
+      const remove = () => call('DELETE', `/v1/uploads/${id}`);
+      if (deleted === 'before') await remove();
+      const body = new ReadableStream({
+        async pull(controller) {
+          controller.enqueue(new TextEncoder().encode('song'));
+          if (deleted === 'during') await remove();
+          controller.close();
+        },
+      });
+      const put = await app.request(url, { method: 'PUT', body, duplex: 'half' } as RequestInit);
+      expect(put.status).toBe(404);
+      expect(await put.json()).toMatchObject({ error: { code: 'not_found' } });
+      expect(await h.storage.exists(uploadKey(id))).toBe(false);
+    };
+    await send('before');
+    await send('during');
   });
 
   it('searches presets', async () => {
