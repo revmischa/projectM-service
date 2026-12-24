@@ -23,6 +23,13 @@ describe('loadConfig', () => {
     expect(loadConfig({ PAYMENTS: 'stripe', ...keys }).stripe?.secretKey).toBe('sk_test_x');
   });
 
+  it('needs a lasting secret for links once it is public', () => {
+    const PUBLIC_URL = 'https://example.com';
+    expect(() => loadConfig({ PUBLIC_URL })).toThrow('LINK_SECRET');
+    const config = loadConfig({ PUBLIC_URL, LINK_SECRET: 'x'.repeat(32) });
+    expect(config.publicUrl).toBe(PUBLIC_URL);
+  });
+
   it('refuses a short secret', () => {
     expect(() => loadConfig({ LINK_SECRET: 'short' })).toThrow();
   });

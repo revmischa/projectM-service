@@ -11,11 +11,13 @@ import {
   creditCost,
   FREE_RENDERS_PER_DAY,
   FREE_RENDERS_PER_DAY_PER_IP,
+  KEEP_UNUSED_UPLOAD_MS,
   KEEP_UPLOAD_MS,
   MAX_QUEUED,
   MAX_UPLOAD_BYTES,
   tierFor,
   UPLOADS_PER_DAY,
+  UPLOADS_PER_DAY_PER_IP,
 } from './tiers.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -109,13 +111,17 @@ export class RenderService {
     return Math.max(0, FREE_RENDERS_PER_DAY - used);
   }
 
-  createUpload(account: Account) {
+  createUpload({ account, ip }: Pick<Caller, 'account' | 'ip'>) {
     const now = this.#now();
-    if (this.#store.uploadsSince(account.id, now - DAY_MS) >= UPLOADS_PER_DAY) {
+    const since = now - DAY_MS;
+    if (
+      this.#store.uploadsSince({ accountId: account.id }, since) >= UPLOADS_PER_DAY ||
+      this.#store.uploadsSince({ ip }, since) >= UPLOADS_PER_DAY_PER_IP
+    ) {
       throw new ServiceError('rate_limited', `You can upload ${UPLOADS_PER_DAY} files a day`);
     }
     const id = newId('upl');
-    this.#store.createUpload({ id, accountId: account.id, createdAt: now });
+    this.#store.createUpload({ id, accountId: account.id, ip, createdAt: now });
     const expiresAt = now + LINK_MS;
     const url = this.#storage.uploadUrl(uploadKey(id), { maxBytes: MAX_UPLOAD_BYTES, expiresAt });
     return { id, url, expiresAt, maxBytes: MAX_UPLOAD_BYTES };
@@ -273,10 +279,18 @@ export class RenderService {
       await this.#storage.delete(videoKey(id));
       this.#store.markVideoDeleted(id);
     }
-    for (const id of this.#store.staleUploads(now - KEEP_UPLOAD_MS)) {
+    const stale = this.#store.staleUploads({
+      usedBefore: now - KEEP_UPLOAD_MS,
+      unusedBefore: now - KEEP_UNUSED_UPLOAD_MS,
+    });
+    for (const id of stale) {
       await this.#storage.delete(uploadKey(id));
       this.#store.markUploadDeleted(id, now);
     }
+    await this.#storage.deleteLeftovers(
+      (key) => this.#store.isFileKnown(key),
+      now - KEEP_UNUSED_UPLOAD_MS,
+    );
   }
 }
 

@@ -24,7 +24,8 @@ RUN printf '%s\n' '#!/bin/sh' 'set -eu' \
 # off-by-one that can stop preset switches.
 ARG PROJECTM_COMMIT=666e06826a44817cf593e86b6a18e9b66394a566
 # Presets that blur draw part of their first frame to the default framebuffer,
-# which doesn't exist when rendering offscreen. Not reported upstream yet.
+# which doesn't exist when rendering offscreen. Until this is merged and released:
+# https://github.com/projectM-visualizer/projectm/pull/1099
 COPY patches/projectm-blur-framebuffer.patch /src/
 RUN fetch-commit projectM-visualizer/projectm "$PROJECTM_COMMIT" /src/projectm \
  && git -C /src/projectm apply /src/projectm-blur-framebuffer.patch \

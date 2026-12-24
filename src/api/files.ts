@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import type { PresetCatalog } from '../presets/catalog.ts';
@@ -11,8 +11,65 @@ import type { LocalStorage } from '../storage/local.ts';
 const expired = () => new ServiceError('unauthorized', 'This link is not valid or has expired');
 const missing = () => new ServiceError('not_found', 'No such file');
 
+/** How often a video can be downloaded in full each day. Playing parts of it counts as parts. */
+const COPIES_PER_DAY = 10;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface FileOptions {
+  now?: () => number;
+  /** All videos together. Sending data can cost more than rendering it. */
+  maxBytesPerDay?: number | undefined;
+}
+
+/** Counts what is sent, for each file and in total. Starts again every day and on a restart. */
+class Downloads {
+  readonly #maxBytes: number;
+  #day = 0;
+  #total = 0;
+  #byKey = new Map<string, number>();
+
+  constructor(maxBytes = Number.POSITIVE_INFINITY) {
+    this.#maxBytes = maxBytes;
+  }
+
+  /** Throws if this file, or everyone together, is at the limit. */
+  check(key: string, size: number, now: number): void {
+    const day = Math.floor(now / DAY_MS);
+    if (day !== this.#day) {
+      this.#day = day;
+      this.#total = 0;
+      this.#byKey.clear();
+    }
+    if (this.#total >= this.#maxBytes) {
+      throw new ServiceError('busy', 'We have sent all we can today. Try again tomorrow');
+    }
+    if ((this.#byKey.get(key) ?? 0) >= size * COPIES_PER_DAY) {
+      const message = `A video can be downloaded ${COPIES_PER_DAY} times a day. Try again tomorrow`;
+      throw new ServiceError('rate_limited', message);
+    }
+  }
+
+  /** Counts as the data goes out, so downloads at the same moment share the limit. */
+  counter(key: string, size: number, now: () => number): Transform {
+    return new Transform({
+      transform: (chunk: Buffer, _encoding, done) => {
+        try {
+          this.check(key, size, now());
+        } catch (error) {
+          return done(error as Error);
+        }
+        this.#total += chunk.length;
+        this.#byKey.set(key, (this.#byKey.get(key) ?? 0) + chunk.length);
+        done(null, chunk);
+      },
+    });
+  }
+}
+
 /** Stands in for a bucket's signed URLs when files are on the local disk. */
-export function fileRoutes(storage: LocalStorage, now: () => number = Date.now) {
+export function fileRoutes(storage: LocalStorage, options: FileOptions = {}) {
+  const now = options.now ?? Date.now;
+  const downloads = new Downloads(options.maxBytesPerDay);
   return new Hono()
     .put('/files/*', async (c) => {
       const request = storage.verify('PUT', new URL(c.req.url), now());
@@ -24,10 +81,17 @@ export function fileRoutes(storage: LocalStorage, now: () => number = Date.now) 
     .get('/files/*', async (c) => {
       const request = storage.verify('GET', new URL(c.req.url), now());
       if (!request) throw expired();
-      return sendFile(storage.path(request.key), 'video/mp4', c.req.header('range'), {
+      const { key, extra } = request;
+      const headers = {
         'cache-control': 'private, max-age=3600',
-        'content-disposition': `inline; filename="${request.extra}"`,
-      });
+        'content-disposition': `inline; filename="${extra}"`,
+      };
+      const through = (size: number) => {
+        downloads.check(key, size, now());
+        return downloads.counter(key, size, now);
+      };
+      const counted = c.req.method === 'HEAD' ? undefined : through;
+      return sendFile(storage.path(key), 'video/mp4', c.req.header('range'), headers, counted);
     });
 }
 
@@ -41,7 +105,8 @@ export function presetFileRoutes(
   catalog: PresetCatalog,
   { thumbnails, pack }: { thumbnails: string; pack: string },
 ) {
-  const headers = { 'cache-control': 'public, max-age=86400' };
+  // Short, because a removed preset should also leave the caches soon.
+  const headers = { 'cache-control': 'public, max-age=3600' };
   // Only ids in the catalog, so removed presets disappear here too.
   const find = (id: string) => {
     const preset = catalog.get(id);
@@ -65,23 +130,32 @@ async function sendFile(
   type: string,
   range: string | undefined,
   headers: Record<string, string>,
+  /** What the data goes through on its way out, given the size of the whole file. */
+  through?: (size: number) => Transform,
 ): Promise<Response> {
   const size = await stat(path).then(
     (stats) => stats.size,
     () => null,
   );
   if (size === null) throw missing();
+  const stream = (part?: { start: number; end: number }) => {
+    const counter = through?.(size);
+    const file = createReadStream(path, part);
+    // compose() closes the file when the other end hangs up.
+    const body = counter ? file.compose(counter) : file;
+    return Readable.toWeb(body as Readable) as ReadableStream<Uint8Array>;
+  };
   const common = { ...headers, 'content-type': type, 'accept-ranges': 'bytes' };
   const [, from, to] = /^bytes=(\d*)-(\d*)$/.exec(range ?? '') ?? [];
   if (!from && !to) {
-    return new Response(stream(path), { headers: { ...common, 'content-length': String(size) } });
+    return new Response(stream(), { headers: { ...common, 'content-length': String(size) } });
   }
   const start = from ? Number(from) : Math.max(0, size - Number(to));
   const end = from && to ? Math.min(Number(to), size - 1) : size - 1;
   if (start > end) {
     return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } });
   }
-  return new Response(stream(path, { start, end }), {
+  return new Response(stream({ start, end }), {
     status: 206,
     headers: {
       ...common,
@@ -90,6 +164,3 @@ async function sendFile(
     },
   });
 }
-
-const stream = (path: string, range?: { start: number; end: number }) =>
-  Readable.toWeb(createReadStream(path, range)) as ReadableStream<Uint8Array>;

@@ -56,7 +56,7 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
       '/',
       fake.routes((purchase) => service.addPurchase(purchase)),
     );
-  app.route('/', fileRoutes(storage));
+  app.route('/', fileRoutes(storage, { maxBytesPerDay: config.maxDownloadBytesPerDay }));
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 

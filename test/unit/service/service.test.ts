@@ -1,3 +1,5 @@
+import { readdir, utimes, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PresetSelection } from '../../../src/service/selection.ts';
 import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
@@ -54,7 +56,7 @@ describe('accounts', () => {
 
 describe('createRender', () => {
   it('needs the file to be uploaded', async () => {
-    const { id: uploadId } = h.service.createUpload(h.account);
+    const { id: uploadId } = h.service.createUpload(h.caller);
     const request = { uploadId, spec: FREE_SPEC, selection: random };
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('upload_missing'));
   });
@@ -130,9 +132,16 @@ describe('createRender', () => {
     expect((await finished(PAID_SPEC)).status).toBe('done');
   });
 
-  it('limits uploads', () => {
-    for (let i = 0; i < 30; i++) h.service.createUpload(h.account);
-    expect(() => h.service.createUpload(h.account)).toThrow(code('rate_limited'));
+  it('limits uploads per account and per IP address', () => {
+    for (let i = 0; i < 30; i++) h.service.createUpload(h.caller);
+    expect(() => h.service.createUpload(h.caller)).toThrow(code('rate_limited'));
+    const { account } = h.service.createAccount('192.0.2.7');
+    for (let i = 0; i < 30; i++) h.service.createUpload({ ...h.caller, account });
+    const third = h.service.createAccount('192.0.2.7').account;
+    expect(() => h.service.createUpload({ ...h.caller, account: third })).toThrow(
+      code('rate_limited'),
+    );
+    h.service.createUpload({ account: third, ip: '192.0.2.7' });
   });
 });
 
@@ -197,14 +206,31 @@ describe('videos', () => {
   it('cleans up expired videos and uploads, but not ones still needed', async () => {
     const old = await finished();
     const uploadId = await h.upload();
+    await h.service.createRender(h.caller, { uploadId, spec: FREE_SPEC, selection: random });
     h.clock.now += 3 * DAY + 1;
     expect(h.service.videoUrl(old)).toBeNull();
-    await h.service.createRender(h.caller, { uploadId, spec: FREE_SPEC, selection: random });
     await h.service.cleanUp();
     expect(await h.storage.exists(videoKey(old.id))).toBe(false);
     expect(await h.storage.exists(uploadKey(old.uploadId))).toBe(false);
     expect(await h.storage.exists(uploadKey(uploadId))).toBe(true);
     const request = { uploadId: old.uploadId, spec: FREE_SPEC, selection: random };
+    await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('not_found'));
+  });
+
+  it('deletes uploads nobody used, and old files that belong to nothing', async () => {
+    const used = await finished();
+    const unused = await h.upload();
+    const files = (key: string) => join(h.dir, 'files', key);
+    const partial = (n: number) => `${uploadKey('upl_x')}.${n}.partial`;
+    for (const key of [partial(1), partial(2), videoKey('ren_x')]) await writeFile(files(key), 'x');
+    const changed = async (key: string, ms: number) => utimes(files(key), ms / 1000, ms / 1000);
+    h.clock.now += 2 * 60 * 60 * 1000 + 1;
+    await changed(partial(2), h.clock.now - 60_000);
+
+    await h.service.cleanUp();
+    expect(await readdir(files('uploads'))).toEqual([used.uploadId, `upl_x.2.partial`].sort());
+    expect(await readdir(files('videos'))).toEqual([`${used.id}.mp4`]);
+    const request = { uploadId: unused, spec: FREE_SPEC, selection: random };
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('not_found'));
   });
 });
