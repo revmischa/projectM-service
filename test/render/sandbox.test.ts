@@ -40,3 +40,15 @@ it('stops what a killed process left running, and nothing else', async () => {
     await sandbox.killOwned(other);
   }
 });
+
+it('limits how big a file can get', async () => {
+  const sandbox = new DockerSandbox({ image, maxFileMb: 1 });
+  const write = (kilobytes: number) =>
+    sandbox.run({
+      argv: ['dd', 'if=/dev/zero', 'of=/tmp/file', 'bs=1024', `count=${kilobytes}`],
+      mounts: [],
+      timeoutMs: 30_000,
+    });
+  expect((await write(1024)).exitCode).toBe(0);
+  expect((await write(1025)).exitCode).not.toBe(0);
+});

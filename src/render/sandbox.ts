@@ -75,6 +75,8 @@ export interface DockerSandboxOptions {
   memoryMb?: number;
   /** Space in /tmp, which uses memory. Anything big belongs in a mount. */
   tmpMb?: number;
+  /** The largest file a tool can write. The longest video in the best quality is about 9 GB. */
+  maxFileMb?: number;
   /** Render with the host's NVIDIA GPU. Needs the NVIDIA container toolkit. */
   gpu?: boolean;
   dockerPath?: string;
@@ -170,6 +172,7 @@ export function dockerArgs(
     '--security-opt=no-new-privileges',
     '--pids-limit=512',
     `--memory=${options.memoryMb ?? 6144}m`,
+    `--ulimit=fsize=${Math.round((options.maxFileMb ?? 12_288) * 1024 * 1024)}`,
     ...(options.cpus ? [`--cpus=${options.cpus}`] : []),
     // Same user as the worker, so it can read and delete what comes out.
     `--user=${process.getuid?.() ?? 65534}:${process.getgid?.() ?? 65534}`,

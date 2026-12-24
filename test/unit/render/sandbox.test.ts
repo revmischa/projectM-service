@@ -22,6 +22,7 @@ describe('dockerArgs', () => {
         '--cap-drop=ALL',
         '--security-opt=no-new-privileges',
         '--env=LIBGL_ALWAYS_SOFTWARE=true',
+        '--ulimit=fsize=12884901888',
       ]),
     );
     expect(args.slice(-2)).toEqual(['tool', '--flag']);

@@ -48,6 +48,12 @@ start, so something has to start it again.
 Not covered: `/health` says nothing about free disk space or payments. A render that hangs is only noticed at
 its time limit, which is hours for long 4K videos.
 
+## Disk space
+
+A 20 minute video in 4K60 can take 9 GB, and twice that in `DATA_DIR/work` while it is being made. The renderer
+can't write a file over 12 GB, but nothing limits all its files together. Use a disk of its own for
+`DATA_DIR`, so that a full one doesn't stop the machine, and set an alert on the free space.
+
 ## Database updates
 
 The database is updated when the service starts. If two copies start together, one does it and the
