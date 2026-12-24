@@ -81,18 +81,28 @@ function setKeys(key, old) {
   drawKeys();
 }
 
-/** One tab at a time, in browsers that can do that. */
-async function exclusively(work) {
-  let started = false;
-  try {
-    return await navigator.locks.request('account', () => {
-      started = true;
-      return work();
-    });
-  } catch (error) {
-    if (started) throw error;
-    return work();
-  }
+/**
+ * One tab at a time, in browsers that can do that. What a tab stores reaches the others a little
+ * later than the lock does, so the lock is kept for a second more. This tab doesn't wait for that.
+ */
+function exclusively(work) {
+  if (!navigator.locks) return work();
+  return new Promise((resolve) => {
+    let done;
+    const start = () => {
+      done ??= work();
+      resolve(done);
+      return done;
+    };
+    navigator.locks
+      .request('account', async () => {
+        await start();
+        await new Promise((release) => setTimeout(release, 1000));
+      })
+      // The work failed, which the caller hears about, or the browser refused the lock.
+      .catch(start)
+      .catch(() => {});
+  });
 }
 
 // API
