@@ -59,6 +59,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       libgl1-mesa-dri libglx-mesa0 libegl1 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/projectm /opt/projectm
+# Tells OpenGL about NVIDIA's driver. The driver comes from the host, but not every host brings this
+# file along, and without it everything is drawn on the CPU.
+COPY nvidia-egl.json /usr/share/glvnd/egl_vendor.d/10_nvidia.json
 ENV GST_PLUGIN_PATH=/opt/projectm/gstreamer \
     HOME=/tmp XDG_RUNTIME_DIR=/tmp \
     GST_GL_API=opengl3 GST_GL_PLATFORM=egl GST_GL_WINDOW=surfaceless

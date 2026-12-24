@@ -105,6 +105,8 @@ describe('renderVideo', () => {
     sandbox.gpu = true;
     await renderVideo(sandbox, input);
     expect(renderCommand()?.argv).toContain('nvh264enc');
+    // Nothing that opens the upload gets near the driver.
+    expect(sandbox.commands.filter(({ gpu }) => gpu)).toEqual([renderCommand()]);
   });
 
   it.each<[string, () => void]>([
