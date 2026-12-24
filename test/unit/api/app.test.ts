@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
 import { fileRoutes, presetFileRoutes } from '../../../src/api/files.ts';
 import { FakePayments } from '../../../src/payments/fake.ts';
-import { videoKey } from '../../../src/storage/storage.ts';
+import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
 import { DAY, harness, id } from '../service/harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
@@ -28,7 +28,8 @@ function start(maxBytesPerDay?: number) {
     clientIp: () => '192.0.2.5',
     log: (message) => logged.push(message),
   });
-  app.route('/', fileRoutes(h.storage, { now: () => h.clock.now, maxBytesPerDay }));
+  const isKnown = (key: string) => h.store.isFileKnown(key);
+  app.route('/', fileRoutes(h.storage, { isKnown, now: () => h.clock.now, maxBytesPerDay }));
   app.route(
     '/',
     payments.routes((purchase) => h.service.addPurchase(purchase)),
@@ -266,6 +267,27 @@ describe('API', () => {
     expect((await call('GET', '/v1/account')).status).toBe(401);
   });
 
+  it('does not keep a file whose upload has been deleted, before or while it arrives', async () => {
+    const send = async (deleted: 'before' | 'during') => {
+      const { id, url } = (await call('POST', '/v1/uploads')).body;
+      const remove = () => call('DELETE', `/v1/uploads/${id}`);
+      if (deleted === 'before') await remove();
+      const body = new ReadableStream({
+        async pull(controller) {
+          controller.enqueue(new TextEncoder().encode('song'));
+          if (deleted === 'during') await remove();
+          controller.close();
+        },
+      });
+      const put = await app.request(url, { method: 'PUT', body, duplex: 'half' } as RequestInit);
+      expect(put.status).toBe(404);
+      expect(await put.json()).toMatchObject({ error: { code: 'not_found' } });
+      expect(await h.storage.exists(uploadKey(id))).toBe(false);
+    };
+    await send('before');
+    await send('during');
+  });
+
   it('searches presets', async () => {
     const { body } = await call('GET', '/v1/presets?category=A,B&search=p1&limit=2&offset=1');
     expect(body.total).toBe(11);
@@ -274,6 +296,17 @@ describe('API', () => {
       thumbnailUrl: `/v1/presets/${id(10)}/thumbnail.jpg`,
     });
     expect(body.presets).toHaveLength(2);
+    const names = async (page: string) =>
+      (await call('GET', `/v1/presets?${page}`)).body.presets.map(
+        ({ name }: { name: string }) => name,
+      );
+    const shuffled = await names('seed=5');
+    expect(shuffled).not.toEqual(await names(''));
+    expect(shuffled.toSorted()).toEqual((await names('')).toSorted());
+    expect([...(await names('seed=5&limit=12')), ...(await names('seed=5&offset=12'))]).toEqual(
+      shuffled,
+    );
+    expect(await names('seed=6')).not.toEqual(shuffled);
     const total = async (query: string) =>
       (await call('GET', `/v1/presets?category=${query}`)).body.total;
     expect([await total('%20a,'), await total('a%20,%20B'), await total('C')]).toEqual([10, 20, 0]);

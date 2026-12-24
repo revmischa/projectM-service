@@ -64,8 +64,12 @@
               </select>
               <input id="search" type="search" placeholder="Search presets" aria-label="Search presets" />
             </div>
-            <div id="presets" class="grid"></div>
-            <button id="more" type="button" class="quiet" hidden>Show more</button>
+            <div class="find">
+              <span id="preset-count" class="hint" role="status"></span>
+              <button id="shuffle" type="button" class="quiet">Shuffle</button>
+              <button id="add-random" type="button" class="quiet">Add a random one</button>
+            </div>
+            <fieldset id="presets" class="grid" aria-label="Presets, arrow keys move between them"></fieldset>
           </div>
           <label class="inline">
             New visual every

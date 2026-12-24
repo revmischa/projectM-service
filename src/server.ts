@@ -77,7 +77,13 @@ export async function startServer(
       '/',
       fake.routes((purchase) => service.addPurchase(purchase)),
     );
-  app.route('/', fileRoutes(storage, { maxBytesPerDay: config.maxDownloadBytesPerDay }));
+  app.route(
+    '/',
+    fileRoutes(storage, {
+      isKnown: (key) => store.isFileKnown(key),
+      maxBytesPerDay: config.maxDownloadBytesPerDay,
+    }),
+  );
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 

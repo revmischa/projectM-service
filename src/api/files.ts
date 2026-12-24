@@ -16,6 +16,8 @@ export const COPIES_PER_DAY = 10;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface FileOptions {
+  /** Whether a file belongs to something that hasn't been deleted. */
+  isKnown: (key: string) => boolean;
   now?: () => number;
   /** All videos together. Sending data can cost more than rendering it. */
   maxBytesPerDay?: number | undefined;
@@ -67,7 +69,7 @@ class Downloads {
 }
 
 /** Stands in for a bucket's signed URLs when files are on the local disk. */
-export function fileRoutes(storage: LocalStorage, options: FileOptions = {}) {
+export function fileRoutes(storage: LocalStorage, options: FileOptions) {
   const now = options.now ?? Date.now;
   const downloads = new Downloads(options.maxBytesPerDay);
   return new Hono()
@@ -75,7 +77,15 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions = {}) {
       const request = storage.verify('PUT', new URL(c.req.url), now());
       if (!request) throw expired();
       if (!c.req.raw.body) throw new ServiceError('invalid_request', 'Send the file as the body');
+      const deleted = () =>
+        new ServiceError('not_found', 'This upload has been deleted. Ask for a new one');
+      if (!options.isKnown(request.key)) throw deleted();
       await storage.receive(request.key, c.req.raw.body, Number(request.extra));
+      // It may have been deleted while the file was arriving.
+      if (!options.isKnown(request.key)) {
+        await storage.delete(request.key);
+        throw deleted();
+      }
       return c.body(null, 204);
     })
     .get('/files/*', async (c) => {
