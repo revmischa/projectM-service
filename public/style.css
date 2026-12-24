@@ -91,6 +91,7 @@ h1 {
 
 /* Black behind each line, so it can be read over any picture. */
 h1 span,
+.intro,
 #account {
   padding: 0 0.2em;
   background: var(--back);
@@ -98,10 +99,36 @@ h1 span,
   -webkit-box-decoration-break: clone;
 }
 
+.intro,
 #account {
+  align-self: start;
   width: fit-content;
   margin: 0.75rem 0 0;
   padding: 0.35rem 0.75rem;
+}
+
+.example {
+  margin: 1rem 0 0;
+  padding: 0.75rem;
+  background: var(--back);
+}
+
+.example video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+}
+
+.example figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.5rem;
+}
+
+.example figcaption span {
+  flex: 1;
 }
 
 h2 {
@@ -116,6 +143,7 @@ a {
 
 .hint {
   color: var(--dim);
+  text-wrap: pretty;
 }
 
 main {
@@ -124,11 +152,16 @@ main {
   align-items: start;
 }
 
-#message {
+#message,
+#paid {
   margin: 0;
   padding: 0.75rem 1rem;
-  border: 1px solid var(--bad);
+  border: 1px solid var(--text);
   background: var(--back);
+}
+
+#message {
+  border-color: var(--bad);
   color: var(--bad);
 }
 
@@ -151,20 +184,30 @@ footer p {
   margin: 0 0 0.5rem;
 }
 
-/* Leaves room for the picture, which the form covers on a small screen. */
-@media (max-width: 59.99rem) {
-  header {
-    padding-bottom: 12rem;
-  }
-}
-
 @media (min-width: 60rem) {
+  header {
+    display: grid;
+    grid-template-areas:
+      "title example"
+      "intro example"
+      "account example";
+    grid-template-rows: auto auto 1fr;
+    grid-template-columns: minmax(0, 1fr) min(36rem, 42%);
+    column-gap: 1.5rem;
+  }
+
+  .example {
+    grid-area: example;
+    align-self: start;
+  }
+
   main {
     grid-template-columns: 31rem minmax(0, 36rem);
     justify-content: space-between;
   }
 
-  #message {
+  #message,
+  #paid {
     grid-column: 1 / -1;
   }
 
@@ -190,13 +233,18 @@ legend {
 
 .drop {
   display: grid;
-  place-items: center;
+  gap: 0.5rem;
+  place-content: center;
   min-height: 9rem;
   padding: 1rem;
   border: 2px dashed var(--text);
   text-align: center;
   overflow-wrap: anywhere;
   cursor: pointer;
+}
+
+.drop .hint {
+  text-wrap: balance;
 }
 
 .file-name {
@@ -243,6 +291,13 @@ legend {
   border-color: var(--text);
 }
 
+.choices label:has(:disabled) {
+  border-style: dashed;
+  border-color: var(--line);
+  color: var(--dim);
+  cursor: not-allowed;
+}
+
 .choices label:has(:checked) {
   border-color: var(--text);
   background: var(--text);
@@ -261,7 +316,8 @@ legend {
 
 input[type="number"],
 input[type="search"],
-input[type="text"] {
+input[type="text"],
+select {
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--line);
   border-radius: 0;
@@ -280,8 +336,8 @@ input[type="number"] {
 }
 
 input[type="search"] {
-  width: 100%;
-  margin: 0.75rem 0;
+  flex: 1;
+  min-width: 9rem;
 }
 
 button {
@@ -337,8 +393,14 @@ summary {
   min-width: 0;
 }
 
-.credit button {
-  margin-left: 0.25rem;
+.find {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+}
+
+.example button {
   padding: 0.1rem 0.5rem;
 }
 
@@ -410,6 +472,7 @@ summary {
 }
 
 .video {
+  scroll-margin-top: 1rem;
   margin-top: 1.25rem;
 }
 
@@ -417,6 +480,10 @@ summary {
   margin: 0;
   font-size: 0.875rem;
   overflow-wrap: anywhere;
+}
+
+.video p {
+  margin: 0.5rem 0;
 }
 
 .video video {

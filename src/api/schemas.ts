@@ -1,9 +1,16 @@
 import { z } from '@hono/zod-openapi';
 import { type Preset, presetFilterSchema, presetSchema } from '../presets/catalog.ts';
-import { renderSpecSchema } from '../render/spec.ts';
+import { QUALITIES, type Quality, renderSpecSchema } from '../render/spec.ts';
 import { selectionSchema } from '../service/selection.ts';
 import type { RenderService } from '../service/service.ts';
-import type { Render } from '../service/store.ts';
+import type { Account, Render } from '../service/store.ts';
+import {
+  creditCost,
+  FREE,
+  FREE_RENDERS_PER_DAY,
+  MAX_UPLOAD_BYTES,
+  PAID,
+} from '../service/tiers.ts';
 
 export const errorSchema = z
   .object({
@@ -30,6 +37,23 @@ export const accountSchema = z
   })
   .openapi('Account');
 
+export const offerSchema = z
+  .object({
+    creditsForSale: z.boolean(),
+    newAccount: accountSchema.pick({ credits: true, freeRendersLeft: true }).openapi({
+      description: 'What an account made from your address would start with',
+    }),
+    prices: z
+      .array(renderSpecSchema.pick({ quality: true, fps: true }).extend({ credits: z.number() }))
+      .openapi({ description: 'What a video costs. 0 is free' }),
+    freeRendersPerDay: z.number().int(),
+    maxSeconds: z
+      .object({ free: z.number(), paid: z.number() })
+      .openapi({ description: 'How long a song can be' }),
+    maxUploadBytes: z.number().int(),
+  })
+  .openapi('Offer');
+
 export const newAccountSchema = z
   .object({
     account: accountSchema,
@@ -47,7 +71,7 @@ export const uploadSchema = z
   .openapi('Upload');
 
 export const createRenderSchema = z
-  .object({
+  .strictObject({
     uploadId: z.string(),
     quality: renderSpecSchema.shape.quality.default('720p'),
     fps: renderSpecSchema.shape.fps.default(30),
@@ -70,7 +94,7 @@ export const checkoutSchema = z
 
 const presetIds = z.array(presetSchema.shape.id).max(500);
 export const retrySchema = z
-  .object({
+  .strictObject({
     keep: presetIds.optional().openapi({ description: 'Keep these, replace the others' }),
     drop: presetIds.optional().openapi({ description: 'Replace these, keep the others' }),
   })
@@ -103,7 +127,7 @@ export const presetViewSchema = presetSchema
   .extend({ thumbnailUrl: z.string() })
   .openapi('Preset');
 
-export const presetQuerySchema = z.object({
+export const presetQuerySchema = z.strictObject({
   category: z.string().optional().openapi({ description: 'One or more, separated by commas' }),
   search: presetFilterSchema.shape.search,
   offset: z.coerce.number().int().min(0).default(0),
@@ -116,6 +140,28 @@ export const toPresetView = ({ path: _, ...preset }: Preset) => ({
 });
 
 const iso = (ms: number) => new Date(ms).toISOString();
+
+export const toAccountView = (service: RenderService, account: Account) => ({
+  ...account,
+  creditsForSale: service.creditsForSale,
+  freeRendersLeft: service.freeRendersLeft(account),
+});
+
+export const toOffer = (service: RenderService, ip: string): z.infer<typeof offerSchema> => ({
+  creditsForSale: service.creditsForSale,
+  newAccount: { credits: service.startingCredits(ip), freeRendersLeft: FREE_RENDERS_PER_DAY },
+  prices: (Object.keys(QUALITIES) as Quality[]).flatMap((quality) =>
+    ([30, 60] as const).map((fps) => ({ quality, fps, credits: creditCost({ quality, fps }) })),
+  ),
+  freeRendersPerDay: FREE_RENDERS_PER_DAY,
+  maxSeconds: { free: FREE.maxDurationSeconds, paid: PAID.maxDurationSeconds },
+  maxUploadBytes: MAX_UPLOAD_BYTES,
+});
+
+export const toUploadView = (upload: ReturnType<RenderService['createUpload']>) => ({
+  ...upload,
+  expiresAt: iso(upload.expiresAt),
+});
 
 export function toRenderView(service: RenderService, render: Render): z.infer<typeof renderSchema> {
   const { spec } = render;

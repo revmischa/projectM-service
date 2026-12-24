@@ -16,73 +16,193 @@ function show(message) {
   $('message').textContent = message;
 }
 
-// API
+// What this browser remembers. It may not let us, and then the page works until it is closed.
 
-let apiKey = localStorage.getItem('apiKey');
+let forgetful = false;
+
+function read(name) {
+  try {
+    return localStorage.getItem(name);
+  } catch {
+    forgetful = true;
+    return null;
+  }
+}
+
+function write(name, value) {
+  try {
+    if (value) localStorage.setItem(name, value);
+    else localStorage.removeItem(name);
+  } catch {
+    forgetful = true;
+  }
+}
+
+let apiKey = read('apiKey');
+let oldKeys = JSON.parse(read('oldKeys') ?? '[]');
+let songNames = JSON.parse(read('songs') ?? '{}');
+/** The last file that was uploaded, so that it doesn't have to be sent twice. */
+let uploaded = null;
 
 /** The key is the only way to someone's videos and credits, so an old one is never thrown away. */
 function useKey(key) {
-  if (apiKey && apiKey !== key) {
-    const old = JSON.parse(localStorage.getItem('oldKeys') ?? '[]');
-    localStorage.setItem('oldKeys', JSON.stringify([...old, apiKey]));
-  }
-  apiKey = key;
-  localStorage.setItem('apiKey', key);
+  setKeys(
+    key,
+    [...oldKeys, apiKey].filter((old) => old && old !== key),
+  );
 }
+
+function setKeys(key, old) {
+  apiKey = key;
+  oldKeys = old;
+  uploaded = null;
+  write('apiKey', apiKey);
+  write('oldKeys', oldKeys.length > 0 ? JSON.stringify(oldKeys) : null);
+  drawKeys();
+}
+
+// API
+
+/** How far this computer's clock is behind the server's. */
+let clockBehindMs = 0;
 
 async function call(method, path, body, headers = {}, key = apiKey) {
-  const response = await fetch(path, {
-    method,
-    headers: {
-      ...headers,
-      ...(key ? { authorization: `Bearer ${key}` } : {}),
-      ...(body ? { 'content-type': 'application/json' } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  if (response.status === 204) return null;
-  const answer = await response.json();
+  let response;
+  let answer;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: {
+        ...headers,
+        ...(key ? { authorization: `Bearer ${key}` } : {}),
+        ...(body ? { 'content-type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    clockBehindMs = Date.parse(response.headers.get('date')) - Date.now() || 0;
+    if (response.status === 204) return null;
+    answer = await response.json();
+  } catch {
+    throw new Error('We got no answer. Check your connection, then try again');
+  }
   if (response.ok) return answer;
-  throw Object.assign(new Error(answer.error.message), { code: answer.error.code });
+  const { code, message } = answer.error;
+  throw Object.assign(new Error(message), { code, refused: response.status < 500 });
 }
 
-async function signUp() {
-  const created = await call('POST', '/v1/accounts');
-  useKey(created.apiKey);
-  return created.account;
+/** Prices, limits and what a new account gets. The numbers on the page come from here. */
+let offer;
+let account = { credits: 0, freeRendersLeft: 0 };
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+const costOf = (quality, fps = 30) =>
+  offer.prices.find((price) => price.quality === quality && price.fps === fps).credits;
+const canPay = (credits) => credits <= account.credits;
+
+let signingUp = null;
+/** Only once it is needed: the number of new accounts from one address is limited. */
+async function needAccount() {
+  if (apiKey) return;
+  signingUp ??= call('POST', '/v1/accounts');
+  try {
+    useKey((await signingUp).apiKey);
+  } finally {
+    signingUp = null;
+  }
 }
 
-async function signIn() {
-  if (!apiKey) return signUp();
+async function getAccount() {
+  if (!apiKey) {
+    offer = await call('GET', '/v1/offer');
+    return offer.newAccount;
+  }
   try {
     return await call('GET', '/v1/account');
   } catch (error) {
     if (error.code !== 'unauthorized') throw error;
     // Could be our mistake, so don't replace the key without asking.
     const start = el('button', { type: 'button', textContent: 'Start with a new key' });
-    start.onclick = () =>
-      run(start, async () => {
-        await signUp();
-        location.reload();
-      });
+    start.onclick = () => {
+      useKey(null);
+      run(start, begin);
+    };
     $('account').replaceChildren(start);
     throw new Error('We do not know the key in this browser. Try again later, or start over');
   }
 }
 
-async function showAccount(account) {
-  const { credits, creditsOwed, creditsForSale, freeRendersLeft } =
-    account ?? (await call('GET', '/v1/account'));
-  $('key').value = apiKey;
+async function showAccount() {
+  offer ??= await call('GET', '/v1/offer');
+  account = await getAccount();
+  const { credits, creditsOwed, freeRendersLeft } = account;
   const buy = el('button', { type: 'button', className: 'quiet', textContent: 'Buy credits' });
   buy.onclick = () => run(buy, buyCredits);
   $('account').replaceChildren(
-    `Free videos left today: ${freeRendersLeft}. Credits: ${credits}${creditsOwed ? `, owed: ${creditsOwed}` : ''} `,
-    ...(creditsForSale ? [buy] : []),
+    `Free videos left today: ${freeRendersLeft}. `,
+    // Nobody needs to hear about credits they don't have and can't get.
+    ...(credits || creditsOwed || offer.creditsForSale ? [`Credits: ${credits}`] : []),
+    `${creditsOwed ? `, owed: ${creditsOwed}` : ''} `,
+    ...(offer.creditsForSale ? [buy] : []),
   );
+  drawPrices();
+}
+
+function maxMinutes() {
+  const { free, paid } = offer.maxSeconds;
+  const more = offer.creditsForSale || account.credits > 0 ? `, or ${paid / 60} with credits` : '';
+  return `${free / 60} minutes${more}`;
+}
+
+/** Says what everything costs, and takes away what this account has no way to pay for. */
+function drawPrices() {
+  if (!offer) return;
+  const { creditsForSale, maxUploadBytes, freeRendersPerDay } = offer;
+  $('limits').textContent =
+    `Up to ${maxMinutes()}, and ${maxUploadBytes / 1024 / 1024} MB. ` +
+    `${freeRendersPerDay} free videos a day.`;
+  const locked = [];
+  for (const input of document.querySelectorAll('[name="quality"]')) {
+    const cost = costOf(input.value);
+    input.nextElementSibling.textContent = price(cost) || ', free';
+    input.disabled = !creditsForSale && !canPay(cost);
+    if (!input.disabled) continue;
+    locked.push(input.parentElement.textContent.trim().split(',')[0]);
+    if (input.checked) document.querySelector('[name="quality"]').checked = true;
+  }
+  for (const button of document.querySelectorAll('[data-credits]')) {
+    button.hidden = !creditsForSale && !canPay(Number(button.dataset.credits));
+  }
+  const cost = costOf(checked('quality')[0]);
+  $('submit').textContent = `Make the video${price(cost)}`;
+  const hint =
+    locked.length > 0
+      ? `${locked.join(' and ')} ${locked.length > 1 ? 'cost' : 'costs'} more credits than you have, and they are not for sale yet`
+      : canPay(cost)
+        ? ''
+        : tooFew(cost);
+  $('quality-hint').textContent = hint;
+  $('quality-hint').hidden = !hint;
+}
+
+const tooFew = (cost) =>
+  `This costs ${plural(cost, 'credit')} and you have ${account.credits}. ${
+    offer.creditsForSale ? 'Buy some first, at the top of the page' : 'They are not for sale yet'
+  }`;
+
+/** Before anything is sent: the service would only say so after the upload. */
+async function checkBudget(cost) {
+  await showAccount();
+  // What got no answer may have been paid for already.
+  if (unanswered.size > 0) return;
+  if (!canPay(cost)) throw new Error(tooFew(cost));
+  if (cost === 0 && account.freeRendersLeft === 0) {
+    const { freeRendersPerDay } = offer;
+    throw new Error(`You get ${freeRendersPerDay} free videos a day. Try again tomorrow`);
+  }
 }
 
 async function buyCredits() {
+  await needAccount();
   const { url } = await call('POST', '/v1/checkout');
   location.href = url;
 }
@@ -145,7 +265,8 @@ function presetCard(preset) {
 
 async function loadPresets(offset) {
   const search = ++searches;
-  const query = new URLSearchParams({ search: $('search').value, offset, limit: PAGE });
+  const filter = { category: $('category').value, search: $('search').value };
+  const query = new URLSearchParams({ ...filter, offset, limit: PAGE });
   const { total, presets } = await call('GET', `/v1/presets?${query}`);
   // A slower answer to an older search must not replace this one.
   if (search !== searches) return;
@@ -169,8 +290,6 @@ function selection() {
 
 // Making a video
 
-const songNames = JSON.parse(localStorage.getItem('songs') ?? '{}');
-
 /** Uploads with progress, which fetch can't report. */
 function put(url, file, onProgress) {
   return new Promise((resolve, reject) => {
@@ -191,28 +310,48 @@ async function submit() {
   if (!file) throw new Error('Choose a song first');
   const presets = selection();
   const button = $('submit');
-  const label = button.textContent;
   try {
-    const upload = await call('POST', '/v1/uploads');
-    await put(upload.url, file, (share) => {
-      button.textContent = `Uploading, ${Math.round(share * 100)}%`;
-    });
-    songNames[upload.id] = file.name;
-    localStorage.setItem('songs', JSON.stringify(songNames));
+    offer ??= await call('GET', '/v1/offer');
+    await checkBudget(costOf(checked('quality')[0]));
+    await needAccount();
+    if (uploaded?.file !== file) {
+      const { id, url } = await call('POST', '/v1/uploads');
+      await put(url, file, (share) => {
+        button.textContent = `Uploading, ${Math.round(share * 100)}%`;
+      });
+      uploaded = { file, id };
+      songNames[id] = file.name;
+      write('songs', JSON.stringify(songNames));
+    }
     await start('/v1/renders', {
-      uploadId: upload.id,
+      uploadId: uploaded.id,
       quality: checked('quality')[0],
       presetSeconds: Number($('seconds').value),
       presets,
     });
+  } catch (error) {
+    // Uploads are deleted after a while. The next try sends it again.
+    if (error.code === 'not_found' || error.code === 'upload_missing') uploaded = null;
+    throw error;
   } finally {
-    button.textContent = label;
+    drawPrices();
   }
 }
 
+/** Idempotency keys of requests that got no answer. They may have worked, and cost credits. */
+const unanswered = new Map();
+
 async function start(path, body) {
-  const render = await call('POST', path, body, { 'idempotency-key': crypto.randomUUID() });
-  addVideo(render, true);
+  const request = JSON.stringify([path, body]);
+  const key = unanswered.get(request) ?? crypto.randomUUID();
+  unanswered.set(request, key);
+  try {
+    addVideo(await call('POST', path, body, { 'idempotency-key': key }), true);
+    unanswered.delete(request);
+  } catch (error) {
+    if (error.refused) unanswered.delete(request);
+    throw error;
+  }
   await showAccount();
 }
 
@@ -221,43 +360,86 @@ async function start(path, body) {
 const clock = (seconds) =>
   `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
+const price = (credits) => (credits ? `, ${plural(credits, 'credit')}` : '');
+const isWorking = ({ status }) => status === 'queued' || status === 'rendering';
+
 function statusText({ status, queuePosition, error, videoUrl, expiresAt }) {
   if (status === 'queued') return queuePosition ? `${queuePosition} ahead in line` : 'Up next';
   if (status === 'rendering') return 'Rendering. This takes about as long as the song';
+  if (error?.code === 'audio_too_long') {
+    return `The song is too long. It can be up to ${maxMinutes()}`;
+  }
   if (status === 'failed') return error.message;
   return videoUrl ? `Kept until ${new Date(expiresAt).toLocaleString()}` : 'Deleted';
 }
 
 function addVideo(render, first) {
-  const card = el('article', { className: 'video' });
+  const card = el('article', { className: 'video', tabIndex: -1 });
   if (first) $('videos').prepend(card);
   else $('videos').append(card);
   $('made').hidden = false;
   drawVideo(card, render);
+  // On a small screen it is below the form, and has to have room for the video.
+  if (first) card.scrollIntoView({ block: innerWidth < 960 ? 'start' : 'nearest' });
+}
+
+/** Counts up while a video is made. By the server's clock, since this one may be wrong. */
+setInterval(() => {
+  for (const time of document.querySelectorAll('time[data-since]')) {
+    const seconds = (Date.now() + clockBehindMs - Number(time.dataset.since)) / 1000;
+    time.textContent = clock(Math.max(0, seconds));
+  }
+}, 1000);
+
+function progress(render) {
+  const time = el('time', { textContent: '0:00' });
+  time.dataset.since = Date.parse(render.createdAt);
+  const leave = forgetful
+    ? 'Keep this page open.'
+    : 'You can close this page. The video will be here when you come back.';
+  return [el('progress'), el('p', { className: 'hint' }, time, ` since you asked. ${leave}`)];
 }
 
 function drawVideo(card, render) {
   const name = songNames[render.uploadId] ?? 'Song';
-  const working = render.status === 'queued' || render.status === 'rendering';
+  const working = isWorking(render);
+  const hint = el('p', { className: 'hint', textContent: statusText(render) });
+  const focused = card.contains(document.activeElement);
   card.replaceChildren(
     el('h3', { textContent: `${name}, ${render.quality}` }),
-    el('p', { className: 'hint', textContent: statusText(render) }),
-    ...(working ? [el('progress')] : []),
+    hint,
+    ...(working ? progress(render) : []),
     ...(render.status === 'queued' ? [cancelButton(render)] : []),
     ...(render.videoUrl ? finished(card, render) : []),
   );
-  if (render.status === 'failed') card.append(retryButton(render, 'Try other visuals', () => ({})));
-  if (working) setTimeout(() => poll(card, render), FIRST_POLL_MS);
+  if (render.status === 'failed') {
+    const label = `Try other visuals${price(render.credits)}`;
+    const badFile = ['bad_audio', 'audio_too_long'].includes(render.error.code);
+    card.append(badFile ? otherFileButton() : retryButton(render, label, () => ({})));
+  }
+  // What had the focus is gone. Without this, the next Tab starts at the top of the page.
+  if (focused) card.focus();
+  if (working) watch(card, hint, render);
 }
 
-async function poll(card, render) {
-  try {
-    drawVideo(card, await call('GET', `/v1/renders/${render.id}`));
-    if (!card.querySelector('progress')) await showAccount();
-  } catch {
-    // Probably a dropped connection. Keep trying, but slower.
-    setTimeout(() => poll(card, render), FIRST_POLL_MS * 5);
+/** Draws the card again only when the status changes, so that Cancel keeps the focus. */
+async function watch(card, hint, render) {
+  let now = render;
+  let wait = FIRST_POLL_MS;
+  while (now.status === render.status) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    if (!card.isConnected) return;
+    try {
+      now = await call('GET', `/v1/renders/${render.id}`);
+      hint.textContent = statusText(now);
+      wait = FIRST_POLL_MS;
+    } catch {
+      // Probably a dropped connection. Keep trying, but slower.
+      wait = FIRST_POLL_MS * 5;
+    }
   }
+  drawVideo(card, now);
+  if (!isWorking(now)) await showAccount().catch(() => {});
 }
 
 function cancelButton(render) {
@@ -267,18 +449,61 @@ function cancelButton(render) {
   return button;
 }
 
+function otherFileButton() {
+  const button = el('button', { type: 'button', textContent: 'Choose another file' });
+  button.onclick = () => {
+    $('form').scrollIntoView();
+    $('file').click();
+  };
+  return button;
+}
+
 function retryButton(render, textContent, choose) {
   const button = el('button', { type: 'button', textContent });
-  button.onclick = () => run(button, () => start(`/v1/renders/${render.id}/retry`, choose()));
+  button.onclick = () =>
+    run(button, async () => {
+      await checkBudget(render.credits);
+      await start(`/v1/renders/${render.id}/retry`, choose());
+    });
   return button;
+}
+
+/** Links work for an hour, and the page can be open for longer. */
+async function freshUrl(card, render) {
+  const now = await call('GET', `/v1/renders/${render.id}`);
+  if (now.videoUrl) return now.videoUrl;
+  drawVideo(card, now);
+  throw new Error('This video has been deleted');
 }
 
 function finished(card, render) {
   const video = el('video', { src: render.videoUrl, controls: true, preload: 'metadata' });
+  let renewedAt = 0;
+  video.onerror = () => {
+    // Or a video that is really broken would be loaded forever.
+    if (Date.now() - renewedAt < 60_000) return;
+    renewedAt = Date.now();
+    const { currentTime, paused } = video;
+    freshUrl(card, render).then(
+      (url) => {
+        video.src = url;
+        video.currentTime = currentTime;
+        if (!paused) video.play().catch(() => {});
+      },
+      (error) => show(error.message),
+    );
+  };
   follow(video, render.presets);
   const rows = render.presets.map((preset) => {
     const keep = el('input', { type: 'checkbox', checked: true });
     keep.setAttribute('aria-label', `Keep ${preset.name}`);
+    keep.onchange = () => {
+      // A preset is replaced everywhere it is shown.
+      for (const other of rows) {
+        if (other.preset.id === preset.id) other.keep.checked = keep.checked;
+      }
+      retry.textContent = label();
+    };
     const jump = el('button', { type: 'button', textContent: preset.name ?? 'Removed preset' });
     jump.onclick = () => {
       video.currentTime = preset.startSeconds;
@@ -290,23 +515,28 @@ function finished(card, render) {
     const drop = rows.filter(({ keep }) => !keep.checked).map(({ preset }) => preset.id);
     return drop.length > 0 ? { drop } : {};
   };
-  const retry = retryButton(render, 'Replace all visuals', choose);
-  for (const { keep } of rows) {
-    keep.onchange = () => {
-      retry.textContent = choose().drop ? 'Replace the unticked ones' : 'Replace all visuals';
-    };
-  }
+  const label = () =>
+    `${choose().drop ? 'Replace the unticked ones' : 'Replace all visuals'}${price(render.credits)}`;
+  const retry = retryButton(render, label(), choose);
 
-  const better = Object.entries({ '1080p': '1080p, 1 credit', '4k': '4K, 3 credits' })
+  const better = Object.entries({ '1080p': '1080p', '4k': '4K' })
     .filter(([quality]) => render.quality !== '4k' && quality !== render.quality)
-    .map(([quality, textContent]) => {
+    .map(([quality, name]) => {
+      const cost = costOf(quality);
+      const textContent = `${name}${price(cost)}`;
       const button = el('button', { type: 'button', className: 'quiet', textContent });
+      button.dataset.credits = cost;
+      button.hidden = !offer.creditsForSale && !canPay(cost);
       button.title = 'Looks alike, but not identical';
       const body = {
         ...{ uploadId: render.uploadId, quality, presetSeconds: render.presetSeconds },
         presets: { mode: 'list', ids: render.presets.map(({ id }) => id) },
       };
-      button.onclick = () => run(button, () => start('/v1/renders', body));
+      button.onclick = () =>
+        run(button, async () => {
+          await checkBudget(cost);
+          await start('/v1/renders', body);
+        });
       return button;
     });
 
@@ -318,6 +548,12 @@ function finished(card, render) {
       $('made').hidden = $('videos').children.length === 0;
     });
   const download = el('a', { href: render.videoUrl, download: '', textContent: 'Download' });
+  download.onclick = (event) => {
+    event.preventDefault();
+    run(download, async () => {
+      el('a', { href: await freshUrl(card, render), download: '' }).click();
+    });
+  };
   return [
     video,
     el('p', {}, download),
@@ -329,69 +565,138 @@ function finished(card, render) {
 
 // Key and data
 
+async function switchKey(key) {
+  await call('GET', '/v1/account', undefined, {}, key);
+  useKey(key);
+  await begin();
+}
+
+function drawKeys() {
+  $('key').value = apiKey ?? '';
+  $('has-key').hidden = !apiKey;
+  $('no-key').hidden = Boolean(apiKey);
+  $('delete').hidden = !apiKey && oldKeys.length === 0;
+  $('forgetful').hidden = !(forgetful && apiKey);
+  if (forgetful && apiKey) $('key-details').open = true;
+  $('has-old-keys').hidden = oldKeys.length === 0;
+  $('old-keys').replaceChildren(
+    ...oldKeys.map((key) => {
+      const input = el('input', { type: 'text', readOnly: true, value: key });
+      input.setAttribute('aria-label', 'Earlier key');
+      const use = el('button', { type: 'button', className: 'quiet', textContent: 'Switch to it' });
+      use.onclick = () => run(use, () => switchKey(key));
+      return el('div', { className: 'key' }, input, use);
+    }),
+  );
+}
+
 $('copy-key').onclick = () => run($('copy-key'), () => navigator.clipboard.writeText(apiKey));
 $('key-form').onsubmit = (event) => {
   event.preventDefault();
   run($('use-key'), async () => {
-    const key = $('other-key').value.trim();
-    await call('GET', '/v1/account', undefined, {}, key);
-    useKey(key);
-    location.reload();
+    await switchKey($('other-key').value.trim());
+    $('other-key').value = '';
   });
 };
 $('delete-all').onclick = () => {
-  if ($('delete-all').textContent === 'Delete everything') {
-    $('delete-all').textContent = 'Really delete all videos, credits and the key?';
+  const label = 'Delete everything';
+  if ($('delete-all').textContent === label) {
+    const others = oldKeys.length > 0 ? ', also of your earlier keys' : '';
+    $('delete-all').textContent = `Really delete all videos, credits and the key${others}?`;
     return;
   }
   run($('delete-all'), async () => {
-    await call('DELETE', '/v1/account');
-    localStorage.removeItem('apiKey');
-    localStorage.removeItem('songs');
-    location.reload();
+    $('delete-all').textContent = label;
+    try {
+      for (const key of [apiKey, ...oldKeys].filter(Boolean)) {
+        await call('DELETE', '/v1/account', undefined, {}, key).catch((error) => {
+          // Deleted before.
+          if (error.code !== 'unauthorized') throw error;
+        });
+        const left = oldKeys.filter((old) => old !== key);
+        setKeys(key === apiKey ? null : apiKey, left);
+      }
+      songNames = {};
+      write('songs', null);
+    } finally {
+      await begin();
+    }
   });
 };
 
 // Page
 
 function showFile() {
+  const [file] = $('file').files;
+  show('');
+  if (offer && file?.size > offer.maxUploadBytes) {
+    $('file').value = '';
+    const most = offer.maxUploadBytes / 1024 / 1024;
+    show(`${file.name} is too big. Choose another file, of up to ${most} MB`);
+  }
   $('file-name').textContent = $('file').files[0]?.name ?? 'Choose a song, or drop it here';
 }
 
-async function begin() {
-  const account = await signIn();
-  await showAccount(account);
-  const [{ categories }, { renders }] = await Promise.all([
-    call('GET', '/v1/preset-categories'),
-    call('GET', '/v1/renders'),
-  ]);
-  $('categories').append(
+async function showCategories() {
+  const { categories } = await call('GET', '/v1/preset-categories');
+  $('categories').replaceChildren(
     ...categories.map(({ name }) =>
       el('label', {}, el('input', { type: 'checkbox', name: 'category', value: name }), ` ${name}`),
     ),
   );
+  $('category').append(...categories.map(({ name }) => el('option', { textContent: name })));
+}
+
+/** The provider tells us about a payment on its own, which can take a few seconds. */
+async function welcomeBack() {
+  if (!new URLSearchParams(location.search).has('paid')) return;
+  history.replaceState(null, '', '/');
+  $('paid').hidden = false;
+  const before = account.credits;
+  for (const wait of [2, 3, 5, 10, 20]) {
+    await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+    await showAccount().catch(() => {});
+    if (account.credits !== before) return;
+  }
+}
+
+/** Shows what belongs to the current key, or what a new one would get. */
+async function begin() {
+  drawKeys();
+  $('videos').replaceChildren();
+  $('made').hidden = true;
+  await showAccount();
+  if (!apiKey) return;
+  const { renders } = await call('GET', '/v1/renders');
   for (const render of renders) {
     if (render.status !== 'done' || render.videoUrl) addVideo(render, false);
   }
 }
 
 $('file').onchange = showFile;
-$('drop').ondragover = (event) => {
-  event.preventDefault();
-  $('drop').classList.add('over');
-  reveal(true);
+
+// Anywhere on the page, since the browser would open a file that misses the box.
+const dragsFile = ({ dataTransfer }) => dataTransfer?.types.includes('Files');
+const dragged = (on) => {
+  $('drop').classList.toggle('over', on);
+  reveal(on);
 };
-const dragEnded = () => {
-  $('drop').classList.remove('over');
-  reveal(false);
-};
-$('drop').ondragleave = dragEnded;
-$('drop').ondrop = (event) => {
+addEventListener('dragover', (event) => {
+  if (!dragsFile(event)) return;
   event.preventDefault();
-  dragEnded();
-  if (event.dataTransfer.files.length > 0) $('file').files = event.dataTransfer.files;
+  dragged(true);
+});
+addEventListener('dragleave', ({ relatedTarget }) => {
+  if (!relatedTarget) dragged(false);
+});
+addEventListener('drop', (event) => {
+  if (!dragsFile(event)) return;
+  event.preventDefault();
+  dragged(false);
+  $('file').files = event.dataTransfer.files;
   showFile();
-};
+});
+
 for (const input of document.querySelectorAll('[name="mode"]')) {
   input.onchange = () => {
     const own = checked('mode')[0] === 'list';
@@ -408,9 +713,13 @@ $('search').oninput = () => {
 $('search').onkeydown = (event) => {
   if (event.key === 'Enter') event.preventDefault();
 };
+$('category').onchange = () => run($('more'), () => loadPresets(0));
+for (const input of document.querySelectorAll('[name="quality"]')) {
+  input.onchange = () => drawPrices();
+}
 $('more').onclick = () => run($('more'), () => loadPresets(shownPresets));
 $('form').onsubmit = (event) => {
   event.preventDefault();
   run($('submit'), submit);
 };
-run($('submit'), begin);
+run($('submit'), () => Promise.all([showCategories(), begin()])).then(welcomeBack);

@@ -19,6 +19,9 @@ PAYMENTS=fake pnpm start
 
 Then open http://localhost:8080.
 
+The preset picker shows no pictures until `pnpm presets:screen` has made them, see
+[Presets](#presets). Everything else works without.
+
 The website uses the same API as everyone else. `/openapi.json` describes it, and `/llms.txt` is a
 short guide for agents. Making a video takes four requests:
 
@@ -55,10 +58,19 @@ stripe listen --forward-to localhost:8080/webhooks/payments   # prints the webho
 PAYMENTS=stripe STRIPE_SECRET_KEY=sk_test_... STRIPE_WEBHOOK_SECRET=whsec_... pnpm start
 ```
 
-When deployed, the webhook needs the events `checkout.session.completed`,
-`checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created` and
-`charge.dispute.closed`. A refund or a dispute takes the credits back, and returns them if the dispute is
-won. If they were already spent, the account owes them, and the next credits pay for that first.
+`PAYMENTS=fake` only starts with a `PUBLIC_URL` on localhost.
+
+When deployed, the webhook needs these events:
+
+- `checkout.session.completed` and `checkout.session.async_payment_succeeded`
+- `refund.created`, `refund.updated` and `refund.failed`
+- `charge.dispute.created`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated` and
+  `charge.dispute.closed`
+
+A refund or a dispute takes the credits back, and returns them if the refund fails or the dispute is won. If
+they were already spent, the account owes them, and the next credits pay for that first. An inquiry changes
+nothing unless it becomes a dispute. The events can arrive in any order. The Stripe account may sell other
+things too: their refunds and disputes are remembered for 30 days and change nothing.
 
 ### Previews
 
@@ -70,8 +82,10 @@ set these as well when it runs on a public address:
 - `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart.
 - `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to
   tell people apart, and it is only safe if nobody can go around those proxies.
-- `MAX_RENDERS_PER_DAY` limits everyone's videos together. Rendering one again because it came out
-  black or frozen counts again.
+- `MAX_RENDERS_PER_DAY` and `MAX_RENDERS_PER_MONTH` limit everyone's videos together, in any 24 hours and
+  in a calendar month in UTC. Rendering one again because it came out black or frozen counts again. Neither
+  is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
+  came out black fails and is refunded.
 - `MAX_DOWNLOAD_GB_PER_DAY` limits everyone's downloads together. A single video can be downloaded 10
   times a day.
 
@@ -109,7 +123,8 @@ takes over, written in the code of the preset it is showing.
 
 The rest of the page is black and white, so all color comes from the visuals.
 
-`pnpm backdrop <preset id> ...` renders the loops in `public/backdrop/` from other presets. A test fails
+`pnpm backdrop <preset id> ...` renders the loops in `public/backdrop/` from other presets. They are
+also the example at the top of the page. A test fails
 if one of them is in `presets/removed.json`.
 
 The font is [Martian Mono](https://github.com/evilmartians/mono), under the SIL Open Font License.

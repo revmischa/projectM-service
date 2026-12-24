@@ -4,6 +4,7 @@ const STATUS = {
   insufficient_credits: 402,
   not_found: 404,
   conflict: 409,
+  idempotency_key_reused: 409,
   upload_missing: 409,
   upload_too_large: 413,
   rate_limited: 429,

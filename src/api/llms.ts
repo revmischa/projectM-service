@@ -1,4 +1,6 @@
 import { CREDIT_PACK } from '../payments/payments.ts';
+import type { Quality } from '../render/spec.ts';
+import { LINK_MS, type RenderService } from '../service/service.ts';
 import {
   creditCost,
   FREE,
@@ -6,28 +8,40 @@ import {
   MAX_UPLOAD_BYTES,
   PAID,
 } from '../service/tiers.ts';
+import { COPIES_PER_DAY } from './files.ts';
 
 const minutes = (seconds: number) => `${seconds / 60} minutes`;
-const cost = (quality: '1080p' | '4k') => creditCost({ quality, fps: 30 });
+const credits = (count: number) => `${count} credit${count === 1 ? '' : 's'}`;
+const cost = (quality: Quality, fps: 30 | 60) => credits(creditCost({ quality, fps }));
+const linkTime = minutes(LINK_MS / 1000);
 
-export const llmsTxt = `# projectM service
+const checkout = `- \`POST /v1/checkout\` returns a page where a person can buy ${CREDIT_PACK.credits} credits for $${CREDIT_PACK.usdCents / 100}. Ask before buying.`;
+const notForSale =
+  '- Credits are not for sale at the moment. `GET /v1/account` says how many you have.';
+
+export const llmsTxt = ({
+  creditsForSale,
+}: Pick<RenderService, 'creditsForSale'>) => `# projectM service
 
 > Turns an audio file into a projectM (Milkdrop) music visualization video, as MP4.
 
 The full API is described in [/openapi.json](/openapi.json). The same things are available as MCP
 tools at \`/mcp\` (streamable HTTP, same bearer token).
 
+Send JSON with \`Content-Type: application/json\`. Anything we don't know in it is an error.
+
 ## Make a video
 
 1. \`POST /v1/accounts\` returns \`apiKey\`. Keep it, and send it as \`Authorization: Bearer <key>\`.
 2. \`POST /v1/uploads\` returns \`id\` and \`url\`. \`PUT\` the audio file to \`url\` as the raw body.
-   Up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB, any common format.
+   Up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB, any common format. The link works for ${linkTime}.
 3. \`POST /v1/renders\` with \`{"uploadId": "..."}\` returns a render.
 4. \`GET /v1/renders/{id}\` every 5 seconds until \`status\` is \`done\` or \`failed\`. It takes about as
-   long as the song. Then download \`videoUrl\`.
+   long as the song. Then download \`videoUrl\`. That link works for
+   ${linkTime}. Get the render again for a new one.
 
 Send an \`Idempotency-Key\` header when starting a render, so that repeating a request that timed out
-doesn't make or charge for a second one.
+doesn't make or charge for a second one. Use a new key for every new request.
 
 ## Choose presets
 
@@ -50,7 +64,9 @@ A preset is one visual style. Results vary a lot, so expect to try a few times.
 ## Limits
 
 - Free: 720p at 30 fps, up to ${minutes(FREE.maxDurationSeconds)}, ${FREE_RENDERS_PER_DAY} a day.
-- With credits: 1080p for ${cost('1080p')}, 4k for ${cost('4k')}, up to ${minutes(PAID.maxDurationSeconds)}. Failed renders are refunded.
-- \`POST /v1/checkout\` returns a page where a person can buy ${CREDIT_PACK.credits} credits for $${CREDIT_PACK.usdCents / 100}. Ask before buying.
+- With credits: 720p at 60 fps for ${cost('720p', 60)}, 1080p for ${cost('1080p', 30)}, 4k for ${cost('4k', 30)}, each
+  up to ${minutes(PAID.maxDurationSeconds)}. Failed renders are refunded.
+${creditsForSale ? checkout : notForSale}
+- A video can be downloaded ${COPIES_PER_DAY} times a day.
 - Errors look like \`{"error": {"code": "...", "message": "..."}}\`. The message says what to do.
 `;

@@ -45,6 +45,8 @@ export interface NewRender
   > {
   ip: string;
   idempotencyKey: string | null;
+  /** Tells whether a request with the same key asks for the same thing. */
+  requestHash: string;
 }
 
 export interface RenderFailure {
@@ -59,7 +61,7 @@ const BUSY_TIMEOUT_MS = 5000;
  * before this one keeps running for a moment during a deploy, so a migration may
  * only add things, and new columns are nullable or have a default.
  */
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `CREATE TABLE accounts (
      id TEXT PRIMARY KEY,
      key_hash TEXT NOT NULL UNIQUE,
@@ -124,6 +126,48 @@ const MIGRATIONS = [
   `ALTER TABLE renders ADD COLUMN owner TEXT;
    ALTER TABLE renders ADD COLUMN lease_until INTEGER;
    UPDATE renders SET owner = '', lease_until = 0 WHERE status = 'rendering';`,
+  // Each time something was rendered, for the limits on that. Replaces renders.tries, which
+  // didn't say when. The ones so far get the best guess.
+  `CREATE TABLE render_tries (
+     id INTEGER PRIMARY KEY,
+     render_id TEXT NOT NULL REFERENCES renders (id),
+     started_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX render_tries_by_time ON render_tries (started_at);
+   CREATE INDEX render_tries_by_render ON render_tries (render_id);
+   WITH RECURSIVE numbers (n) AS (
+     SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < (SELECT max(tries) FROM renders)
+   )
+   INSERT INTO render_tries (render_id, started_at)
+     SELECT renders.id, coalesce(finished_at, created_at) FROM renders JOIN numbers ON n <= tries;`,
+  // Each refund and dispute on its own, also ones of payments we don't know (yet). They replace
+  // purchases.refunded and purchases.disputed, which still count for what is in there.
+  `ALTER TABLE purchases ADD COLUMN amount INTEGER NOT NULL DEFAULT 500;
+   CREATE TABLE refunds (
+     id TEXT PRIMARY KEY,
+     payment TEXT NOT NULL,
+     amount INTEGER NOT NULL,
+     failed INTEGER NOT NULL,
+     heard_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX refunds_by_payment ON refunds (payment);
+   CREATE TABLE disputes (
+     id TEXT PRIMARY KEY,
+     payment TEXT NOT NULL,
+     held INTEGER NOT NULL,
+     -- When the provider says that this was so.
+     at INTEGER NOT NULL,
+     heard_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX disputes_by_payment ON disputes (payment);
+   -- Payment pages that may still be open.
+   CREATE TABLE checkouts (
+     id TEXT PRIMARY KEY,
+     account_id TEXT NOT NULL REFERENCES accounts (id),
+     created_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX checkouts_by_account ON checkouts (account_id);`,
+  `ALTER TABLE renders ADD COLUMN request_hash TEXT;`,
 ];
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
@@ -160,16 +204,21 @@ export class Store {
   /**
    * The file remembers this mode, so it is only switched once. SQLite doesn't wait
    * for others while switching, so two processes creating a database need the loop.
+   * Where WAL doesn't work, SQLite may also just stay in the old mode without an error.
    */
   #useWal(): void {
     const deadline = Date.now() + BUSY_TIMEOUT_MS;
     while (this.#get('PRAGMA journal_mode')?.journal_mode !== 'wal') {
+      let failure: unknown;
       try {
-        this.#db.exec('PRAGMA journal_mode = WAL');
+        if (this.#get('PRAGMA journal_mode = WAL')?.journal_mode === 'wal') return;
       } catch (error) {
-        if (Date.now() > deadline) throw error;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        failure = error;
       }
+      if (Date.now() > deadline) {
+        throw failure ?? new Error('The database needs WAL, which does not work on this disk');
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
     }
   }
 
@@ -247,10 +296,17 @@ export class Store {
     }
   }
 
-  /** Makes the key useless and returns the files that have to go. */
-  closeAccount(id: string, now: number): { uploads: string[]; videos: string[] } {
+  isClosed(id: string): boolean {
+    return this.#count('accounts WHERE id = ? AND key_hash = ?', id, closedKey(id)) > 0;
+  }
+
+  /** Makes the key useless and returns the files and payment pages that have to go. */
+  closeAccount(
+    id: string,
+    now: number,
+  ): { uploads: string[]; videos: string[]; checkouts: string[] } {
     return this.transaction(() => {
-      this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', `closed:${id}`, id);
+      this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', closedKey(id), id);
       this.#run('UPDATE renders SET idempotency_key = NULL WHERE account_id = ?', id);
       const uploads = this.#all(
         'UPDATE uploads SET deleted_at = ? WHERE account_id = ? AND deleted_at IS NULL RETURNING id',
@@ -260,8 +316,9 @@ export class Store {
         'UPDATE renders SET expires_at = NULL WHERE account_id = ? AND expires_at IS NOT NULL RETURNING id',
         id,
       );
+      const checkouts = this.#all('DELETE FROM checkouts WHERE account_id = ? RETURNING id', id);
       const ids = (rows: Row[]) => rows.map((row) => String(row.id));
-      return { uploads: ids(uploads), videos: ids(videos) };
+      return { uploads: ids(uploads), videos: ids(videos), checkouts: ids(checkouts) };
     });
   }
 
@@ -292,68 +349,108 @@ export class Store {
 
   // Purchases
 
-  addPurchase({ accountId, credits, reference, payment }: Purchase, now: number): boolean {
+  addPurchase({ accountId, credits, amount, reference, payment }: Purchase, now: number): boolean {
     return this.transaction(() => {
       if (!this.addCredits(accountId, credits, reference, now)) return false;
       this.#run(
-        'INSERT INTO purchases (payment, account_id, credits) VALUES (?, ?, ?)',
-        ...[payment, accountId, credits],
+        'INSERT INTO purchases (payment, account_id, credits, amount) VALUES (?, ?, ?, ?)',
+        ...[payment, accountId, credits, amount],
       );
+      // Messages come in any order, so it may have been refunded or disputed already.
+      this.#takeCredits(accountId, this.#returned(payment), `returned:${payment}`, now);
       return true;
     });
   }
 
-  hasPurchase(payment: string): boolean {
-    return this.#count('purchases WHERE payment = ?', payment) > 0;
-  }
-
-  refundPurchase(event: PaymentEvent & { type: 'refund' }, now: number): boolean {
-    // Rounded up, or many small refunds would leave credits behind. Refunds only ever grow, so a
-    // smaller number is an old message.
-    return this.#returnCredits(event, now, () =>
-      this.#run(
-        'UPDATE purchases SET refunded = max(refunded, ceil(credits * ? - 1e-9)) WHERE payment = ?',
-        ...[event.share, event.payment],
-      ),
-    );
-  }
-
-  disputePurchase(event: PaymentEvent & { type: 'dispute' }, now: number): boolean {
-    return this.#returnCredits(event, now, () =>
-      this.#run(
-        'UPDATE purchases SET disputed = ?, disputed_at = ? WHERE payment = ? AND disputed_at <= ?',
-        ...[Number(event.held), event.at, event.payment, event.at],
-      ),
-    );
-  }
-
-  /** Applies a change to a purchase, then takes or gives back the difference in credits. */
-  #returnCredits(event: { id: string; payment: string }, now: number, change: () => void): boolean {
-    const read = () => {
-      const row = this.#get(
-        `SELECT account_id, CASE WHEN disputed THEN credits ELSE refunded END AS returned
-         FROM purchases WHERE payment = ?`,
-        event.payment,
-      );
-      return { accountId: String(row?.account_id), returned: Number(row?.returned) };
-    };
+  /**
+   * Remembers a refund or dispute, then takes or gives back the difference in credits. One of an
+   * unknown payment waits for its purchase, until `forgetUnknownPayments`.
+   */
+  returnPayment(event: PaymentEvent & { type: 'refund' | 'dispute' }, now: number): boolean {
     return this.transaction(() => {
-      const { accountId, returned } = read();
-      change();
-      const taken = read().returned - returned;
-      const reference = `payment:${event.id}`;
-      if (taken <= 0) return taken < 0 && this.addCredits(accountId, -taken, reference, now);
-      this.#run(
-        'INSERT INTO credit_entries (reference, account_id, amount, created_at) VALUES (?, ?, ?, ?)',
-        ...[reference, accountId, -taken, now],
-      );
-      this.#run(
-        `UPDATE accounts SET credits = max(0, credits - ?),
-           credits_owed = credits_owed + max(0, ? - credits) WHERE id = ?`,
-        ...[taken, taken, accountId],
-      );
-      return true;
+      const { payment } = event;
+      const before = this.#returned(payment);
+      if (event.type === 'refund') this.#saveRefund(event, now);
+      else this.#saveDispute(event, now);
+      const purchase = this.#get('SELECT account_id FROM purchases WHERE payment = ?', payment);
+      if (!purchase) return false;
+      const taken = this.#returned(payment) - before;
+      return this.#takeCredits(String(purchase.account_id), taken, `payment:${event.id}`, now);
     });
+  }
+
+  #saveRefund(event: PaymentEvent & { type: 'refund' }, now: number): void {
+    this.#run(
+      `INSERT INTO refunds (id, payment, amount, failed, heard_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET failed = max(failed, excluded.failed)`,
+      ...[event.refund, event.payment, event.amount, Number(event.failed), now],
+    );
+  }
+
+  /** An older message changes nothing. In the same second, giving back comes after taking. */
+  #saveDispute(event: PaymentEvent & { type: 'dispute' }, now: number): void {
+    this.#run('UPDATE purchases SET disputed = 0 WHERE payment = ?', event.payment);
+    this.#run(
+      `INSERT INTO disputes (id, payment, held, at, heard_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET held = excluded.held, at = excluded.at
+       WHERE excluded.at > at OR (excluded.at = at AND NOT excluded.held)`,
+      ...[event.dispute, event.payment, Number(event.held), event.at, now],
+    );
+  }
+
+  /**
+   * How many credits of a purchase belong to money that was returned. Rounded up, or many small
+   * refunds would leave credits behind.
+   */
+  #returned(payment: string): number {
+    const row = this.#get(
+      `SELECT CASE
+         WHEN disputed OR EXISTS (SELECT 1 FROM disputes WHERE payment = purchases.payment AND held)
+         THEN credits
+         ELSE min(credits, max(refunded, (credits * (
+           SELECT coalesce(sum(refunds.amount), 0) FROM refunds
+           WHERE refunds.payment = purchases.payment AND NOT failed
+         ) + amount - 1) / amount))
+       END AS returned FROM purchases WHERE payment = ?`,
+      payment,
+    );
+    return Number(row?.returned ?? 0);
+  }
+
+  /** Below zero, the account owes them. A negative number gives them back. */
+  #takeCredits(accountId: string, taken: number, reference: string, now: number): boolean {
+    if (taken <= 0) return taken < 0 && this.addCredits(accountId, -taken, reference, now);
+    this.#run(
+      'INSERT INTO credit_entries (reference, account_id, amount, created_at) VALUES (?, ?, ?, ?)',
+      ...[reference, accountId, -taken, now],
+    );
+    this.#run(
+      `UPDATE accounts SET credits = max(0, credits - ?),
+         credits_owed = credits_owed + max(0, ? - credits) WHERE id = ?`,
+      ...[taken, taken, accountId],
+    );
+    return true;
+  }
+
+  /** Most of these belong to other things that are sold with the same Stripe account. */
+  forgetUnknownPayments(heardBefore: number): void {
+    for (const table of ['refunds', 'disputes']) {
+      this.#run(
+        `DELETE FROM ${table} WHERE heard_at < ? AND payment NOT IN (SELECT payment FROM purchases)`,
+        heardBefore,
+      );
+    }
+  }
+
+  addCheckout(id: string, accountId: string, now: number): void {
+    this.#run(
+      'INSERT INTO checkouts (id, account_id, created_at) VALUES (?, ?, ?)',
+      ...[id, accountId, now],
+    );
+  }
+
+  forgetCheckouts(createdBefore: number): void {
+    this.#run('DELETE FROM checkouts WHERE created_at < ?', createdBefore);
   }
 
   // Uploads
@@ -378,14 +475,18 @@ export class Store {
     return this.#count(`uploads WHERE ${column} = ? AND created_at > ?`, value, since);
   }
 
-  /** Uploads past their time that nothing in the queue still needs. */
-  staleUploads(created: { usedBefore: number; unusedBefore: number }): string[] {
+  /**
+   * Marks uploads as deleted that are past their time and that nothing in the queue still needs.
+   * Their files have to go after this, so that no new render can take one of them.
+   */
+  deleteStaleUploads(created: { usedBefore: number; unusedBefore: number }, now: number): string[] {
     return this.#all(
-      `SELECT id FROM uploads WHERE deleted_at IS NULL AND (
+      `UPDATE uploads SET deleted_at = ? WHERE deleted_at IS NULL AND (
          (created_at < ? AND NOT EXISTS (
            SELECT 1 FROM renders WHERE upload_id = uploads.id AND status IN ('queued', 'rendering')))
-         OR (created_at < ? AND NOT EXISTS (SELECT 1 FROM renders WHERE upload_id = uploads.id)))`,
-      ...[created.usedBefore, created.unusedBefore],
+         OR (created_at < ? AND NOT EXISTS (SELECT 1 FROM renders WHERE upload_id = uploads.id)))
+       RETURNING id`,
+      ...[now, created.usedBefore, created.unusedBefore],
     ).map((row) => String(row.id));
   }
 
@@ -415,11 +516,12 @@ export class Store {
   createRender(render: NewRender): void {
     this.#run(
       `INSERT INTO renders
-         (id, account_id, upload_id, spec, selection, credits, ip, idempotency_key, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, account_id, upload_id, spec, selection, credits, ip, idempotency_key, request_hash,
+          created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ...[render.id, render.accountId, render.uploadId],
       ...[JSON.stringify(render.spec), JSON.stringify(render.selection), render.credits],
-      ...[render.ip, render.idempotencyKey, render.createdAt],
+      ...[render.ip, render.idempotencyKey, render.requestHash, render.createdAt],
     );
   }
 
@@ -428,12 +530,17 @@ export class Store {
     return row && toRender(row);
   }
 
-  renderByIdempotencyKey(accountId: string, key: string): Render | undefined {
+  /** The hash is null for a render from before it was stored. */
+  renderByIdempotencyKey(
+    accountId: string,
+    key: string,
+  ): { render: Render; requestHash: string | null } | undefined {
     const row = this.#get(
       'SELECT * FROM renders WHERE account_id = ? AND idempotency_key = ?',
       ...[accountId, key],
     );
-    return row && toRender(row);
+    const hash = row?.request_hash;
+    return row && { render: toRender(row), requestHash: hash == null ? null : String(hash) };
   }
 
   renders(accountId: string, limit: number): Render[] {
@@ -454,14 +561,17 @@ export class Store {
     return this.#count("renders WHERE status = 'queued'");
   }
 
-  /** How often something was or will be rendered. A file that couldn't be read doesn't count. */
-  renderTriesSince(since: number): number {
-    const row = this.#get(
-      `SELECT coalesce(sum(CASE status WHEN 'failed' THEN tries ELSE max(tries, 1) END), 0) AS n
-       FROM renders WHERE created_at > ?`,
-      since,
+  /** How often something was rendered. A file that couldn't be read doesn't count. */
+  triesSince(since: number): number {
+    return this.#count('render_tries WHERE started_at >= ?', since);
+  }
+
+  /** Renders that are sure to need another try. */
+  rendersBeforeTry(): number {
+    return this.#count(
+      `renders WHERE status = 'queued' OR (status = 'rendering'
+         AND NOT EXISTS (SELECT 1 FROM render_tries WHERE render_id = renders.id))`,
     );
-    return Number(row?.n);
   }
 
   /** Not counting the ones that were our fault or that were canceled. */
@@ -469,7 +579,7 @@ export class Store {
     const [column, value] = whose(by);
     return this.#count(
       `renders WHERE ${column} = ? AND status = 'failed' AND created_at > ?
-         AND json_extract(error, '$.code') NOT IN ('internal', 'canceled')`,
+         AND json_extract(error, '$.code') NOT IN ('internal', 'canceled', 'busy')`,
       ...[value, since],
     );
   }
@@ -511,8 +621,8 @@ export class Store {
   }
 
   /** Changes a render if the owner still has it, and returns whether it did. */
-  #updateOwned(id: string, owner: string, set: string, ...values: SQLInputValue[]): boolean {
-    const sql = `UPDATE renders SET ${set} WHERE id = ? AND owner = ? AND status = 'rendering'`;
+  #updateOwned(id: string, owner: string | null, set: string, ...values: SQLInputValue[]): boolean {
+    const sql = `UPDATE renders SET ${set} WHERE id = ? AND owner IS ? AND status = 'rendering'`;
     return this.#run(sql, ...values, id, owner) > 0;
   }
 
@@ -521,9 +631,20 @@ export class Store {
   }
 
   /** Called right before each time it is rendered. */
-  setPresets(id: string, owner: string, presets: string[], durationSeconds: number): boolean {
-    const set = 'presets = ?, duration_seconds = ?, tries = tries + 1';
-    return this.#updateOwned(id, owner, set, JSON.stringify(presets), durationSeconds);
+  startTry(
+    id: string,
+    owner: string,
+    { presets, durationSeconds }: { presets: string[]; durationSeconds: number },
+    now: number,
+  ): boolean {
+    return this.transaction(() => {
+      const set = 'presets = ?, duration_seconds = ?';
+      if (!this.#updateOwned(id, owner, set, JSON.stringify(presets), durationSeconds)) {
+        return false;
+      }
+      this.#run('INSERT INTO render_tries (render_id, started_at) VALUES (?, ?)', id, now);
+      return true;
+    });
   }
 
   finishRender(id: string, owner: string, now: number, expiresAt: number): boolean {
@@ -532,7 +653,7 @@ export class Store {
   }
 
   /** Marks it failed and gives the credits back. */
-  failRender(render: Render, owner: string, error: RenderFailure, now: number): boolean {
+  failRender(render: Render, owner: string | null, error: RenderFailure, now: number): boolean {
     return this.transaction(() => {
       const set = "status = 'failed', error = ?, finished_at = ?";
       if (!this.#updateOwned(render.id, owner, set, JSON.stringify(error), now)) return false;
@@ -560,7 +681,11 @@ export class Store {
   }
 
   /** Puts it back in the queue. An attempt that was only interrupted doesn't count. */
-  requeueRender(id: string, owner: string, { countAttempt }: { countAttempt: boolean }): boolean {
+  requeueRender(
+    id: string,
+    owner: string | null,
+    { countAttempt }: { countAttempt: boolean },
+  ): boolean {
     const attempts = countAttempt ? 'attempts' : 'attempts - 1';
     return this.#updateOwned(id, owner, `status = 'queued', attempts = ${attempts}`);
   }
@@ -570,14 +695,18 @@ export class Store {
    * have been tried often enough. Returns the ones it found.
    */
   releaseAbandoned(now: number, maxAttempts: number, error: RenderFailure): Render[] {
+    // The version before leases doesn't set one, or an owner.
     const abandoned = () =>
-      this.#all(`SELECT * FROM renders WHERE status = 'rendering' AND lease_until < ?`, now);
+      this.#all(
+        `SELECT * FROM renders WHERE status = 'rendering' AND coalesce(lease_until, 0) < ?`,
+        now,
+      );
     if (abandoned().length === 0) return [];
     // Again under the lock, since another worker may be doing the same.
     return this.transaction(() =>
       abandoned().map((row) => {
         const render = toRender(row);
-        const owner = String(row.owner);
+        const owner = row.owner === null ? null : String(row.owner);
         if (render.attempts >= maxAttempts) this.failRender(render, owner, error, now);
         else this.requeueRender(render.id, owner, { countAttempt: true });
         return render;
@@ -607,6 +736,8 @@ export class Store {
     this.#run('UPDATE renders SET expires_at = NULL WHERE id = ?', id);
   }
 }
+
+const closedKey = (accountId: string) => `closed:${accountId}`;
 
 function toRender(row: Row): Render {
   const json = (value: SQLInputValue | undefined) =>

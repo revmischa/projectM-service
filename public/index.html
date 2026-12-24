@@ -20,16 +20,29 @@
 
     <header>
       <h1><span>Turn a song into a video</span></h1>
+      <p class="intro">Upload a song and get back a video of visuals that move with it.</p>
+      <figure class="example">
+        <video id="example" muted loop playsinline></video>
+        <figcaption>
+          <span><b id="example-name">A preset</b>, one of thousands</span>
+          <button id="stage-pause" type="button" class="quiet">Pause</button>
+          <button id="stage-next" type="button" class="quiet">Next</button>
+        </figcaption>
+      </figure>
       <p id="account" aria-live="polite"></p>
     </header>
 
     <main>
+      <p id="paid" role="status" hidden>
+        Thank you, your payment went through. The credits show up above in a moment.
+      </p>
       <p id="message" role="alert" hidden></p>
 
       <form id="form">
         <label id="drop" class="drop">
           <input id="file" type="file" accept="audio/*,video/mp4,video/webm" />
           <span id="file-name" class="file-name">Choose a song, or drop it here</span>
+          <span id="limits" class="hint"></span>
         </label>
 
         <fieldset>
@@ -43,8 +56,14 @@
             <div id="categories" class="choices"></div>
           </div>
           <div id="picker" hidden>
+            <p class="hint">Shown in the order you pick them, then from the start until the song ends.</p>
             <ol id="picked" class="picked"></ol>
-            <input id="search" type="search" placeholder="Search presets" aria-label="Search presets" />
+            <div class="find">
+              <select id="category" aria-label="Kind of preset">
+                <option value="">All kinds</option>
+              </select>
+              <input id="search" type="search" placeholder="Search presets" aria-label="Search presets" />
+            </div>
             <div id="presets" class="grid"></div>
             <button id="more" type="button" class="quiet" hidden>Show more</button>
           </div>
@@ -57,10 +76,11 @@
         <fieldset>
           <legend>Quality</legend>
           <div class="choices">
-            <label><input type="radio" name="quality" value="720p" checked /> 720p, free</label>
-            <label><input type="radio" name="quality" value="1080p" /> 1080p, 1 credit</label>
-            <label><input type="radio" name="quality" value="4k" /> 4K, 3 credits</label>
+            <label><input type="radio" name="quality" value="720p" checked /> 720p<span class="price"></span></label>
+            <label><input type="radio" name="quality" value="1080p" /> 1080p<span class="price"></span></label>
+            <label><input type="radio" name="quality" value="4k" /> 4K<span class="price"></span></label>
           </div>
+          <p id="quality-hint" class="hint" hidden></p>
         </fieldset>
 
         <button id="submit" type="submit">Make the video</button>
@@ -73,15 +93,28 @@
     </main>
 
     <footer>
-      <details>
+      <details id="key-details">
         <summary>Your key and your data</summary>
-        <p>
-          There is no sign-in. This key is the only way to your videos and credits, so save it if you
-          want to keep them:
+        <p id="no-key">
+          There is no sign-in. You get a key when you make your first video, and it is the only way to
+          your videos and credits.
         </p>
-        <div class="key">
-          <input id="key" type="text" readonly aria-label="Your key" />
-          <button id="copy-key" type="button" class="quiet">Copy</button>
+        <div id="has-key" hidden>
+          <p>
+            There is no sign-in. This key is the only way to your videos and credits, so save it if
+            you want to keep them:
+          </p>
+          <div class="key">
+            <input id="key" type="text" readonly aria-label="Your key" />
+            <button id="copy-key" type="button" class="quiet">Copy</button>
+          </div>
+          <p id="forgetful" hidden>
+            This browser doesn't let us store the key, so it is gone when you close the page.
+          </p>
+        </div>
+        <div id="has-old-keys" hidden>
+          <p>Keys you used here before:</p>
+          <div id="old-keys"></div>
         </div>
         <form id="key-form" class="key">
           <input id="other-key" type="text" required autocomplete="off" placeholder="A key you saved" aria-label="A key you saved" />
@@ -92,13 +125,11 @@
           days. For one day we remember a scrambled form of your address, to apply the daily limits. We
           don't see the names of your files.
         </p>
-        <p><button id="delete-all" type="button" class="quiet">Delete everything</button></p>
+        <p id="delete" hidden><button id="delete-all" type="button" class="quiet">Delete everything</button></p>
       </details>
       <p class="credit">
         The letters behind this page are the code of <b id="stage-name">a preset</b>. The colors are
         what it draws.
-        <button id="stage-pause" type="button" class="quiet">Pause</button>
-        <button id="stage-next" type="button" class="quiet">Next</button>
       </p>
       <p>
         Made with <a href="https://github.com/projectM-visualizer/projectm">projectM</a>. Only upload

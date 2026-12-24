@@ -138,8 +138,8 @@ and use Alchemy or Pulumi directly if not. Everything runs in us-west-2.
 | Videos kept | 3 days       | 30 days                   |
 
 **During the preview nothing is for sale.** New accounts get free credits instead, set with
-`STARTING_CREDITS`, once a day per IP address. `MAX_RENDERS_PER_DAY` caps everyone together, and counts
-each time something is rendered, so a busy day can't cost more than planned.
+`STARTING_CREDITS`, once a day per IP address. `MAX_RENDERS_PER_DAY` and `MAX_RENDERS_PER_MONTH` cap everyone
+together, and count each time something is rendered, so a busy day or month can't cost more than planned.
 
 In the code 1080p costs 1 credit and 4K costs 3, and 5 credits are $5. Those are placeholders until the
 benchmark is done. Whatever the price, sell credits in packs: card fees have a fixed part of around 30
@@ -171,6 +171,7 @@ the two can't drift apart.
 
 |                               |                                                            |
 | ----------------------------- | ---------------------------------------------------------- |
+| `GET /v1/offer`               | Limits, prices and what a new account gets. No key needed  |
 | `POST /v1/accounts`           | Create an account, returns an API key                      |
 | `GET /v1/account`             | Credits and what is left of today's free renders           |
 | `POST /v1/uploads`            | Returns a URL to `PUT` the audio to                        |

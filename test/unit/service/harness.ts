@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { type Preset, PresetCatalog } from '../../../src/presets/catalog.ts';
 import type { RenderInput, RenderResult } from '../../../src/render/render.ts';
 import type { RenderSpec } from '../../../src/render/spec.ts';
+import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import { RenderService, type RenderServiceOptions } from '../../../src/service/service.ts';
 import { Store } from '../../../src/service/store.ts';
 import { Worker } from '../../../src/service/worker.ts';
@@ -22,9 +23,11 @@ const presets = Array.from({ length: 20 }, (_, n): Preset => {
 });
 
 /** The whole service in a temporary directory, with a renderer that only pretends. */
-export async function harness(options: { baseUrl?: string } & Partial<RenderServiceOptions> = {}) {
+export async function harness(
+  options: { baseUrl?: string; limits?: RenderLimits } & Partial<RenderServiceOptions> = {},
+) {
   const dir = await mkdtemp(join(tmpdir(), 'service-'));
-  const { baseUrl = 'http://x', ...serviceOptions } = options;
+  const { baseUrl = 'http://x', limits, ...serviceOptions } = options;
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
   const store = new Store(join(dir, 'db.sqlite'));
@@ -35,7 +38,8 @@ export async function harness(options: { baseUrl?: string } & Partial<RenderServ
     keepFreeBytes: 0,
   });
   const catalog = new PresetCatalog(presets);
-  const service = new RenderService({ store, storage, catalog, now, ...serviceOptions });
+  const budget = new RenderBudget(store, limits);
+  const service = new RenderService({ store, storage, catalog, budget, now, ...serviceOptions });
 
   const rendered: { presets: string[]; input: RenderInput }[] = [];
   const renderer = {
@@ -53,7 +57,7 @@ export async function harness(options: { baseUrl?: string } & Partial<RenderServ
     return { durationSeconds, renderSeconds: 1 };
   };
   const worker = new Worker({
-    ...{ store, storage, catalog, render, now },
+    ...{ store, storage, catalog, budget, render, now },
     presetPath: (path) => path,
     workDir: join(dir, 'work'),
     log: () => {},

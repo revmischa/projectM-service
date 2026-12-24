@@ -8,8 +8,10 @@ import {
   createRenderSchema,
   presetQuerySchema,
   retrySchema,
+  toAccountView,
   toPresetView,
   toRenderView,
+  toUploadView,
 } from './schemas.ts';
 
 const instructions = `Turns songs into projectM music visualization videos.
@@ -26,6 +28,7 @@ const idempotencyKey = z
   .max(200)
   .optional()
   .describe('Any unique text. Repeating a call with the same key returns the first render');
+const uploadId = z.string().describe('The id of an upload');
 const renderId = z.string().describe('The id of a render');
 
 /** Answers one MCP request. There are no sessions, so any instance can take the next one. */
@@ -47,12 +50,12 @@ export async function handleMcp(
   server.registerTool(
     'get_account',
     { description: 'Credits and free renders left today', ...reading },
-    () => answer(() => ({ ...account, freeRendersLeft: service.freeRendersLeft(account) })),
+    () => answer(() => toAccountView(service, account)),
   );
   server.registerTool(
     'create_upload',
     { description: 'Get a URL to PUT an audio file to, as the raw request body' },
-    () => answer(() => service.createUpload(caller)),
+    () => answer(() => toUploadView(service.createUpload(caller))),
   );
   server.registerTool(
     'search_presets',
@@ -61,7 +64,7 @@ export async function handleMcp(
         .categories()
         .map(({ name }) => name)
         .join(', ')}`,
-      inputSchema: presetQuerySchema.shape,
+      inputSchema: presetQuerySchema,
       ...reading,
     },
     ({ category, search, offset, limit }) =>
@@ -76,7 +79,7 @@ export async function handleMcp(
     {
       description:
         'Start making a video from an upload. 1080p, 4k and 60 fps cost credits, 720p at 30 fps is free',
-      inputSchema: { ...createRenderSchema.shape, idempotencyKey },
+      inputSchema: createRenderSchema.extend({ idempotencyKey }),
     },
     ({ uploadId, presets: selection, idempotencyKey: key, ...spec }) =>
       answer(async () =>
@@ -92,7 +95,7 @@ export async function handleMcp(
     'get_render',
     {
       description: 'Status of a video, the presets in it, and a download link once it is done',
-      inputSchema: { id: renderId },
+      inputSchema: z.strictObject({ id: renderId }),
       ...reading,
     },
     ({ id }) => answer(() => view(service.getRender(account, id))),
@@ -107,7 +110,7 @@ export async function handleMcp(
     {
       description:
         'Make a video again with other presets. Give `keep` or `drop` to replace only some. Costs the same as the first one',
-      inputSchema: { id: renderId, ...retrySchema.shape, idempotencyKey },
+      inputSchema: retrySchema.extend({ id: renderId, idempotencyKey }),
     },
     ({ id, keep, drop, idempotencyKey: key }) =>
       answer(async () =>
@@ -119,13 +122,39 @@ export async function handleMcp(
     {
       description:
         'Delete a finished video, which cannot be undone, or cancel one that is still waiting',
-      inputSchema: { id: renderId },
+      inputSchema: z.strictObject({ id: renderId }),
       annotations: { destructiveHint: true },
     },
     ({ id }) =>
       answer(async () => {
         await service.deleteVideo(account, id);
         return { deleted: id };
+      }),
+  );
+  server.registerTool(
+    'delete_upload',
+    {
+      description: 'Delete an uploaded file now. Otherwise that happens after three days',
+      inputSchema: z.strictObject({ id: uploadId }),
+      annotations: { destructiveHint: true },
+    },
+    ({ id }) =>
+      answer(async () => {
+        await service.deleteUpload(account, id);
+        return { deleted: id };
+      }),
+  );
+  server.registerTool(
+    'delete_account',
+    {
+      description:
+        'Delete all files, all videos, the credits that are left and the key. Cannot be undone, so ask the person first',
+      annotations: { destructiveHint: true },
+    },
+    () =>
+      answer(async () => {
+        await service.deleteAccount(account);
+        return { deleted: account.id };
       }),
   );
   if (payments) {

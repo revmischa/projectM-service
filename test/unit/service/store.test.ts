@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Store } from '../../../src/service/store.ts';
+import { MIGRATIONS, Store } from '../../../src/service/store.ts';
 
 let dir: string;
 let path: string;
@@ -34,6 +34,49 @@ async function openTogether(file: string, migrations?: string[]) {
   if (migrations) args.push(JSON.stringify(migrations));
   await Promise.all([1, 2, 3].map(() => promisify(execFile)(process.execPath, args)));
 }
+
+it('gives up on a database that cannot use WAL', async () => {
+  const script = join(import.meta.dirname, 'open-store.ts');
+  await expect(
+    promisify(execFile)(process.execPath, [script, ':memory:'], { timeout: 15_000 }),
+  ).rejects.toThrow('needs WAL');
+}, 20_000);
+
+describe('the tries of renders from before they had a time', () => {
+  it('still count toward the limits', () => {
+    const before = MIGRATIONS.slice(0, 5);
+    new Store(path, before).close();
+    const db = new DatabaseSync(path);
+    db.exec(`INSERT INTO accounts VALUES ('a', 'hash', 0, '', 1, 0);
+      INSERT INTO uploads VALUES ('u', 'a', 1, NULL, '');`);
+    const insert = db.prepare(`INSERT INTO renders
+      (id, account_id, upload_id, spec, selection, credits, ip, created_at, finished_at, tries)
+      VALUES (?, 'a', 'u', '{}', '{}', 0, '', 10, ?, ?)`);
+    insert.run('waiting', null, 0);
+    insert.run('once', null, 1);
+    insert.run('often', 20, 3);
+    db.close();
+    const store = new Store(path);
+    expect([store.triesSince(10), store.triesSince(11)]).toEqual([4, 3]);
+    store.close();
+  });
+});
+
+describe('a dispute from before each had a row of its own', () => {
+  it('still holds the credits, and gives them back when it is won', () => {
+    new Store(path, MIGRATIONS.slice(0, 6)).close();
+    const db = new DatabaseSync(path);
+    db.exec(`INSERT INTO accounts VALUES ('a', 'hash', 0, '', 1, 0);
+      INSERT INTO purchases VALUES ('pi_1', 'a', 5, 0, 1, 1000);`);
+    db.close();
+    const store = new Store(path);
+    const dispute = { type: 'dispute', dispute: 'd', payment: 'pi_1' } as const;
+    expect(store.returnPayment({ ...dispute, id: '1', held: true, at: 1000 }, 1)).toBe(false);
+    expect(store.returnPayment({ ...dispute, id: '2', held: false, at: 2000 }, 1)).toBe(true);
+    expect(store.account('a')).toMatchObject({ credits: 5, creditsOwed: 0 });
+    store.close();
+  });
+});
 
 describe('migrations', () => {
   it('run in order, and only the ones that are new', () => {

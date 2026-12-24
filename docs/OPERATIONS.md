@@ -36,16 +36,17 @@ twice. During a deploy two videos can be rendering at once, one per copy.
 ```
 
 - `worker` turns false when nothing has worked for two minutes: the worker is stuck, Docker or the
-  renderer image is missing, or the database can't be written to. Each step of a render is
+  renderer image is missing, the disk has less than 1 GB free, or the database can't be written to. Each step of a render is
   allowed its own time limit on top, so a long video is not a failure. The log has the reason.
 - `waitingSeconds` is how long the oldest video has been in the queue. It never makes the check fail, since a
-  restart doesn't help. Set an alert on it.
+  restart doesn't help. Set an alert on it. It also grows when `MAX_RENDERS_PER_DAY` or
+  `MAX_RENDERS_PER_MONTH` is reached, since videos in the queue then wait for the next day or month.
 - `commit` comes from the `COMMIT` setting, or from git when running from a checkout.
 
 Restart the service when `/health` fails or doesn't answer for a few minutes. The process also exits if it can't
 start, so something has to start it again.
 
-Not covered: `/health` says nothing about free disk space or payments. A render that hangs is only noticed at
+Not covered: `/health` says nothing about payments, or about the disk before it is full. A render that hangs is only noticed at
 its time limit, which is hours for long 4K videos.
 
 ## Limits on media tools
@@ -65,6 +66,27 @@ Files the service writes can only be read by the user it runs as.
 A 20 minute video in 4K60 can take 9 GB, and twice that in `DATA_DIR/work` while it is being made. The renderer
 can't write a file over 12 GB, but nothing limits all its files together. Use a disk of its own for
 `DATA_DIR`, so that a full one doesn't stop the machine, and set an alert on the free space.
+
+Uploads are refused below 5 GB. Below 1 GB nothing is rendered: videos stay in the queue without losing an
+attempt, and go on by themselves once there is room. After two minutes of that `/health` fails.
+
+## Payments that need a refund
+
+Deleting an account closes its open Stripe Checkout pages. Someone can still pay in the same moment, a slow
+payment method can take days, and Stripe may not have been reachable to close the page. No credits are
+added then, and the log has this line, once for each payment:
+
+```json
+{
+  "message": "paid after deleting the account, refund this",
+  "level": "error",
+  "accountId": "acc_…",
+  "payment": "pi_…",
+  "amount": 500
+}
+```
+
+Set an alert on `"level":"error"`, and refund the payment in Stripe's dashboard. Nothing does that by itself.
 
 ## Database updates
 
@@ -106,8 +128,12 @@ After that:
   and uploads that aren't there can't be downloaded or used again.
 - Videos that were waiting or rendering at the time of the backup are made again.
 - Purchases, refunds and disputes since the backup are missing. Resend their webhook events from Stripe's
-  dashboard, oldest first. An event that was already counted does nothing. An account made after the backup is
+  dashboard, in any order. That works for 15 days, and for 30 with `stripe events resend`. An event that was already counted does nothing. An account made after the backup is
   gone, so refund what it bought.
+- Accounts, uploads and videos that people deleted since the backup are back, and nothing deletes them
+  again. If the old database can still be read, this lists the accounts:
+  `sqlite3 service.sqlite "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%'"`. Don't keep backups for
+  longer than you need them, since deleted files stay in there too.
 
 `pnpm test:processes` backs up a running service, restores it to an empty folder and starts it there. Still, try
 it with your own data once.
