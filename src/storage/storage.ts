@@ -9,6 +9,8 @@ export interface Storage {
   /** Moves a local file into storage. */
   store(key: string, path: string): Promise<void>;
   delete(key: string): Promise<void>;
+  /** Deletes unfinished uploads and files that belong to nothing, if last changed before then. */
+  deleteLeftovers(isKnown: (key: string) => boolean, changedBefore: number): Promise<void>;
 }
 
 export const uploadKey = (uploadId: string) => `uploads/${uploadId}`;

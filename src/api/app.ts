@@ -162,6 +162,14 @@ export function createApp({ service, payments, clientIp, log }: AppOptions) {
       contentSecurityPolicy: { defaultSrc: ["'self'"], frameAncestors: ["'none'"] },
     }),
   );
+  // Hono answers HEAD with the GET handler and forgets the body, which would leave its file open.
+  app.use(async (c, next) => {
+    await next();
+    if (c.req.method === 'HEAD' && c.res.body) {
+      await c.res.body.cancel();
+      c.res = new Response(null, c.res);
+    }
+  });
   const limit = bodyLimit({
     maxSize: 1024 * 1024,
     onError: () => {
@@ -226,7 +234,7 @@ export function createApp({ service, payments, clientIp, log }: AppOptions) {
   });
   app.openapi(routes.account, (c) => c.json(accountView(c.get('account')), 200));
   app.openapi(routes.createUpload, (c) => {
-    const upload = service.createUpload(c.get('account'));
+    const upload = service.createUpload(caller(c));
     return c.json({ ...upload, expiresAt: new Date(upload.expiresAt).toISOString() }, 201);
   });
   app.openapi(routes.createRender, async (c) => {

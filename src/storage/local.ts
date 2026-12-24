@@ -1,12 +1,15 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { access, copyFile, mkdir, rename, rm } from 'node:fs/promises';
+import { access, copyFile, mkdir, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { ServiceError } from '../service/errors.ts';
 import type { Storage } from './storage.ts';
+
+/** Uploads are refused below this, so that rendering and the database keep working. */
+const KEEP_FREE_BYTES = 5e9;
 
 const KEY = /^(uploads|videos)\/[\w-]+(\.mp4)?$/;
 
@@ -23,11 +26,14 @@ export class LocalStorage implements Storage {
   readonly #dir: string;
   readonly #baseUrl: string;
   readonly #secret: string;
+  readonly #keepFreeBytes: number;
+  readonly #receiving = new Set<string>();
 
-  constructor(options: { dir: string; baseUrl: string; secret: string }) {
+  constructor(options: { dir: string; baseUrl: string; secret: string; keepFreeBytes?: number }) {
     this.#dir = options.dir;
     this.#baseUrl = options.baseUrl;
     this.#secret = options.secret;
+    this.#keepFreeBytes = options.keepFreeBytes ?? KEEP_FREE_BYTES;
   }
 
   path(key: string): string {
@@ -72,9 +78,25 @@ export class LocalStorage implements Storage {
 
   /** Streams a request body to storage. It only becomes visible once complete. */
   async receive(key: string, body: ReadableStream<Uint8Array>, maxBytes: number): Promise<void> {
+    if (this.#receiving.has(key)) {
+      throw new ServiceError('conflict', 'This file is already being uploaded');
+    }
+    this.#receiving.add(key);
+    try {
+      await this.#receive(key, body, maxBytes);
+    } finally {
+      this.#receiving.delete(key);
+    }
+  }
+
+  async #receive(key: string, body: ReadableStream<Uint8Array>, maxBytes: number): Promise<void> {
     const path = this.path(key);
     const partial = `${path}.${randomUUID()}.partial`;
     await mkdir(dirname(path), { recursive: true });
+    const { bavail, bsize } = await statfs(dirname(path));
+    if (bavail * bsize < this.#keepFreeBytes) {
+      throw new ServiceError('busy', 'We have no room for more files right now. Try again later');
+    }
     let bytes = 0;
     const limit = new Transform({
       transform(chunk: Buffer, _encoding, done) {
@@ -111,5 +133,22 @@ export class LocalStorage implements Storage {
 
   async delete(key: string): Promise<void> {
     await rm(this.path(key), { force: true });
+  }
+
+  async deleteLeftovers(isKnown: (key: string) => boolean, changedBefore: number): Promise<void> {
+    for (const folder of ['uploads', 'videos']) {
+      const names = await readdir(join(this.#dir, folder)).catch(() => []);
+      for (const name of names) {
+        const key = `${folder}/${name}`;
+        // An unfinished upload has a longer name, so it is never a known key.
+        if (isKnown(key)) continue;
+        const path = join(this.#dir, key);
+        const changed = await stat(path).then(
+          (stats) => stats.mtimeMs,
+          () => Number.POSITIVE_INFINITY,
+        );
+        if (changed < changedBefore) await rm(path, { force: true });
+      }
+    }
   }
 }

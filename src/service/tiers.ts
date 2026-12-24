@@ -20,7 +20,10 @@ export const ACCOUNTS_PER_DAY_PER_IP = 20;
 export const MAX_QUEUED = 200;
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 export const UPLOADS_PER_DAY = 30;
+export const UPLOADS_PER_DAY_PER_IP = 60;
 export const KEEP_UPLOAD_MS = 3 * DAY_MS;
+/** For uploads that no video was made from. Longer than the link to upload works. */
+export const KEEP_UNUSED_UPLOAD_MS = 2 * 60 * 60 * 1000;
 
 /** Suggested prices, not decided yet: see docs/PLAN.md. */
 export function creditCost({ quality, fps }: Pick<RenderSpec, 'quality' | 'fps'>): number {

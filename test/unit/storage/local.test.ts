@@ -8,7 +8,12 @@ let dir: string;
 let storage: LocalStorage;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'storage-'));
-  storage = new LocalStorage({ dir, baseUrl: 'http://localhost:1', secret: 'secret' });
+  storage = new LocalStorage({
+    dir,
+    baseUrl: 'http://localhost:1',
+    secret: 'secret',
+    keepFreeBytes: 0,
+  });
 });
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
@@ -41,6 +46,24 @@ describe('LocalStorage', () => {
       expect.objectContaining({ code: 'upload_too_large' }),
     );
     expect(await readdir(join(dir, 'uploads'))).toEqual(['a']);
+  });
+
+  it('takes a file once at a time', async () => {
+    const first = storage.receive('uploads/a', body('first'), 5);
+    await expect(storage.receive('uploads/a', body('again'), 5)).rejects.toThrow(
+      expect.objectContaining({ code: 'conflict' }),
+    );
+    await first;
+    await storage.receive('uploads/a', body('again'), 5);
+    expect(await readFile(storage.path('uploads/a'), 'utf8')).toBe('again');
+  });
+
+  it('refuses uploads when the disk is nearly full', async () => {
+    storage = new LocalStorage({ dir, baseUrl: 'http://x', secret: 's', keepFreeBytes: 1e18 });
+    await expect(storage.receive('uploads/a', body('1'), 5)).rejects.toThrow(
+      expect.objectContaining({ code: 'busy' }),
+    );
+    expect(await readdir(join(dir, 'uploads'))).toEqual([]);
   });
 
   it.each(['../etc/passwd', 'uploads/../../x', 'other/a', 'uploads/a/b'])(

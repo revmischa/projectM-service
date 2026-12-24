@@ -28,7 +28,12 @@ export async function harness(options: { baseUrl?: string } & Partial<RenderServ
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
   const store = new Store(join(dir, 'db.sqlite'));
-  const storage = new LocalStorage({ dir: join(dir, 'files'), baseUrl, secret: 's' });
+  const storage = new LocalStorage({
+    dir: join(dir, 'files'),
+    baseUrl,
+    secret: 's',
+    keepFreeBytes: 0,
+  });
   const catalog = new PresetCatalog(presets);
   const service = new RenderService({ store, storage, catalog, now, ...serviceOptions });
 
@@ -54,7 +59,7 @@ export async function harness(options: { baseUrl?: string } & Partial<RenderServ
 
   const { account } = service.createAccount('192.0.2.1');
   const upload = async (owner = account) => {
-    const created = service.createUpload(owner);
+    const created = service.createUpload({ account: owner, ip: '192.0.2.1' });
     const body = new Blob(['song']).stream();
     await storage.receive(uploadKey(created.id), body, created.maxBytes);
     return created.id;

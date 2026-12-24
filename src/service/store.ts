@@ -91,7 +91,14 @@ const MIGRATIONS = [
    CREATE INDEX renders_by_status ON renders (status, created_at);
    CREATE INDEX renders_by_time ON renders (created_at);
    CREATE INDEX renders_by_ip ON renders (ip, created_at);`,
+  `ALTER TABLE uploads ADD COLUMN ip TEXT NOT NULL DEFAULT '';
+   CREATE INDEX uploads_by_ip ON uploads (ip, created_at);`,
 ];
+
+/** Limits are counted by account and by address. */
+type Whose = { accountId: string } | { ip: string };
+const whose = (by: Whose) =>
+  ('ip' in by ? ['ip', by.ip] : ['account_id', by.accountId]) as [string, string];
 
 type Row = Record<string, SQLInputValue>;
 
@@ -190,10 +197,10 @@ export class Store {
 
   // Uploads
 
-  createUpload({ id, accountId, createdAt }: Upload): void {
+  createUpload({ id, accountId, ip, createdAt }: Upload & { ip: string }): void {
     this.#run(
-      'INSERT INTO uploads (id, account_id, created_at) VALUES (?, ?, ?)',
-      ...[id, accountId, createdAt],
+      'INSERT INTO uploads (id, account_id, ip, created_at) VALUES (?, ?, ?, ?)',
+      ...[id, accountId, ip, createdAt],
     );
   }
 
@@ -205,17 +212,33 @@ export class Store {
     return row && { id, accountId, createdAt: Number(row.created_at) };
   }
 
-  uploadsSince(accountId: string, since: number): number {
-    return this.#count('uploads WHERE account_id = ? AND created_at > ?', accountId, since);
+  uploadsSince(by: Whose, since: number): number {
+    const [column, value] = whose(by);
+    return this.#count(`uploads WHERE ${column} = ? AND created_at > ?`, value, since);
   }
 
   /** Uploads past their time that nothing in the queue still needs. */
-  staleUploads(createdBefore: number): string[] {
+  staleUploads(created: { usedBefore: number; unusedBefore: number }): string[] {
     return this.#all(
-      `SELECT id FROM uploads WHERE created_at < ? AND deleted_at IS NULL AND NOT EXISTS (
-         SELECT 1 FROM renders WHERE upload_id = uploads.id AND status IN ('queued', 'rendering'))`,
-      createdBefore,
+      `SELECT id FROM uploads WHERE deleted_at IS NULL AND (
+         (created_at < ? AND NOT EXISTS (
+           SELECT 1 FROM renders WHERE upload_id = uploads.id AND status IN ('queued', 'rendering')))
+         OR (created_at < ? AND NOT EXISTS (SELECT 1 FROM renders WHERE upload_id = uploads.id)))`,
+      ...[created.usedBefore, created.unusedBefore],
     ).map((row) => String(row.id));
+  }
+
+  /** Whether a stored file belongs to an upload or a video that hasn't been deleted. */
+  isFileKnown(key: string): boolean {
+    const [folder, name = ''] = key.split('/');
+    if (folder === 'uploads') {
+      return this.#count('uploads WHERE id = ? AND deleted_at IS NULL', name) > 0;
+    }
+    const id = name.replace(/\.mp4$/, '');
+    return (
+      this.#count("renders WHERE id = ? AND (status = 'rendering' OR expires_at IS NOT NULL)", id) >
+      0
+    );
   }
 
   markUploadDeleted(id: string, now: number): void {
@@ -280,9 +303,8 @@ export class Store {
   }
 
   /** Failed ones don't count against the daily limit. */
-  freeRendersSince(by: { accountId: string } | { ip: string }, since: number): number {
-    const [column, value] =
-      'ip' in by ? (['ip', by.ip] as const) : (['account_id', by.accountId] as const);
+  freeRendersSince(by: Whose, since: number): number {
+    const [column, value] = whose(by);
     return this.#count(
       `renders WHERE ${column} = ? AND credits = 0 AND status != 'failed' AND created_at > ?`,
       ...[value, since],

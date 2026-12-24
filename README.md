@@ -61,7 +61,15 @@ When deployed, the webhook needs the events `checkout.session.completed` and
 ### Previews
 
 To let people try the paid qualities for free, leave `PAYMENTS` off and set `STARTING_CREDITS`. Always
-set `MAX_RENDERS_PER_DAY` as well where rendering costs money: it limits everyone's videos together.
+set these as well when it runs on a public address:
+
+- `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart.
+- `MAX_RENDERS_PER_DAY` limits everyone's videos together.
+- `MAX_DOWNLOAD_GB_PER_DAY` limits everyone's downloads together. A single video can be downloaded 10
+  times a day.
+
+Uploads are refused when less than 5 GB of disk is free. One that no video is made from is deleted after
+two hours, the others after three days.
 
 ## Render one video without the service
 

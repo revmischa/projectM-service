@@ -43,7 +43,7 @@ export async function handleMcp(
   server.registerTool(
     'create_upload',
     { description: 'Get a URL to PUT an audio file to, as the raw request body' },
-    () => answer(() => service.createUpload(account)),
+    () => answer(() => service.createUpload(caller)),
   );
   server.registerTool(
     'search_presets',

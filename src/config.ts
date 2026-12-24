@@ -13,7 +13,7 @@ const envSchema = z.object({
   RENDERER_IMAGE: z.string().default('projectm-renderer'),
   RENDERER_CPUS: z.coerce.number().positive().optional(),
   RENDERER_GPU: flag,
-  /** Signs file links. Without it, links stop working when the server restarts. */
+  /** Signs file links. Without it, links stop working when the server restarts, so a public one needs it. */
   LINK_SECRET: z.string().min(32).optional(),
   /** Trust X-Forwarded-For. Only behind a proxy that sets it. */
   TRUST_PROXY: flag,
@@ -25,7 +25,11 @@ const envSchema = z.object({
   STARTING_CREDITS: z.coerce.number().int().min(0).default(0),
   /** Everyone's renders together. Set this wherever rendering costs money. */
   MAX_RENDERS_PER_DAY: z.coerce.number().int().min(0).optional(),
+  /** Everyone's downloads together. Set this wherever sending data costs money. */
+  MAX_DOWNLOAD_GB_PER_DAY: z.coerce.number().min(0).optional(),
 });
+
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 
 export type Config = ReturnType<typeof loadConfig>;
 
@@ -35,11 +39,15 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   if (values.PAYMENTS === 'stripe' && !(secretKey && webhookSecret)) {
     throw new Error('PAYMENTS=stripe needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
   }
+  const publicUrl = values.PUBLIC_URL ?? `http://localhost:${values.PORT}`;
+  if (!values.LINK_SECRET && !LOCAL_HOSTS.includes(new URL(publicUrl).hostname)) {
+    throw new Error('A public PUBLIC_URL needs a LINK_SECRET of at least 32 characters');
+  }
   return {
     payments: values.PAYMENTS,
     stripe: secretKey && webhookSecret ? { secretKey, webhookSecret } : undefined,
     port: values.PORT,
-    publicUrl: values.PUBLIC_URL ?? `http://localhost:${values.PORT}`,
+    publicUrl,
     dataDir: resolve(values.DATA_DIR),
     renderer: {
       image: values.RENDERER_IMAGE,
@@ -50,5 +58,9 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     trustProxy: values.TRUST_PROXY,
     startingCredits: values.STARTING_CREDITS,
     maxRendersPerDay: values.MAX_RENDERS_PER_DAY,
+    maxDownloadBytesPerDay:
+      values.MAX_DOWNLOAD_GB_PER_DAY === undefined
+        ? undefined
+        : values.MAX_DOWNLOAD_GB_PER_DAY * 1e9,
   };
 }

@@ -65,9 +65,10 @@ adds a few minutes (up to about $0.05) to the first job after a quiet period.
 | 4K60    |                                | $0.091                    |
 
 **Downloads can cost more than rendering.** The 4K30 clip was 46 MB, so a song is about 900 MB. S3
-charges about $0.09 per GB sent out, after the first 100 GB a month, which are free. That covers a
-preview, so videos start out in S3. When it doesn't anymore, move them to R2, Cloudflare's version of
-S3: it speaks the same API and doesn't charge for downloads.
+charges about $0.09 per GB sent out, after the first 100 GB a month, which are free. It also can't limit
+how often a link is used, so nobody can say in advance what a day of downloads costs. R2, Cloudflare's
+version of S3, speaks the same API and doesn't charge for downloads, so finished videos go there before
+anything is public. Uploads can stay in S3, where sending data in is free.
 
 ### Options
 
@@ -236,7 +237,7 @@ One page, no framework, talking to the same API:
 5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use. Done,
    except that a refund or chargeback in Stripe doesn't take the credits back yet.
 6. **Website and MCP server.** Done.
-7. **Preview**: infrastructure as code, one GPU function, S3, the benchmark on real instances, then a
+7. **Preview**: infrastructure as code, one GPU function, S3 and R2, the benchmark on real instances, then a
    public preview with free credits. Needs an AWS spending limit.
 8. **Launch**: domain, terms and privacy pages, takedown address, email sign-in to recover an
    account, alerts and a daily spending limit.
@@ -247,7 +248,8 @@ Made:
 
 - The preset licensing risk is accepted.
 - Free credits in a preview first. Prices come after the benchmark.
-- AWS, in us-west-2. GPU functions on Lambda if they can render, otherwise Batch. S3 before R2.
+- AWS, in us-west-2. GPU functions on Lambda if they can render, otherwise Batch. Videos in R2, because
+  downloads are free there.
 
 Open:
 
