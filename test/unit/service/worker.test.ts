@@ -182,6 +182,24 @@ describe('a worker that loses its lease', () => {
   });
 });
 
+describe('a worker that lost its lease before rendering', () => {
+  it('does not start', async () => {
+    let rendered = false;
+    const { worker } = other({
+      render: async (input) => {
+        h.store.releaseAbandoned(h.clock.now + 120_000, 2, { code: 'x', message: '' });
+        await input.choosePresets(90);
+        rendered = true;
+        return h.render(input);
+      },
+    });
+    const renderId = await start(PAID_SPEC);
+    await worker.runOnce();
+    expect(rendered).toBe(false);
+    expect(fresh(renderId)).toMatchObject({ status: 'queued', presets: null });
+  });
+});
+
 describe('stopping', () => {
   it('puts the render back without using up an attempt', async () => {
     const stop = new AbortController();

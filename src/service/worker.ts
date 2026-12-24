@@ -224,7 +224,10 @@ export class Worker {
         if (!presets) throw new RenderError('render_failed', 'No presets left to use');
         previous = presets;
         const chosen = presets;
-        await this.#record(() => store.setPresets(render.id, this.#owner, chosen, durationSeconds));
+        const mine = await this.#record(() =>
+          store.setPresets(render.id, this.#owner, chosen, durationSeconds),
+        );
+        if (!mine) throw new Error('Lost the lease');
         return presets.map((id) => this.#options.presetPath(catalog.get(id)?.path ?? ''));
       };
       try {
