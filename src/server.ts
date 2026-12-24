@@ -87,7 +87,7 @@ export async function startServer(
   app.route('/', healthRoutes({ commit, worker, store }));
   app.route('/', pageRoutes());
 
-  const server = serve({ fetch: app.fetch, port: config.port }) as Server;
+  const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }) as Server;
   await new Promise<void>((resolve, reject) => {
     server.once('listening', resolve);
     server.once('error', reject);
@@ -97,8 +97,12 @@ export async function startServer(
   // Not before: a copy that can't listen shouldn't touch the queue.
   const stopping = new AbortController();
   const working = worker.run(stopping.signal);
+  const cleanUp = async () => {
+    await sandbox.killExpired?.();
+    await service.cleanUp();
+  };
   const cleaning = setInterval(() => {
-    service.cleanUp().catch((error: unknown) => log('clean up failed', { error: String(error) }));
+    cleanUp().catch((error: unknown) => log('clean up failed', { error: String(error) }));
   }, CLEAN_UP_MS);
 
   /**

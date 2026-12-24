@@ -1,5 +1,7 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { lstat, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 export interface Mount {
@@ -35,6 +37,8 @@ export interface Sandbox {
   check?(): Promise<void>;
   /** Stops what a process that died has left running. */
   killOwned?(owner: string): Promise<void>;
+  /** Stops whatever is still running after its time. */
+  killExpired?(): Promise<void>;
 }
 
 export class SandboxTimeoutError extends Error {
@@ -43,6 +47,11 @@ export class SandboxTimeoutError extends Error {
 
 export class SandboxStoppedError extends Error {
   override name = 'SandboxStoppedError';
+}
+
+/** The tool wrote more than any tool should. */
+export class SandboxLimitError extends Error {
+  override name = 'SandboxLimitError';
 }
 
 /** The sandbox itself doesn't work. The files and the tool have nothing to do with it. */
@@ -79,6 +88,8 @@ export interface DockerSandboxOptions {
   tmpMb?: number;
   /** The largest file a tool can write. The longest video in the best quality is about 9 GB. */
   maxFileMb?: number;
+  /** All files of a tool together. A video is written twice, to put its index at the front. */
+  maxOutputMb?: number;
   /** Render with the host's NVIDIA GPU. Needs the NVIDIA container toolkit. */
   gpu?: boolean;
   dockerPath?: string;
@@ -87,10 +98,15 @@ export interface DockerSandboxOptions {
 }
 
 const OWNER_LABEL = 'projectm-owner';
+/** When it should be gone, in seconds since 1970. */
+const UNTIL_LABEL = 'projectm-until';
 /** Any other Docker command is done in a moment, or something is wrong. */
 const DOCKER_TIMEOUT_MS = 10_000;
 const MAX_STDOUT_BYTES = 32 * 1024 * 1024;
-const MAX_STDERR_CHARS = 8 * 1024;
+const MAX_STDERR_BYTES = 4 * 1024 * 1024;
+const KEPT_STDERR_CHARS = 8 * 1024;
+const MAX_FILES = 100;
+const WATCH_MS = 1000;
 
 /**
  * One throwaway container per command: no network, no capabilities, a read-only
@@ -121,7 +137,12 @@ export class DockerSandbox implements Sandbox {
       } as const;
       spawn(docker, ['kill', name], options).on('error', () => {});
     };
-    const result = await collect(child, command, kill, this.#options.killGraceMs ?? 5000);
+    const maxBytes = (this.#options.maxOutputMb ?? 24_576) * 1024 * 1024;
+    const result = await collect(child, command, {
+      kill,
+      graceMs: this.#options.killGraceMs ?? 5000,
+      tooMuch: () => writtenTooMuch(command.mounts, maxBytes),
+    });
     // Docker's own codes: it failed, or the tool can't be started or isn't in the image.
     if (result.exitCode >= 125 && result.exitCode <= 127) {
       throw new SandboxBrokenError(`Docker exited with ${result.exitCode}: ${result.stderr}`);
@@ -143,6 +164,17 @@ export class DockerSandbox implements Sandbox {
     // Fails if one of them ends by itself just now, so what counts is what is left.
     await this.#docker('rm', '-f', ...ids).catch(() => {});
     if ((await list()).length > 0) throw new SandboxBrokenError('Could not stop old containers');
+  }
+
+  async killExpired(): Promise<void> {
+    const format = `--format={{.ID}} {{.Label "${UNTIL_LABEL}"}}`;
+    const lines = await this.#docker('ps', '-a', `--filter=label=${UNTIL_LABEL}`, format);
+    const expired = lines
+      .split('\n')
+      .map((line) => line.split(' '))
+      .filter(([id, until]) => id && Number(until) < Date.now() / 1000)
+      .map(([id]) => id as string);
+    if (expired.length > 0) await this.#docker('rm', '-f', ...expired);
   }
 
   async #docker(...args: string[]): Promise<string> {
@@ -167,6 +199,9 @@ export function dockerArgs(
     '--init',
     `--name=${name}`,
     ...(owner ? [`--label=${OWNER_LABEL}=${owner}`] : []),
+    `--label=${UNTIL_LABEL}=${Math.ceil((Date.now() + timeoutMs) / 1000) + 60}`,
+    // Everything a tool says would otherwise also go to a file that nothing limits.
+    '--log-driver=none',
     '--network=none',
     '--read-only',
     `--tmpfs=/tmp:size=${Math.round((options.tmpMb ?? 256) * 1024)}k,mode=1777`,
@@ -174,6 +209,7 @@ export function dockerArgs(
     '--security-opt=no-new-privileges',
     '--pids-limit=512',
     `--memory=${options.memoryMb ?? 6144}m`,
+    `--memory-swap=${options.memoryMb ?? 6144}m`,
     `--ulimit=fsize=${Math.round((options.maxFileMb ?? 12_288) * 1024 * 1024)}`,
     ...(options.cpus ? [`--cpus=${options.cpus}`] : []),
     // Same user as the worker, so it can read and delete what comes out.
@@ -200,16 +236,49 @@ function mountArg({ host, container, writable }: Mount): string {
   return `--mount=type=bind,${source},target=${container}${writable ? '' : ',readonly'}`;
 }
 
+/** A tool can write many files that are each small enough. */
+async function writtenTooMuch(mounts: Mount[], maxBytes: number): Promise<boolean> {
+  let bytes = 0;
+  let files = 0;
+  const count = async (dir: string): Promise<void> => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch((error) => {
+      // It may just be gone again. Otherwise something is being hidden from us.
+      if (error.code !== 'ENOENT') files = Number.POSITIVE_INFINITY;
+      return [];
+    });
+    files += entries.length;
+    if (files > MAX_FILES) return;
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) await count(path);
+      else
+        bytes += await lstat(path).then(
+          ({ blocks }) => blocks * 512,
+          () => 0,
+        );
+    }
+  };
+  for (const { host, writable } of mounts) if (writable) await count(host);
+  return files > MAX_FILES || bytes > maxBytes;
+}
+
+interface Watch {
+  kill: () => void;
+  /** How long Docker gets to stop the container. */
+  graceMs: number;
+  tooMuch: () => Promise<boolean>;
+}
+
 function collect(
   child: ChildProcess,
   { timeoutMs, signal }: SandboxCommand,
-  kill: () => void,
-  graceMs: number,
+  { kill, graceMs, tooMuch }: Watch,
 ): Promise<SandboxResult> {
   return new Promise((resolve, reject) => {
     const stdout: Buffer[] = [];
     let stdoutBytes = 0;
     let stderr = '';
+    let stderrBytes = 0;
     let failure: Error | undefined;
     let killing: NodeJS.Timeout | undefined;
     let grace: NodeJS.Timeout | undefined;
@@ -233,19 +302,25 @@ function collect(
       timeoutMs,
     );
     signal?.addEventListener('abort', stop);
+    const watching = setInterval(async () => {
+      if (await tooMuch()) fail(new SandboxLimitError('Too many or too large files'));
+    }, WATCH_MS);
     const done = () => {
       clearTimeout(timer);
+      clearInterval(watching);
       clearInterval(killing);
       clearTimeout(grace);
       signal?.removeEventListener('abort', stop);
     };
     child.stdout?.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
-      if (stdoutBytes > MAX_STDOUT_BYTES) fail(new Error('Too much output'));
+      if (stdoutBytes > MAX_STDOUT_BYTES) fail(new SandboxLimitError('Too much output'));
       else stdout.push(chunk);
     });
     child.stderr?.on('data', (chunk: Buffer) => {
-      stderr = (stderr + chunk.toString()).slice(-MAX_STDERR_CHARS);
+      stderr = (stderr + chunk.toString()).slice(-KEPT_STDERR_CHARS);
+      stderrBytes += chunk.length;
+      if (stderrBytes > MAX_STDERR_BYTES) fail(new SandboxLimitError('Too many messages'));
     });
     child.on('error', (error) => {
       done();
@@ -253,8 +328,13 @@ function collect(
     });
     child.on('close', (code) => {
       done();
-      if (failure) reject(failure);
-      else resolve({ exitCode: code ?? -1, stdout: Buffer.concat(stdout), stderr });
+      if (failure) return reject(failure);
+      if (code === null) {
+        // Something killed the docker client. The container doesn't notice that.
+        kill();
+        return reject(new SandboxBrokenError('The docker client was killed'));
+      }
+      resolve({ exitCode: code, stdout: Buffer.concat(stdout), stderr });
     });
   });
 }

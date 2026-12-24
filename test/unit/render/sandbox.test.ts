@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -6,6 +6,7 @@ import {
   DockerSandbox,
   dockerArgs,
   SandboxBrokenError,
+  SandboxLimitError,
   SandboxStoppedError,
   SandboxTimeoutError,
 } from '../../../src/render/sandbox.ts';
@@ -108,6 +109,49 @@ describe('DockerSandbox', () => {
       if [ "$1" = kill ]; then kill "$(cat ${dir}/pid)"; exit; fi
       echo $$ > ${dir}/pid; exec cat /dev/zero`);
     await expect(sandbox.run(command)).rejects.toThrow('Too much output');
+  });
+
+  it('stops a command that floods its messages, or writes too many or too large files', async () => {
+    const script = (work: string) => `
+      if [ "$1" = kill ]; then kill "$(cat ${dir}/pid)"; exit; fi
+      echo $$ > ${dir}/pid; ${work}`;
+    const flood = await fakeDocker(script('exec cat /dev/zero >&2'));
+    await expect(flood.run(command)).rejects.toThrow('Too many messages');
+
+    const mounts = [{ host: join(dir, 'out'), container: '/out', writable: true }];
+    await mkdir(join(dir, 'out/sub'), { recursive: true });
+    const large = 'head -c 3000000 /dev/zero > out/sub/a; exec sleep 30';
+    await fakeDocker(script(`cd ${dir}; ${large}`));
+    const small = new DockerSandbox({
+      image: 'img',
+      dockerPath,
+      killGraceMs: 1500,
+      maxOutputMb: 2,
+    });
+    await expect(small.run({ ...command, mounts })).rejects.toThrow(SandboxLimitError);
+
+    const many = 'for i in $(seq 200); do : > out/$i; done; exec sleep 30';
+    const sandbox = await fakeDocker(script(`cd ${dir}; ${many}`));
+    await expect(sandbox.run({ ...command, mounts })).rejects.toThrow(SandboxLimitError);
+  });
+
+  it('is broken, not done, when something kills the docker client', async () => {
+    const sandbox = await fakeDocker(`
+      if [ "$1" = kill ]; then echo "$2" > ${dir}/killed; exit; fi
+      kill -9 $$`);
+    await expect(sandbox.run(command)).rejects.toThrow(SandboxBrokenError);
+    await expect
+      .poll(() => readFile(join(dir, 'killed'), 'utf8').catch(() => ''))
+      .toMatch(/^projectm-/);
+  });
+
+  it('removes containers that are past their time', async () => {
+    const sandbox = await fakeDocker(`
+      echo "$@" >> ${dir}/calls
+      if [ "$1" = ps ]; then echo "old 1000"; echo "new 99999999999"; fi`);
+    await sandbox.killExpired();
+    const calls = (await readFile(join(dir, 'calls'), 'utf8')).trim().split('\n');
+    expect(calls.slice(1)).toEqual(['rm -f old']);
   });
 
   it('stops waiting for a docker client that hangs', async () => {

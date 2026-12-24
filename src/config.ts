@@ -5,6 +5,8 @@ import { z } from 'zod';
 const flag = z.stringbool().default(false);
 
 const envSchema = z.object({
+  /** Which address to listen on. 0.0.0.0 is all of them, for when a proxy reaches it from outside. */
+  HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().default(8080),
   /** What links in responses start with. */
   PUBLIC_URL: z.url().optional(),
@@ -54,6 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   return {
     payments: values.PAYMENTS,
     stripe: secretKey && webhookSecret ? { secretKey, webhookSecret } : undefined,
+    host: values.HOST,
     port: values.PORT,
     publicUrl,
     dataDir: resolve(values.DATA_DIR),

@@ -66,6 +66,15 @@ describe('LocalStorage', () => {
     expect(await readdir(join(dir, 'uploads'))).toEqual([]);
   });
 
+  it('counts what uploads in progress may still write', async () => {
+    const half = 5e17;
+    storage = new LocalStorage({ dir, baseUrl: 'http://x', secret: 's', keepFreeBytes: 0 });
+    await expect(storage.receive('uploads/a', body('1'), half)).rejects.toThrow(
+      expect.objectContaining({ code: 'busy' }),
+    );
+    await storage.receive('uploads/a', body('1'), 5);
+  });
+
   it.each(['../etc/passwd', 'uploads/../../x', 'other/a', 'uploads/a/b'])(
     'refuses the key %s',
     (key) => {

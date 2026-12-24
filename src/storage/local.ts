@@ -27,7 +27,8 @@ export class LocalStorage implements Storage {
   readonly #baseUrl: string;
   readonly #secret: string;
   readonly #keepFreeBytes: number;
-  readonly #receiving = new Set<string>();
+  /** The most each upload in progress may still write. */
+  readonly #receiving = new Map<string, number>();
 
   constructor(options: { dir: string; baseUrl: string; secret: string; keepFreeBytes?: number }) {
     this.#dir = options.dir;
@@ -81,7 +82,7 @@ export class LocalStorage implements Storage {
     if (this.#receiving.has(key)) {
       throw new ServiceError('conflict', 'This file is already being uploaded');
     }
-    this.#receiving.add(key);
+    this.#receiving.set(key, maxBytes);
     try {
       await this.#receive(key, body, maxBytes);
     } finally {
@@ -94,7 +95,8 @@ export class LocalStorage implements Storage {
     const partial = `${path}.${randomUUID()}.partial`;
     await mkdir(dirname(path), { recursive: true });
     const { bavail, bsize } = await statfs(dirname(path));
-    if (bavail * bsize < this.#keepFreeBytes) {
+    const promised = [...this.#receiving.values()].reduce((sum, bytes) => sum + bytes, 0);
+    if (bavail * bsize - promised < this.#keepFreeBytes) {
       throw new ServiceError('busy', 'We have no room for more files right now. Try again later');
     }
     let bytes = 0;

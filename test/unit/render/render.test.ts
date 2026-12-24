@@ -167,4 +167,10 @@ describe('renderTimeoutMs', () => {
     expect(renderTimeoutMs({ ...spec, fps: 60 }, 10)).toBe(280_000);
     expect(renderTimeoutMs({ ...spec, quality: '4k' }, 10)).toBe(440_000);
   });
+
+  it('never lets one video take most of a day', () => {
+    const longest: RenderInput['spec'] = { quality: '4k', fps: 60, presetSeconds: 15 };
+    expect(renderTimeoutMs(longest, 1200)).toBe(8 * 3_600_000);
+    expect(renderTimeoutMs(longest, 1200, true)).toBe(3 * 3_600_000);
+  });
 });

@@ -48,6 +48,18 @@ start, so something has to start it again.
 Not covered: `/health` says nothing about free disk space or payments. A render that hangs is only noticed at
 its time limit, which is hours for long 4K videos.
 
+## Limits on media tools
+
+Everything that touches an upload runs in a container without network, capabilities or a writable root. It
+also has a limit on time, memory, processes, messages, and the number and size of its files. A container past its
+time is removed every ten minutes, even if the process that started it is gone.
+
+Uploads are only ever opened by `ffmpeg-audio`, a build of ffmpeg that knows common audio formats and
+nothing else. **Rebuild the image when ffmpeg has a new release** (`FFMPEG_VERSION` in `renderer/Dockerfile`).
+Dependabot opens a pull request when the Ubuntu image changes, which also brings in Ubuntu's fixes.
+
+Files the service writes can only be read by the user it runs as.
+
 ## Disk space
 
 A 20 minute video in 4K60 can take 9 GB, and twice that in `DATA_DIR/work` while it is being made. The renderer
