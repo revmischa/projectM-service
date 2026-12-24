@@ -240,8 +240,8 @@ One page, no framework, talking to the same API:
 2. **Renderer**: pinned image, sandbox, output checks. Done.
 3. **Presets**: catalog, filters, screening. Done.
 4. **Service**: API, queue, worker, local storage, OpenAPI, llms.txt. Done.
-5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use. Done,
-   except that a refund or chargeback in Stripe doesn't take the credits back yet.
+5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use. Done.
+   A refund or a dispute takes the credits back.
 6. **Website and MCP server.** Done.
 7. **Preview**: infrastructure as code, one GPU function, S3 and R2, the benchmark on real instances, then a
    public preview with free credits. Needs an AWS spending limit and a Turnstile check on new accounts.

@@ -55,8 +55,10 @@ stripe listen --forward-to localhost:8080/webhooks/payments   # prints the webho
 PAYMENTS=stripe STRIPE_SECRET_KEY=sk_test_... STRIPE_WEBHOOK_SECRET=whsec_... pnpm start
 ```
 
-When deployed, the webhook needs the events `checkout.session.completed` and
-`checkout.session.async_payment_succeeded`.
+When deployed, the webhook needs the events `checkout.session.completed`,
+`checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created` and
+`charge.dispute.closed`. A refund or a dispute takes the credits back, and returns them if the dispute is
+won. If they were already spent, the account owes them, and the next credits pay for that first.
 
 ### Previews
 

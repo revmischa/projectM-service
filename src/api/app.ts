@@ -306,11 +306,8 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
   });
   app.post('/webhooks/payments', async (c) => {
     const signature = c.req.header('stripe-signature') ?? '';
-    const purchase = payments?.readWebhook(await c.req.text(), signature);
-    if (purchase) {
-      service.addPurchase(purchase);
-      log('credits bought', { ...purchase });
-    }
+    const event = payments?.readWebhook(await c.req.text(), signature);
+    if (event) log('payment', { ...event, applied: service.handlePayment(event) });
     return c.body(null, 204);
   });
   app.openapi(routes.presets, (c) => {
