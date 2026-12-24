@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -25,6 +25,8 @@ class FakeSandbox implements Sandbox {
   commands: SandboxCommand[] = [];
   presetOrder: string[] = [];
   normalize: () => SandboxResult = ok;
+  /** Runs after a tool has written its file. */
+  tamper: (file: string) => Promise<void> = async () => {};
   duration = 10;
   render: () => SandboxResult = ok;
   probeVideo: () => SandboxResult = () =>
@@ -50,6 +52,7 @@ class FakeSandbox implements Sandbox {
         this.presetOrder.push(await readFile(join(dir, name), 'utf8'));
       }
       await writeFile(join(host('/out'), 'video.mp4'), 'the video');
+      await this.tamper(join(host('/out'), 'video.mp4'));
       return this.render();
     }
     if (tool === 'ffprobe') {
@@ -57,7 +60,10 @@ class FakeSandbox implements Sandbox {
         ? ok(JSON.stringify({ format: { duration: String(this.duration) }, streams: [] }))
         : this.probeVideo();
     }
-    return command.argv.includes('-skip_frame') ? ok(this.thumbnails) : this.normalize();
+    if (command.argv.includes('-skip_frame')) return ok(this.thumbnails);
+    await writeFile(join(host('/out'), 'audio.wav'), 'the audio');
+    await this.tamper(join(host('/out'), 'audio.wav'));
+    return this.normalize();
   }
 }
 
@@ -125,6 +131,23 @@ describe('renderVideo', () => {
     arrange();
     await expect(renderVideo(sandbox, input)).rejects.toMatchObject({ code });
     expect((await readdir(dir)).sort()).toEqual(['a.milk', 'b.milk']);
+  });
+
+  it.each([
+    ['audio.wav', 'bad_audio'],
+    ['video.mp4', 'render_failed'],
+  ])('refuses %s if it is a link or missing', async (name, code) => {
+    const secret = join(dir, 'secret');
+    await writeFile(secret, 'secret');
+    sandbox.tamper = async (file) => {
+      if (!file.endsWith(name)) return;
+      await rm(file);
+      await symlink(secret, file);
+    };
+    await expect(renderVideo(sandbox, input)).rejects.toMatchObject({ code });
+    sandbox.tamper = async (file) => (file.endsWith(name) ? rm(file) : undefined);
+    await expect(renderVideo(sandbox, input)).rejects.toMatchObject({ code });
+    expect(await readdir(dir)).not.toContain('out.mp4');
   });
 
   it('passes on failures of the sandbox itself', async () => {

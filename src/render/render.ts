@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { normalizeArgv, probeArgv, renderArgv, thumbnailArgv } from './pipeline.ts';
 import { type Mount, type Sandbox, SandboxTimeoutError } from './sandbox.ts';
@@ -85,6 +85,7 @@ async function prepareAudio(sandbox: Sandbox, input: RenderInput, work: string) 
   }
 
   const wav = join(dir, 'audio.wav');
+  if (!(await isPlainFile(wav))) throw new RenderError('bad_audio', 'Could not decode any audio');
   const durationSeconds = (await probe(sandbox, wav)).format.duration ?? 0;
   if (durationSeconds < 1) throw new RenderError('bad_audio', 'The audio is under a second long');
   if (durationSeconds > input.maxDurationSeconds) {
@@ -142,7 +143,20 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
     if (!(error instanceof SandboxTimeoutError)) throw error;
     throw new RenderError('timeout', 'Rendering took too long', { cause: error });
   }
-  return join(dir, 'video.mp4');
+  const video = join(dir, 'video.mp4');
+  if (!(await isPlainFile(video))) throw new RenderError('render_failed', 'There is no video');
+  return video;
+}
+
+/**
+ * A tool taken over by a hostile upload could leave a link to a file of ours,
+ * which we would then open, or hand to the person who sent it.
+ */
+async function isPlainFile(path: string): Promise<boolean> {
+  return lstat(path).then(
+    (stats) => stats.isFile(),
+    () => false,
+  );
 }
 
 /** Around four times what eight CPU threads need, so only a hang gets here. */

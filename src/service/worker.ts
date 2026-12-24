@@ -35,8 +35,9 @@ export class Worker {
   }
 
   /** Call once at startup, before anything else claims work. */
-  recover(): void {
-    const { store } = this.#options;
+  async recover(): Promise<void> {
+    const { store, workDir } = this.#options;
+    await rm(workDir, { recursive: true, force: true });
     for (const render of store.interruptedRenders()) {
       if (render.attempts < MAX_ATTEMPTS) store.requeueRender(render.id);
       else store.failRender(render, internalError, this.#now());
