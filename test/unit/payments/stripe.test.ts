@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import Stripe from 'stripe';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { StripePayments } from '../../../src/payments/stripe.ts';
+import { type StripeOptions, StripePayments } from '../../../src/payments/stripe.ts';
 
 const webhookSecret = 'whsec_test';
 let server: Server;
@@ -19,19 +19,21 @@ beforeEach(async () => {
     response.end(JSON.stringify({ id: 'cs_test_1', url: 'https://checkout.stripe.com/c/1' }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  payments = new StripePayments({
-    ...{ secretKey: 'sk_test_x', webhookSecret, publicUrl: 'https://example.com' },
-    client: {
-      ...{ host: '127.0.0.1', port: (server.address() as AddressInfo).port, protocol: 'http' },
-      telemetry: false,
-    },
-  });
+  payments = new StripePayments(options());
 });
 afterEach(() => server.close());
 
+const options = (): StripeOptions => ({
+  ...{ secretKey: 'sk_test_x', webhookSecret, publicUrl: 'https://example.com' },
+  client: {
+    ...{ host: '127.0.0.1', port: (server.address() as AddressInfo).port, protocol: 'http' },
+    telemetry: false,
+  },
+});
+
 const session = {
   ...{ id: 'cs_test_1', object: 'checkout.session', payment_status: 'paid' },
-  payment_intent: 'pi_1',
+  ...{ payment_intent: 'pi_1', amount_total: 500 },
   metadata: { accountId: 'acc_1', credits: '5' },
 };
 
@@ -67,7 +69,7 @@ describe('StripePayments', () => {
     'reads %s',
     (type) => {
       expect(webhook(type, session)).toEqual({
-        ...{ type: 'purchase', accountId: 'acc_1', credits: 5 },
+        ...{ type: 'purchase', accountId: 'acc_1', credits: 5, amount: 500 },
         ...{ reference: 'stripe:cs_test_1', payment: 'pi_1' },
       });
     },
@@ -79,29 +81,60 @@ describe('StripePayments', () => {
     expect(webhook('checkout.session.expired', session)).toBeNull();
   });
 
-  it('reads how much has been refunded', () => {
-    const { metadata } = session;
-    const charge = { amount: 500, amount_refunded: 200, payment_intent: 'pi_1', metadata };
-    const refund = { type: 'refund', id: 'evt_1', payment: 'pi_1', share: 0.4 };
-    expect(webhook('charge.refunded', charge)).toEqual(refund);
+  it('tells who made a page, and can close it', async () => {
+    const made: string[][] = [];
+    payments = new StripePayments({
+      ...options(),
+      onCheckout: async (...of) => void made.push(of),
+    });
+    await payments.createCheckout('acc_1');
+    expect(made).toEqual([['acc_1', 'cs_test_1']]);
+    await payments.expireCheckout('cs_test_1');
+    expect(received.path).toBe('/v1/checkout/sessions/cs_test_1/expire');
+  });
+
+  it.each([
+    ['refund.created', 'pending', false],
+    ['refund.updated', 'succeeded', false],
+    ['refund.updated', 'canceled', true],
+    ['refund.failed', 'failed', true],
+  ])('reads %s with status %s', (type, status, failed) => {
+    const refund = { id: 're_1', amount: 200, payment_intent: 'pi_1', status };
+    expect(webhook(type, refund)).toEqual({
+      ...{ type: 'refund', id: 'evt_1', refund: 're_1', payment: 'pi_1', amount: 200, failed },
+    });
   });
 
   it.each([
     ['charge.dispute.created', 'needs_response', true],
+    // An inquiry that became a dispute.
+    ['charge.dispute.funds_withdrawn', 'needs_response', true],
     ['charge.dispute.closed', 'lost', true],
     ['charge.dispute.closed', 'won', false],
+    ['charge.dispute.funds_reinstated', 'won', false],
+    // Only what had been refunded before came back.
+    ['charge.dispute.funds_reinstated', 'lost', true],
   ])('reads %s with status %s', (type, status, held) => {
-    const dispute = { type: 'dispute', id: 'evt_1', payment: 'pi_1', held, at: 7000 };
-    expect(webhook(type, { status, payment_intent: { id: 'pi_1' } })).toEqual(dispute);
+    const dispute = { id: 'dp_1', status, payment_intent: { id: 'pi_1' } };
+    expect(webhook(type, dispute)).toEqual({
+      ...{ type: 'dispute', id: 'evt_1', dispute: 'dp_1', payment: 'pi_1', held, at: 7000 },
+    });
   });
 
-  it('ignores warnings, and what other products on the same Stripe account do', () => {
-    const warning = { status: 'warning_needs_response', payment_intent: 'pi_1' };
-    expect(webhook('charge.dispute.created', warning)).toBeNull();
+  it.each([
+    ['charge.dispute.created', 'warning_needs_response'],
+    ['charge.dispute.closed', 'warning_closed'],
+    ['charge.dispute.created', 'prevented'],
+  ])('ignores %s with status %s, since no money moved', (type, status) => {
+    expect(webhook(type, { id: 'dp_1', status, payment_intent: 'pi_1' })).toBeNull();
+  });
+
+  it('ignores other products, and payments that did not go through Checkout', () => {
     const other = { ...session, metadata: {} };
     expect(webhook('checkout.session.completed', other)).toBeNull();
-    const charge = { amount: 500, amount_refunded: 500, payment_intent: 'pi_2', metadata: {} };
-    expect(webhook('charge.refunded', charge)).toBeNull();
+    const old = { id: 'x', amount: 5, status: 'won', payment_intent: null };
+    expect(webhook('refund.created', old)).toBeNull();
+    expect(webhook('charge.dispute.closed', old)).toBeNull();
   });
 
   it('refuses a webhook signed with another secret', () => {

@@ -15,7 +15,8 @@ export class FakePayments implements Payments {
 
   async createCheckout(accountId: string): Promise<{ url: string }> {
     const payment = `fake:${randomUUID()}`;
-    const purchase = { accountId, credits: CREDIT_PACK.credits, reference: payment, payment };
+    const { credits, usdCents: amount } = CREDIT_PACK;
+    const purchase = { accountId, credits, amount, reference: payment, payment };
     const url = new URL('/fake-checkout', this.#publicUrl);
     const body = JSON.stringify(purchase);
     url.searchParams.set('body', body);

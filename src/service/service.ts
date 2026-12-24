@@ -3,6 +3,7 @@ import type { PaymentEvent, Purchase } from '../payments/payments.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import type { RenderSpec } from '../render/spec.ts';
 import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
+import { RenderBudget } from './budget.ts';
 import { ServiceError } from './errors.ts';
 import { newSeed, type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
 import type { Account, Render, Store } from './store.ts';
@@ -25,6 +26,10 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long links to upload and to download work. */
 export const LINK_MS = 60 * 60 * 1000;
+/** Stripe closes a payment page after a day. */
+const KEEP_CHECKOUTS_MS = DAY_MS;
+/** Stripe can send a message again for up to 30 days. */
+const KEEP_UNKNOWN_PAYMENTS_MS = 30 * DAY_MS;
 
 export interface RenderRequest {
   uploadId: string;
@@ -53,9 +58,11 @@ export interface RenderServiceOptions {
   catalog: PresetCatalog;
   /** Given to the first account from an IP address each day. */
   startingCredits?: number;
-  /** Everyone's renders together, to put a limit on what a day can cost. */
-  maxRendersPerDay?: number | undefined;
+  budget?: RenderBudget;
   creditsForSale?: boolean;
+  /** Closes a payment page, so that nobody can pay there anymore. */
+  expireCheckout?: ((checkout: string) => Promise<void>) | undefined;
+  log?: (message: string, details: Record<string, unknown>) => void;
   now?: () => number;
 }
 
@@ -66,7 +73,9 @@ export class RenderService {
   readonly #storage: Storage;
   readonly creditsForSale: boolean;
   readonly #startingCredits: number;
-  readonly #maxRendersPerDay: number;
+  readonly #budget: RenderBudget;
+  readonly #expireCheckout: (checkout: string) => Promise<void>;
+  readonly #log: (message: string, details: Record<string, unknown>) => void;
   readonly #now: () => number;
 
   constructor(options: RenderServiceOptions) {
@@ -75,7 +84,9 @@ export class RenderService {
     this.#storage = options.storage;
     this.creditsForSale = options.creditsForSale ?? false;
     this.#startingCredits = options.startingCredits ?? 0;
-    this.#maxRendersPerDay = options.maxRendersPerDay ?? Number.POSITIVE_INFINITY;
+    this.#budget = options.budget ?? new RenderBudget(options.store);
+    this.#expireCheckout = options.expireCheckout ?? (async () => {});
+    this.#log = options.log ?? (() => {});
     this.#now = options.now ?? Date.now;
   }
 
@@ -111,22 +122,39 @@ export class RenderService {
 
   /** Safe to call again for the same purchase. */
   addPurchase(purchase: Purchase): boolean {
-    if (!this.#store.account(purchase.accountId)) {
-      throw new ServiceError('not_found', 'No such account');
+    const { accountId, payment, amount } = purchase;
+    if (!this.#store.account(accountId)) throw new ServiceError('not_found', 'No such account');
+    return this.#store.transaction(() => {
+      if (!this.#store.isClosed(accountId)) return this.#store.addPurchase(purchase, this.#now());
+      // Written down without credits, so that its refund is known and this is logged once.
+      if (this.#store.addPurchase({ ...purchase, credits: 0 }, this.#now())) {
+        const details = { level: 'error', accountId, payment, amount };
+        this.#log('paid after deleting the account, refund this', details);
+      }
+      return false;
+    });
+  }
+
+  /** Remembers a payment page until it closes by itself. */
+  async addCheckout(accountId: string, checkout: string): Promise<void> {
+    // The account may have been deleted while the page was being made.
+    if (this.#store.isClosed(accountId)) await this.#closeCheckout(checkout);
+    else this.#store.addCheckout(checkout, accountId, this.#now());
+  }
+
+  /** If this fails and someone pays there after all, `addPurchase` reports it. */
+  async #closeCheckout(checkout: string): Promise<void> {
+    try {
+      await this.#expireCheckout(checkout);
+    } catch (error) {
+      this.#log('could not close a payment page', { checkout, error: String(error) });
     }
-    return this.#store.addPurchase(purchase, this.#now());
   }
 
   /** Returns false if it changed nothing. An error makes the provider send it again later. */
   handlePayment(event: PaymentEvent): boolean {
     if (event.type === 'purchase') return this.addPurchase(event);
-    const known = this.#store.hasPurchase(event.payment);
-    if (event.type === 'refund') {
-      // Marked as ours, so we have yet to hear about the purchase itself.
-      if (!known) throw new ServiceError('not_found', 'No such purchase');
-      return this.#store.refundPurchase(event, this.#now());
-    }
-    return known && this.#store.disputePurchase(event, this.#now());
+    return this.#store.returnPayment(event, this.#now());
   }
 
   freeRendersLeft(account: Account): number {
@@ -163,12 +191,7 @@ export class RenderService {
       request.selection.mode === 'random'
         ? { ...request.selection, seed: request.selection.seed ?? newSeed() }
         : request.selection;
-    if (!this.#store.upload(request.uploadId, account.id)) {
-      throw new ServiceError(
-        'not_found',
-        'No such upload, or it has been deleted. Upload it again',
-      );
-    }
+    this.#checkUpload(account, request.uploadId);
     if (!(await this.#storage.exists(uploadKey(request.uploadId)))) {
       throw new ServiceError('upload_missing', 'PUT the file to the upload URL first');
     }
@@ -180,6 +203,8 @@ export class RenderService {
       // Again, since another request may have got here while the file was checked.
       const raced = this.#findRepeat(caller, asked);
       if (raced) return raced;
+      // The upload may be gone too, on its own or with the whole account.
+      this.#checkUpload(account, request.uploadId);
       this.#checkLimits(account.id, ip, credits);
       const createdAt = this.#now();
       this.#store.createRender({
@@ -203,6 +228,15 @@ export class RenderService {
     return first?.render;
   }
 
+  #checkUpload(account: Account, id: string): void {
+    if (!this.#store.upload(id, account.id)) {
+      throw new ServiceError(
+        'not_found',
+        'No such upload, or it has been deleted. Upload it again',
+      );
+    }
+  }
+
   #checkSelection(selection: PresetSelection): void {
     if (selection.mode === 'list') {
       const unknown = selection.ids.filter((id) => !this.catalog.get(id));
@@ -216,9 +250,8 @@ export class RenderService {
 
   #checkLimits(accountId: string, ip: string, credits: number): void {
     const since = this.#now() - DAY_MS;
-    if (this.#store.renderTriesSince(since) >= this.#maxRendersPerDay) {
-      throw new ServiceError('busy', 'We have reached our limit for today. Try again tomorrow');
-    }
+    const refusal = this.#budget.refusal(this.#now(), this.#store.rendersBeforeTry());
+    if (refusal) throw new ServiceError('busy', refusal);
     if (
       this.#store.failedRendersSince({ accountId }, since) >= FAILED_RENDERS_PER_DAY ||
       this.#store.failedRendersSince({ ip }, since) >= FAILED_RENDERS_PER_DAY_PER_IP
@@ -320,19 +353,21 @@ export class RenderService {
     if (!this.#store.upload(id, account.id)) {
       throw new ServiceError('not_found', 'No such upload, or it has been deleted already');
     }
-    if (this.#store.isUploadInUse(id)) {
-      throw new ServiceError('conflict', 'A video is being made from it. Cancel that first');
-    }
-    this.#store.markUploadDeleted(id, this.#now());
+    this.#store.transaction(() => {
+      if (this.#store.isUploadInUse(id)) {
+        throw new ServiceError('conflict', 'A video is being made from it. Cancel that first');
+      }
+      this.#store.markUploadDeleted(id, this.#now());
+    });
     await this.#storage.delete(uploadKey(id));
   }
 
   /**
-   * Deletes every file and makes the key useless. What stays is needed for the limits and the
+   * Deletes every file, closes payment pages and makes the key useless. What stays is needed for the limits and the
    * books, and says nothing about who it was.
    */
   async deleteAccount(account: Account): Promise<void> {
-    const { uploads, videos } = this.#store.transaction(() => {
+    const { uploads, videos, checkouts } = this.#store.transaction(() => {
       const renders = this.#store.renders(account.id, -1);
       if (renders.some(({ status }) => status === 'rendering')) {
         throw new ServiceError('conflict', 'A video is being rendered. Try again when it is done');
@@ -342,6 +377,7 @@ export class RenderService {
     });
     for (const id of uploads) await this.#storage.delete(uploadKey(id));
     for (const id of videos) await this.#storage.delete(videoKey(id));
+    for (const id of checkouts) await this.#closeCheckout(id);
   }
 
   /**
@@ -361,17 +397,19 @@ export class RenderService {
   async cleanUp(): Promise<void> {
     const now = this.#now();
     this.#store.forgetAddresses(now - DAY_MS);
+    this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS);
+    this.#store.forgetUnknownPayments(now - KEEP_UNKNOWN_PAYMENTS_MS);
     for (const id of this.#store.expiredRenders(now)) {
       await this.#storage.delete(videoKey(id));
       this.#store.markVideoDeleted(id);
     }
-    const stale = this.#store.staleUploads({
+    const created = {
       usedBefore: now - KEEP_UPLOAD_MS,
       unusedBefore: now - KEEP_UNUSED_UPLOAD_MS,
-    });
-    for (const id of stale) {
+    };
+    // A file that is left when this gets interrupted belongs to nothing, so it goes below.
+    for (const id of this.#store.deleteStaleUploads(created, now)) {
       await this.#storage.delete(uploadKey(id));
-      this.#store.markUploadDeleted(id, now);
     }
     await this.#storage.deleteLeftovers(
       (key) => this.#store.isFileKnown(key),

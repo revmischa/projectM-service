@@ -16,6 +16,9 @@ const ok = (stdout: Buffer | string = ''): SandboxResult => ({
   stdout: Buffer.from(stdout),
   stderr: '',
 });
+const slow = () => {
+  throw new SandboxTimeoutError('slow');
+};
 const failed: SandboxResult = { exitCode: 1, stdout: Buffer.alloc(0), stderr: 'it broke' };
 const moving = Buffer.concat([0, 40, 80, 120].map((v) => Buffer.alloc(THUMBNAIL_BYTES, v)));
 
@@ -105,6 +108,8 @@ describe('renderVideo', () => {
     sandbox.gpu = true;
     await renderVideo(sandbox, input);
     expect(renderCommand()?.argv).toContain('nvh264enc');
+    // Nothing that opens the upload gets near the driver.
+    expect(sandbox.commands.filter(({ gpu }) => gpu)).toEqual([renderCommand()]);
   });
 
   it.each<[string, () => void]>([
@@ -122,11 +127,11 @@ describe('renderVideo', () => {
     [
       'timeout',
       () => {
-        sandbox.render = () => {
-          throw new SandboxTimeoutError('slow');
-        };
+        sandbox.render = slow;
       },
     ],
+    ['timeout', () => (sandbox.normalize = slow)],
+    ['timeout', () => (sandbox.probeVideo = slow)],
   ])('fails with %s and leaves nothing behind', async (code, arrange) => {
     arrange();
     await expect(renderVideo(sandbox, input)).rejects.toMatchObject({ code });

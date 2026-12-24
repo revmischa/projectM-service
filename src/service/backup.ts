@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
-import { copyFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
-import { basename, join, relative, resolve } from 'node:path';
+import { copyFile, lstat, mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const DATABASE = 'service.sqlite';
@@ -11,13 +11,15 @@ const DATABASE = 'service.sqlite';
  */
 export async function backUp(
   dataDir: string,
-  target: string,
+  folder: string,
   { databaseOnly = false }: { databaseOnly?: boolean } = {},
 ): Promise<void> {
-  if (!relative(resolve(dataDir), resolve(target)).startsWith('..')) {
+  // Without a slash at the end, which would put the partial backup inside the folder.
+  const target = resolve(folder);
+  if (await lstat(target).catch(() => null)) throw new Error(`${target} already exists`);
+  if (!relative(await realPath(dataDir), await realPath(target)).startsWith('..')) {
     throw new Error('The backup has to go outside the data folder');
   }
-  if (await exists(target)) throw new Error(`${target} already exists`);
   // So that an interrupted backup doesn't look like a complete one.
   const partial = `${target}.partial`;
   await rm(partial, { recursive: true, force: true });
@@ -86,6 +88,17 @@ async function copy(from: string, to: string): Promise<void> {
   } catch (error) {
     // The service deletes files that are past their time.
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || (await exists(from))) throw error;
+  }
+}
+
+/** Where a path really leads, also if the last parts of it don't exist yet. */
+async function realPath(path: string): Promise<string> {
+  const full = resolve(path);
+  try {
+    return await realpath(full);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || full === dirname(full)) throw error;
+    return join(await realPath(dirname(full)), basename(full));
   }
 }
 

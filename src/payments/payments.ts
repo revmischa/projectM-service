@@ -4,6 +4,8 @@ export const CREDIT_PACK = { credits: 5, usdCents: 500 } as const;
 export interface Purchase {
   accountId: string;
   credits: number;
+  /** What was paid, in cents. */
+  amount: number;
   /** Unique per purchase, so hearing about it twice adds the credits once. */
   reference: string;
   /** What a later refund or dispute refers to. */
@@ -13,10 +15,27 @@ export interface Purchase {
 /** What a payment provider can tell us. `id` is unique per message, so a repeated one is ignored. */
 export type PaymentEvent =
   | ({ type: 'purchase' } & Purchase)
-  /** How much of the payment has been returned so far, from 0 to 1. */
-  | { type: 'refund'; id: string; payment: string; share: number }
+  /**
+   * One of possibly several refunds, in cents. It can fail days later, and then the money is ours
+   * again. A failed one stays failed.
+   */
+  | {
+      type: 'refund';
+      id: string;
+      refund: string;
+      payment: string;
+      amount: number;
+      failed: boolean;
+    }
   /** The buyer's bank took the money, or gave it back if `held` is false. */
-  | { type: 'dispute'; id: string; payment: string; held: boolean; at: number };
+  | {
+      type: 'dispute';
+      id: string;
+      dispute: string;
+      payment: string;
+      held: boolean;
+      at: number;
+    };
 
 export interface Payments {
   /** Returns the page where a person pays. */

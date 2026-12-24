@@ -38,7 +38,7 @@ RUN fetch-commit projectM-visualizer/projectm "$PROJECTM_COMMIT" /src/projectm \
 # requests ending in https://github.com/projectM-visualizer/gst-projectm/pull/36.
 # They make single presets, exact frame rates, sorted preset directories and
 # rendering without an X server work. Move to a master commit once they merge.
-ARG GST_PROJECTM_COMMIT=46d4ca0c382746659f94485d80c273aa76c521a4
+ARG GST_PROJECTM_COMMIT=8dbb8ed2e39f86d8d7408947f742879dcae7ce4e
 RUN fetch-commit projectM-visualizer/gst-projectm "$GST_PROJECTM_COMMIT" /src/gst-projectm \
  && cmake -S /src/gst-projectm -B /build/gst-projectm -G Ninja \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/projectm \
@@ -59,6 +59,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
       libgl1-mesa-dri libglx-mesa0 libegl1 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /opt/projectm /opt/projectm
+# Tells OpenGL about NVIDIA's driver. The driver comes from the host, but not every host brings this
+# file along, and without it everything is drawn on the CPU.
+COPY nvidia-egl.json /usr/share/glvnd/egl_vendor.d/10_nvidia.json
 ENV GST_PLUGIN_PATH=/opt/projectm/gstreamer \
     HOME=/tmp XDG_RUNTIME_DIR=/tmp \
     GST_GL_API=opengl3 GST_GL_PLATFORM=egl GST_GL_WINDOW=surfaceless
