@@ -52,7 +52,7 @@ export class Worker {
   readonly #leaseMs: number;
   /** When it should have made progress by. In the past until the first look at the queue. */
   #deadline = Number.NEGATIVE_INFINITY;
-  /** Files or containers of a dead worker may be around. */
+  /** Files or containers of a dead worker may be around, or of this one after Docker failed. */
   #leftovers = true;
 
   constructor(options: WorkerOptions) {
@@ -202,8 +202,12 @@ export class Worker {
       if (!(await this.#record(() => this.#renew(render)))) throw new Error('Lost the lease');
       await storage.store(videoKey(render.id), outputPath);
       return result;
+    } catch (error) {
+      // A container may still be running. Then the folder stays, for `#removeLeftovers`.
+      this.#leftovers = error instanceof SandboxBrokenError;
+      throw error;
     } finally {
-      await rm(work, { recursive: true, force: true });
+      if (!this.#leftovers) await rm(work, { recursive: true, force: true });
     }
   }
 

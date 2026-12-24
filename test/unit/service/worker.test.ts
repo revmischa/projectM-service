@@ -232,6 +232,25 @@ describe('when Docker fails', () => {
     expect(credits()).toBe(5);
   });
 
+  it('removes a container that could not be stopped, later', async () => {
+    const killed: string[] = [];
+    const { worker } = other({
+      render: async (input) => {
+        if (killed.length === 0) throw new SandboxBrokenError('did not stop');
+        return h.render(input);
+      },
+      killOwned: async (owner) => void killed.push(owner),
+    });
+    const renderId = await start();
+    await expect(worker.runOnce()).rejects.toThrow('did not stop');
+    const folders = await readdir(join(h.dir, 'work'));
+    expect(folders).toHaveLength(1);
+    await worker.runOnce();
+    expect(killed).toEqual(folders);
+    expect(fresh(renderId).status).toBe('done');
+    expect(await readdir(join(h.dir, 'work'))).toEqual([]);
+  });
+
   it('waits for it to work before taking the next one', async () => {
     let works = false;
     let checks = 0;
