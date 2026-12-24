@@ -29,7 +29,7 @@ const SLACK_MS = 2 * 60_000;
  * database.
  */
 const KEEP_FREE_BYTES = 1e9;
-/** How often to try writing something down, a second apart, while the queue doesn't answer. */
+/** How often to try writing something down while the queue doesn't answer, waiting longer each time. */
 const RECORD_TRIES = 5;
 
 export interface WorkerOptions {
@@ -203,7 +203,7 @@ export class Worker {
         const final = error instanceof LimitReachedError || error instanceof RefusedError;
         if (final || attempt >= recordTries || signal?.aborted) throw error;
         this.#options.log('could not write to the queue', describe(error));
-        await sleep(1000);
+        await sleep(Math.min(attempt, 15) * 1000);
       }
     }
   }

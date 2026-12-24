@@ -279,6 +279,23 @@ describe('workerRoutes', () => {
     await expect(queue.activeOwners()).rejects.toThrow('do not know');
   });
 
+  it('keeps the finished video when the database is locked for a moment', async () => {
+    const id = await ask();
+    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 1 });
+    const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
+    await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
+    await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT', body: MP4 });
+    const finishRender = h.store.finishRender.bind(h.store);
+    h.store.finishRender = () => {
+      throw new Error('database is locked');
+    };
+    const finish = () => post(`renders/${id}/finish`, { owner: 'worker-a' });
+    expect((await finish()).status).toBe(500);
+    h.store.finishRender = finishRender;
+    expect(await (await finish()).json()).toEqual({ mine: true });
+    expect(await readFile(h.storage.path(videoKey(id)), 'utf8')).toBe(MP4);
+  });
+
   it('is not misled by a redirect', async () => {
     const elsewhere = await listen(() => Response.redirect(`${url}/worker/owners`), {
       ...{ port: 0, host: '127.0.0.1' },

@@ -58,14 +58,19 @@ render. One worker on another machine does.
 from strangers, and a container is not a perfect wall:
 
 - A user of its own for the worker, that isn't in the groups `docker`, `sudo`, `lxd`, `video` or `render`.
-- Rootless Docker for that user. `pnpm worker` refuses to work for another machine without it, unless
-  `ALLOW_ROOT_DOCKER=true`.
+- Rootless Docker for that user. `pnpm worker` refuses to work without it, also for a service on localhost,
+  which may be a tunnel. So does `pnpm start` when it renders for a public address. `ALLOW_ROOT_DOCKER=true`
+  turns that off, for trying things out with your own songs and never for those of strangers.
+- Limits that work: rootless Docker ignores the ones on CPU, memory and processes unless systemd passes them on.
+  `docker info` warns about it, and `docker run --rm --memory=64m projectm-renderer cat
+  /sys/fs/cgroup/memory.max` has to print 67108864.
 - Home folders, backups and other disks hidden from both the worker and its Docker.
 - `DATA_DIR` on a file system of its own with a fixed size, mounted with `nosuid,nodev,noexec`.
 - Rendering on the CPU at first. The GPU's driver is a large piece of code that containers talk to directly.
 
 ```shell
 umask 077; openssl rand -hex 32 > worker-token      # the token, the same on both sides
+pnpm renderer:build                                 # in the Docker that will be used, after each update
 
 WORKER_TOKEN="$(cat worker-token)" pnpm start       # the website
 SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the other machine
@@ -74,11 +79,12 @@ SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the ot
 - The worker only makes calls to the service, so its machine needs no open port. While it is off, videos wait.
 - Its token is good for taking the next video, one at a time, and for the song and result of that one. It
   doesn't give access to accounts, credits or other files. Whoever has it could still go through the queue
-  and get every song in it, so change it on the service if it gets out.
+  and get every song in it, so change it on the service if it gets out, and
+  restart both sides.
 - Both sides need the same presets, and should run the same version. If they don't fit together, the worker
   gets no work and says why in its log.
 - When the connection breaks, the worker tries again for ten minutes. If it can't be reached for a minute, the
-  video is put back in the queue and started over. SIGTERM puts it back at once.
+  video goes to the next worker that asks for work, and is started over. SIGTERM puts it back at once.
 - It uses 4 CPU threads unless `RENDERER_CPUS` says otherwise. `RENDERER_GPU=true` uses the GPU.
 - `/health` of the service has `workerSilentSeconds`, the time since a worker last called. A worker that is off
   isn't a failure of the website, so set an alert on it, or on `waitingSeconds`.

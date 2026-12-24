@@ -80,6 +80,8 @@ set these as well when it runs on a public address:
 - `HOST=0.0.0.0` if a proxy on another machine or in another container has to reach it. By default it only
   listens on 127.0.0.1.
 - `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart.
+- `WORKER_TOKEN` to render on another machine, or a rootless Docker to render on this one. See
+  [Rendering on another machine](docs/OPERATIONS.md#rendering-on-another-machine) for both.
 - `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to
   tell people apart, and it is only safe if nobody can go around those proxies.
 - `MAX_RENDERS_PER_DAY` and `MAX_RENDERS_PER_MONTH` limit everyone's videos together, in any 24 hours and
