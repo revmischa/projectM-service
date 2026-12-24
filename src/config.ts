@@ -54,6 +54,7 @@ const envSchema = z.object({
 });
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+const LISTEN_LOCAL = ['localhost', '127.0.0.1', '::1'];
 export const isLocal = (url: string) => LOCAL_HOSTS.includes(new URL(url).hostname);
 
 export type Config = ReturnType<typeof loadConfig>;
@@ -85,7 +86,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     renderer: {
       image: values.RENDERER_IMAGE,
       gpu: values.RENDERER_GPU,
-      rootlessOnly: isPublic && !values.ALLOW_ROOT_DOCKER,
+      rootlessOnly: (isPublic || !LISTEN_LOCAL.includes(values.HOST)) && !values.ALLOW_ROOT_DOCKER,
       ...(values.RENDERER_CPUS ? { cpus: values.RENDERER_CPUS } : {}),
     },
     workerToken: values.WORKER_TOKEN,
