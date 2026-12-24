@@ -13,11 +13,11 @@ const IDLE_MS = 2 * 60 * 1000;
  */
 export async function listen(
   fetch: Hono<{ Bindings: HttpBindings }>['fetch'],
-  port: number,
+  { port, host }: { port: number; host: string },
   idleMs = IDLE_MS,
 ): Promise<Server> {
   const serverOptions = { requestTimeout: REQUEST_MS };
-  const server = serve({ fetch, port, serverOptions }) as Server;
+  const server = serve({ fetch, port, hostname: host, serverOptions }) as Server;
   server.setTimeout(idleMs);
   await new Promise<void>((resolve, reject) => {
     server.once('listening', resolve);

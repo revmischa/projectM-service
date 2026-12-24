@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { afterEach, expect, it } from 'vitest';
 import { listen } from '../../../src/api/listen.ts';
 
+const host = '127.0.0.1';
 let server: Server;
 afterEach(() => {
   server.closeAllConnections();
@@ -35,7 +36,7 @@ async function send(waitMs: number): Promise<string> {
 
 it('gives a slow upload an hour, but closes a connection that goes quiet', async () => {
   const app = new Hono().put('/', async (c) => c.text(`got ${await c.req.text()}`));
-  server = await listen(app.fetch, 0, IDLE_MS);
+  server = await listen(app.fetch, { port: 0, host }, IDLE_MS);
   expect(server.requestTimeout).toBe(60 * 60 * 1000);
   // Longer in total than a connection may be quiet for.
   expect(await send(IDLE_MS / 2)).toContain('got abc');
@@ -43,7 +44,7 @@ it('gives a slow upload an hour, but closes a connection that goes quiet', async
 });
 
 it('says so when the port is taken', async () => {
-  server = await listen(() => new Response(), 0);
+  server = await listen(() => new Response(), { port: 0, host });
   const { port } = server.address() as AddressInfo;
-  await expect(listen(() => new Response(), port)).rejects.toThrow('EADDRINUSE');
+  await expect(listen(() => new Response(), { port, host })).rejects.toThrow('EADDRINUSE');
 });

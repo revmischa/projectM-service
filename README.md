@@ -77,6 +77,8 @@ things too: their refunds and disputes are remembered for 30 days and change not
 To let people try the paid qualities for free, leave `PAYMENTS` off and set `STARTING_CREDITS`. Always
 set these as well when it runs on a public address:
 
+- `HOST=0.0.0.0` if a proxy on another machine or in another container has to reach it. By default it only
+  listens on 127.0.0.1.
 - `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart.
 - `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to
   tell people apart, and it is only safe if nobody can go around those proxies. Addresses in

@@ -1,7 +1,8 @@
-import { copyFile, lstat, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { normalizeArgv, probeArgv, renderArgv, thumbnailArgv } from './pipeline.ts';
-import { type Mount, type Sandbox, SandboxTimeoutError } from './sandbox.ts';
+import { removeTree } from './remove.ts';
+import { type Mount, type Sandbox, SandboxLimitError, SandboxTimeoutError } from './sandbox.ts';
 import { type RenderSpec, videoFormat } from './spec.ts';
 import { checkPicture, checkStreams, parseProbe } from './verify.ts';
 
@@ -66,11 +67,14 @@ export async function renderVideo(sandbox: Sandbox, input: RenderInput): Promise
     await rename(video, input.outputPath);
     return { durationSeconds, renderSeconds };
   } catch (error) {
-    // Any of the tools can hang, not only the renderer.
+    // Any of the tools can hang or flood us, not only the renderer.
+    if (error instanceof SandboxLimitError) {
+      throw new RenderError('render_failed', 'A tool wrote too much', { cause: error });
+    }
     if (!(error instanceof SandboxTimeoutError)) throw error;
     throw new RenderError('timeout', 'A tool took too long', { cause: error });
   } finally {
-    await rm(work, { recursive: true, force: true });
+    await removeTree(work);
   }
 }
 
@@ -83,7 +87,12 @@ async function prepareAudio(sandbox: Sandbox, input: RenderInput, work: string) 
   ];
   // Decode one second more than allowed, to tell "too long" from "exactly at the limit".
   const argv = normalizeArgv('/in/upload', '/out/audio.wav', input.maxDurationSeconds + 1);
-  const decoded = await sandbox.run({ argv, mounts, timeoutMs: PREPARE_TIMEOUT_MS });
+  const decoded = await sandbox
+    .run({ argv, mounts, timeoutMs: PREPARE_TIMEOUT_MS })
+    .catch((error: unknown) => {
+      if (!(error instanceof SandboxLimitError)) throw error;
+      throw new RenderError('bad_audio', 'Decoding wrote too much', { cause: error });
+    });
   if (decoded.exitCode !== 0) {
     throw new RenderError('bad_audio', 'Could not decode any audio', { cause: decoded.stderr });
   }
@@ -135,7 +144,7 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
     { host: files.presets, container: '/in/presets' },
     { host: dir, container: '/out', writable: true },
   ];
-  const timeoutMs = renderTimeoutMs(spec, files.durationSeconds);
+  const timeoutMs = renderTimeoutMs(spec, files.durationSeconds, sandbox.gpu);
   const result = await sandbox.run({ argv, mounts, timeoutMs, gpu: true });
   if (result.exitCode !== 0) {
     throw new RenderError('render_failed', `Renderer exited with ${result.exitCode}`, {
@@ -158,10 +167,18 @@ async function isPlainFile(path: string): Promise<boolean> {
   );
 }
 
-/** Around four times what eight CPU threads need, so only a hang gets here. */
-export function renderTimeoutMs({ quality, fps }: RenderSpec, durationSeconds: number): number {
+/**
+ * Around four times what eight CPU threads need, so only a hang gets here. A GPU is much faster at the
+ * long ones. The most is for a song of 20 minutes in 4K, which would otherwise get most of a day.
+ */
+export function renderTimeoutMs(
+  { quality, fps }: RenderSpec,
+  durationSeconds: number,
+  gpu = false,
+): number {
   const perSecond = { '720p': 4, '1080p': 8, '4k': 32 }[quality] * (fps / 30);
-  return Math.round((120 + durationSeconds * perSecond) * 1000);
+  const most = (gpu ? 3 : 8) * 60 * 60;
+  return Math.round(Math.min(120 + durationSeconds * perSecond, most) * 1000);
 }
 
 async function verify(sandbox: Sandbox, spec: RenderSpec, video: string, durationSeconds: number) {

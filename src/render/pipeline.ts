@@ -9,10 +9,9 @@ const KEYFRAME_SECONDS = 2;
 /** Decodes the first audio stream of whatever was uploaded to a plain WAV. */
 export function normalizeArgv(input: string, output: string, maxSeconds: number): Argv {
   return [
-    'ffmpeg',
-    ...['-nostdin', '-v', 'error'],
-    // Playlists and the like could otherwise point at other files.
-    ...['-protocol_whitelist', 'file', '-i', input],
+    // Knows a few audio formats and nothing else, see the Dockerfile.
+    'ffmpeg-audio',
+    ...['-nostdin', '-v', 'error', '-protocol_whitelist', 'file', '-i', input],
     ...['-map', '0:a:0', '-map_metadata', '-1', '-t', String(maxSeconds)],
     ...['-ac', '2', '-ar', String(SAMPLE_RATE), '-c:a', 'pcm_s16le', '-f', 'wav', output],
   ];

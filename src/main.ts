@@ -8,6 +8,9 @@ const log = (message: string, details: Record<string, unknown> = {}) => {
   );
 };
 
+// Uploads, videos and the database are nobody else's business.
+process.umask(0o077);
+
 const config = loadConfig(process.env);
 const stop = await startServer(config, new DockerSandbox(config.renderer), log);
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

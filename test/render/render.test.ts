@@ -2,7 +2,8 @@ import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { probeArgv } from '../../src/render/pipeline.ts';
+import { normalizeArgv, probeArgv } from '../../src/render/pipeline.ts';
+import { removeTree } from '../../src/render/remove.ts';
 import { renderVideo } from '../../src/render/render.ts';
 import { DockerSandbox, SandboxTimeoutError } from '../../src/render/sandbox.ts';
 import type { RenderSpec } from '../../src/render/spec.ts';
@@ -104,6 +105,45 @@ describe.concurrent('renderVideo', () => {
     expect(await colorAt(outputPath, 4, 'iw:ih/5:0:ih*4/5')).toBe('blue');
   });
 
+  it('opens the usual kinds of audio, and nothing more', async () => {
+    const formats = await mkdtemp(join(dir, 'formats-'));
+    const make = async (name: string, ...args: string[]) => {
+      const input = ['-f', 'lavfi', '-i', 'sine=duration=2'];
+      const made = await sandbox.run({
+        argv: ['ffmpeg', '-v', 'error', ...input, ...args, `/out/${name}`],
+        mounts: [{ host: formats, container: '/out', writable: true }],
+        timeoutMs: 30_000,
+      });
+      expect(made.stderr).toBe('');
+    };
+    const decode = async (name: string) => {
+      const { exitCode } = await sandbox.run({
+        argv: normalizeArgv('/in/upload', '/out/audio.wav', 60),
+        mounts: [
+          { host: join(formats, name), container: '/in/upload' },
+          { host: await mkdtemp(join(formats, 'out-')), container: '/out', writable: true },
+        ],
+        timeoutMs: 30_000,
+      });
+      return exitCode === 0;
+    };
+    await Promise.all([
+      ...['a.mp3', 'a.wav', 'a.flac', 'a.aiff', 'a.m4a', 'a.aac', 'a.ogg'].map((name) =>
+        make(name),
+      ),
+      make('a.opus', '-c:a', 'libopus'),
+      make('a.webm', '-c:a', 'libopus'),
+      make('alac.m4a', '-c:a', 'alac'),
+      make('24bit.wav', '-c:a', 'pcm_s24le'),
+      make('float.wav', '-c:a', 'pcm_f32le'),
+      make('a.wma'),
+    ]);
+    await writeFile(join(formats, 'list.ffconcat'), "ffconcat version 1.0\nfile '/etc/passwd'\n");
+    const names = (await readdir(formats)).filter((name) => !name.startsWith('out-')).sort();
+    const opened = await Promise.all(names.map(decode));
+    expect(names.filter((_, i) => !opened[i])).toEqual(['a.wma', 'list.ffconcat']);
+  });
+
   it('refuses audio over the limit', async () => {
     const input = {
       audioPath: audio,
@@ -142,6 +182,18 @@ describe.concurrent('DockerSandbox', () => {
       'read-only',
       String(process.getuid?.()),
     ]);
+  });
+
+  it('can always clean up after a tool', async () => {
+    const out = await mkdtemp(join(dir, 'locked-'));
+    await sandbox.run({
+      argv: ['sh', '-c', 'mkdir -p /out/a/b && echo x > /out/a/b/c && chmod 0 /out/a/b /out/a'],
+      mounts: [{ host: out, container: '/out', writable: true }],
+      timeoutMs: 30_000,
+    });
+    await expect(rm(out, { recursive: true, force: true })).rejects.toThrow('EACCES');
+    await removeTree(out);
+    await expect(readdir(out)).rejects.toThrow('ENOENT');
   });
 
   it('kills a command that hangs', async () => {

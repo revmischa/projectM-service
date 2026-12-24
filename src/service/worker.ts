@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, rm, statfs } from 'node:fs/promises';
+import { mkdir, readdir, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { PresetCatalog } from '../presets/catalog.ts';
+import { removeTree } from '../render/remove.ts';
 import { RenderError, type RenderInput, type RenderResult } from '../render/render.ts';
 import { SandboxBrokenError, type SandboxJob } from '../render/sandbox.ts';
 import { presetCount } from '../render/spec.ts';
@@ -230,7 +231,10 @@ export class Worker {
     for (const owner of owners) {
       if (active.has(owner)) continue;
       await killOwned?.(owner);
-      await rm(join(workDir, owner), { recursive: true, force: true });
+      // Nothing writes to it anymore. If it still can't be removed, that is no reason to stop rendering.
+      await removeTree(join(workDir, owner)).catch((error: unknown) =>
+        this.#options.log('could not remove a work folder', { owner, ...describe(error) }),
+      );
     }
     this.#leftovers = false;
   }
@@ -253,7 +257,7 @@ export class Worker {
       this.#leftovers = error instanceof SandboxBrokenError;
       throw error;
     } finally {
-      if (!this.#leftovers) await rm(work, { recursive: true, force: true });
+      if (!this.#leftovers) await removeTree(work);
     }
   }
 
