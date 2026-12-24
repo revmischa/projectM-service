@@ -53,7 +53,7 @@ better than this. A 60 second song at 720p on 8 threads took 46.5 seconds.
 
 The clip times above, times 20, at on-demand prices in us-east-1 on 2026-12-22. These are estimates:
 cloud CPUs and GPUs differ from the desktop they were measured on. The L4 in a g6 has not been
-measured. Not included are the service's management fee, around 10%, and starting an instance, which
+measured. Not included are Lambda's management fee, around 10%, and starting an instance, which
 adds a few minutes (up to about $0.05) to the first job after a quiet period.
 
 |         | CPU                            | GPU (g6.xlarge, $0.805/h) |
@@ -64,30 +64,57 @@ adds a few minutes (up to about $0.05) to the first job after a quiet period.
 | 4K30    | $0.19 (c7i.4xlarge, $0.714/h)  | $0.055                    |
 | 4K60    |                                | $0.091                    |
 
-**Downloads can cost more than rendering.** The 4K30 clip was 46 MB, so a song is about 900 MB, and
-S3 charges roughly $0.09 per GB sent out. Cloudflare R2 speaks the S3 API and doesn't charge for
-that, so videos should live there.
+**Downloads can cost more than rendering.** The 4K30 clip was 46 MB, so a song is about 900 MB. S3
+charges about $0.09 per GB sent out, after the first 100 GB a month, which are free. That covers a
+preview, so videos start out in S3. When it doesn't anymore, move them to R2, Cloudflare's version of
+S3: it speaks the same API and doesn't charge for downloads.
 
 ### Options
 
-|                                        | GPU                          | Scales to zero              | Job limit          | Verdict                              |
-| -------------------------------------- | ---------------------------- | --------------------------- | ------------------ | ------------------------------------ |
-| Lambda                                 | no                           | yes                         | 15 min             | Too small for 4K, dearest per render |
-| Lambda MicroVMs                        | no                           | yes                         | 8 h                | Good isolation, but ARM and CPU only |
-| Lambda Managed Instances               | yes, G-series since Nov 2026 | no, keeps a minimum running | reported as 90 min | Bills an idle GPU                    |
-| Fargate                                | no                           | yes                         | none               | Fine fallback for 720p               |
-| **AWS Batch on ECS Managed Instances** | yes                          | yes                         | none               | **Use this**                         |
-| One GPU box from a cheaper host        | yes                          | no                          | none               | Cheapest if it stays busy            |
+|                                    | GPU                          | Scales to zero      | Job limit | Verdict                              |
+| ---------------------------------- | ---------------------------- | ------------------- | --------- | ------------------------------------ |
+| Lambda                             | no                           | yes                 | 15 min    | Too small for 4K, dearest per render |
+| Lambda MicroVMs                    | no                           | yes                 | 8 h       | Good isolation, but ARM and CPU only |
+| **Lambda Managed Instances**       | yes, G-series since Nov 2026 | yes, since Nov 2026 | 90 min    | **Try first**                        |
+| AWS Batch on ECS Managed Instances | yes                          | yes                 | none      | Fallback, same container image       |
+| Fargate                            | no                           | yes                 | none      | Fallback for 720p                    |
+| One GPU box from a cheaper host    | yes                          | no                  | none      | Cheapest if it stays busy            |
 
-Batch on ECS Managed Instances has a queue, retries, Spot, GPU instances and no charge while idle,
-and runs the same container image. A lone job after a quiet period waits a few minutes for an
-instance. If that turns out to annoy people, 720p can go to Fargate.
+Lambda Managed Instances run a function on EC2 GPU instances in our account, for the EC2 price plus
+9.75%. A queue starts the function, there is nothing to pay while idle, and the image can be the one we
+have. Two things could make it cheaper than the table above: one environment can work on several
+videos at once and share the GPU, and it can use a g6f, which is an instance with a fraction of an L4,
+from about $0.20 an hour.
 
-Sources: [Batch on ECS Managed Instances](https://docs.aws.amazon.com/batch/latest/userguide/ecs-managed-instances-compute-environments.html),
-[Lambda Managed Instances](https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances.html),
-[GPUs on Lambda](https://www.infoq.com/news/2026/11/aws-lambda-gpu-managed-instances/),
+What has to be tried before relying on it:
+
+- **OpenGL and NVENC.** AWS documents CUDA for these functions and says nothing about graphics or
+  video encoding. If the driver's EGL and NVENC libraries aren't in the container, use Batch.
+- **The wait after a quiet period.** AWS says several minutes, and that requests can fail when there is
+  no GPU to be had. The queue has to retry.
+- **Isolation.** Videos that share an environment aren't isolated from each other by AWS.
+
+Sources: [GPU functions](https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-gpu.html),
+[scaling them](https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-gpu-scaling.html),
+[Lambda pricing](https://aws.amazon.com/lambda/pricing/),
+[Batch on ECS Managed Instances](https://docs.aws.amazon.com/batch/latest/userguide/ecs-managed-instances-compute-environments.html),
 [Lambda MicroVMs](https://www.theregister.com/devops/2026/06/23/aws-debuts-lambda-microvms-with-up-to-8-hours-runtime/5260035),
+[S3 pricing](https://aws.amazon.com/s3/pricing/),
 [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
+
+### Benchmark before pricing
+
+`pnpm benchmark` renders the same 4 minute song with the same presets on any machine and prints the
+time, the size and, given the machine's price, the cost per video. Run it on g6f.large, g6f.xlarge,
+g6.xlarge and g4dn.xlarge, with `--gpu` and with `--parallel` from 1 up to where it stops paying off.
+Prices get set after that.
+
+So far there is one result, from the same desktop, on 8 CPU threads and at the price of a c7a.2xlarge:
+
+| Format  | Time  | Speed | Size   | Cost per video |
+| ------- | ----- | ----- | ------ | -------------- |
+| 720p30  | 279 s | 0.86x | 159 MB | $0.0318        |
+| 1080p30 | 417 s | 0.58x | 311 MB | $0.0475        |
 
 ### Everything else
 
@@ -97,8 +124,8 @@ than the render queue will. Jobs go through a store interface, so moving to a bi
 doesn't touch the API.
 
 Infrastructure as code comes with the deployment phase. SST is the first choice because it covers
-AWS and Cloudflare in TypeScript. Check then that it can express Batch on Managed Instances, and use
-Alchemy or Pulumi directly if not.
+AWS and Cloudflare in TypeScript. Check then that it can express GPU functions on Managed Instances,
+and use Alchemy or Pulumi directly if not. Everything runs in us-west-2.
 
 ## Tiers
 
@@ -109,10 +136,13 @@ Alchemy or Pulumi directly if not.
 | Renders     | 3 a day      | by credit                 |
 | Videos kept | 3 days       | 30 days                   |
 
-Suggested prices, to be decided: 1 credit for 1080p, 3 for 4K, and $5 for 5 credits. Card fees have
-a fixed part of around 30 cents, so selling single $1 renders would lose a third of the money.
-Credits avoid that and are easy for agents to budget. A 4K render at $3 costs well under $0.20 to
-make. A failed render gives the credits back.
+**During the preview nothing is for sale.** New accounts get free credits instead, set with
+`STARTING_CREDITS`, once a day per IP address. `MAX_RENDERS_PER_DAY` caps everyone together, so a busy
+day can't cost more than planned.
+
+In the code 1080p costs 1 credit and 4K costs 3, and 5 credits are $5. Those are placeholders until the
+benchmark is done. Whatever the price, sell credits in packs: card fees have a fixed part of around 30
+cents, which would eat a third of a $1 sale. A failed render gives the credits back.
 
 ## Presets, filters and retries
 
@@ -172,9 +202,10 @@ One page, no framework, talking to the same API:
 - **Uploads are hostile.** They are only opened in a container without network, credentials or
   capabilities, with memory, process and time limits. Size is checked while uploading, length after
   decoding. The service never fetches URLs that users give it.
-- **In the cloud**, a Batch job can't start containers of its own. There, one container downloads,
-  the next renders, and a third uploads. The job gets no AWS role, only signed URLs for its own two
-  files, and its network only reaches storage.
+- **In the cloud**, a job can't start containers of its own, so it needs another `Sandbox`: a process
+  with an empty environment inside the job. The job only gets signed URLs for its own two files, its
+  AWS role can do nothing but write logs, and its network only reaches storage. On Lambda, videos that
+  share an environment can only share one if this is tight enough. Otherwise, one at a time.
 - **Free renders** are limited per account and per IP address, with one at a time per account and a
   cap on the queue. Accounts are free to make, so before launch creating one needs a Turnstile check.
 - **Links** to videos are signed and expire. Ids are random and can't be guessed.
@@ -187,8 +218,8 @@ One page, no framework, talking to the same API:
 - **Presets.** The pack has around 9,800 presets by hundreds of authors and no formal license. Its
   [LICENSE.md](https://github.com/projectM-visualizer/presets-cream-of-the-crop/blob/master/LICENSE.md)
   says each author theoretically holds full copyright, and assumes public domain because the presets
-  have been shared freely for decades. Selling renders made with them is a risk that a lawyer should
-  look at. Adding an id to `presets/removed.json` takes one out. A smaller set with permission from
+  have been shared freely for decades. Selling renders made with them is a risk, accepted for
+  now. Adding an id to `presets/removed.json` takes one out. A smaller set with permission from
   its authors would remove the question.
 - **Textures** come from the texture pack and are in the same position.
 - **Preset names** include profanity and worse. Search results show them, so either filter them or
@@ -205,15 +236,22 @@ One page, no framework, talking to the same API:
 5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use. Done,
    except that a refund or chargeback in Stripe doesn't take the credits back yet.
 6. **Website and MCP server.** Done.
-7. **Deployment**: infrastructure as code, R2, Batch, a staging environment, a check of these cost
-   estimates on real instances. Needs accounts and money.
+7. **Preview**: infrastructure as code, one GPU function, S3, the benchmark on real instances, then a
+   public preview with free credits. Needs an AWS spending limit.
 8. **Launch**: domain, terms and privacy pages, takedown address, email sign-in to recover an
    account, alerts and a daily spending limit.
 
-## Decisions for the owner
+## Decisions
 
-1. Prices and free limits. The table above is a suggestion.
-2. Whether to accept the preset licensing risk, and whether to ask a lawyer first.
-3. AWS with R2, or one rented GPU machine to start.
-4. Name and domain.
-5. A Stripe account, or another seller that handles sales tax.
+Made:
+
+- The preset licensing risk is accepted.
+- Free credits in a preview first. Prices come after the benchmark.
+- AWS, in us-west-2. GPU functions on Lambda if they can render, otherwise Batch. S3 before R2.
+
+Open:
+
+1. How much the preview may cost a month.
+2. Prices, after the benchmark.
+3. Name and domain.
+4. A Stripe account, or another seller that handles sales tax. Not needed for the preview.

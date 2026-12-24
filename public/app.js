@@ -50,12 +50,13 @@ async function signIn() {
 }
 
 async function showAccount(account) {
-  const { credits, freeRendersLeft } = account ?? (await call('GET', '/v1/account'));
+  const { credits, creditsForSale, freeRendersLeft } =
+    account ?? (await call('GET', '/v1/account'));
   const buy = el('button', { type: 'button', className: 'quiet', textContent: 'Buy credits' });
   buy.onclick = () => run(buy, buyCredits);
   $('account').replaceChildren(
     `Free videos left today: ${freeRendersLeft}. Credits: ${credits} `,
-    buy,
+    creditsForSale ? buy : '(free during the preview)',
   );
 }
 

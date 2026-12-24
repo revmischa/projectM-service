@@ -21,6 +21,7 @@ export const accountSchema = z
   .object({
     id: z.string(),
     credits: z.number().int(),
+    creditsForSale: z.boolean(),
     freeRendersLeft: z.number().int().openapi({ description: 'In the last 24 hours' }),
   })
   .openapi('Account');

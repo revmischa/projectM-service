@@ -34,8 +34,12 @@ export async function startServer(config: Config, sandbox: Sandbox, log: Log) {
     baseUrl: config.publicUrl,
     secret: config.linkSecret,
   });
-  const { startingCredits } = config;
-  const service = new RenderService({ store, storage, catalog, startingCredits });
+  const service = new RenderService({
+    ...{ store, storage, catalog },
+    startingCredits: config.startingCredits,
+    maxRendersPerDay: config.maxRendersPerDay,
+    creditsForSale: config.payments !== 'off',
+  });
 
   const fake = config.payments === 'fake' ? new FakePayments(config.publicUrl) : undefined;
   const stripe =

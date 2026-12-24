@@ -60,6 +60,11 @@ PAYMENTS=stripe STRIPE_SECRET_KEY=sk_test_... STRIPE_WEBHOOK_SECRET=whsec_... pn
 When deployed, the webhook needs the events `checkout.session.completed` and
 `checkout.session.async_payment_succeeded`.
 
+### Previews
+
+To let people try the paid qualities for free, leave `PAYMENTS` off and set `STARTING_CREDITS`. Always
+set `MAX_RENDERS_PER_DAY` as well where rendering costs money: it limits everyone's videos together.
+
 ## Render one video without the service
 
 Needs Docker. The first image build takes a few minutes.
@@ -75,6 +80,12 @@ if the song is longer. `pnpm presets:fetch` downloads the
 [Cream of the Crop](https://github.com/projectM-visualizer/presets-cream-of-the-crop) pack, about
 9,800 presets, to `data/presets/pack`. `--gpu` renders on an
 NVIDIA GPU and needs the NVIDIA container toolkit.
+
+## Benchmark
+
+`pnpm benchmark --per-hour 0.41` renders a 4 minute song in several formats and prints what each video
+costs on a machine with that hourly price. The song and presets are always the same, so machines can be
+compared. Options: `--gpu`, `--cpus`, `--parallel`, `--formats 1080p60,4k30`, `--seconds`.
 
 ## Presets
 

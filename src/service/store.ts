@@ -89,6 +89,7 @@ const MIGRATIONS = [
    ) STRICT;
    CREATE INDEX renders_by_account ON renders (account_id, created_at);
    CREATE INDEX renders_by_status ON renders (status, created_at);
+   CREATE INDEX renders_by_time ON renders (created_at);
    CREATE INDEX renders_by_ip ON renders (ip, created_at);`,
 ];
 
@@ -263,6 +264,10 @@ export class Store {
 
   queuedRenders(): number {
     return this.#count("renders WHERE status = 'queued'");
+  }
+
+  rendersSince(since: number): number {
+    return this.#count('renders WHERE created_at > ?', since);
   }
 
   /** How many renders are ahead of this one. */

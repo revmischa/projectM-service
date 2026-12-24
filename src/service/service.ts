@@ -45,8 +45,11 @@ export interface RenderServiceOptions {
   store: Store;
   storage: Storage;
   catalog: PresetCatalog;
-  /** Given to every new account. For trying paid features locally. */
+  /** Given to the first account from an IP address each day. */
   startingCredits?: number;
+  /** Everyone's renders together, to put a limit on what a day can cost. */
+  maxRendersPerDay?: number | undefined;
+  creditsForSale?: boolean;
   now?: () => number;
 }
 
@@ -55,31 +58,38 @@ export class RenderService {
   readonly catalog: PresetCatalog;
   readonly #store: Store;
   readonly #storage: Storage;
+  readonly creditsForSale: boolean;
   readonly #startingCredits: number;
+  readonly #maxRendersPerDay: number;
   readonly #now: () => number;
 
   constructor(options: RenderServiceOptions) {
     this.catalog = options.catalog;
     this.#store = options.store;
     this.#storage = options.storage;
+    this.creditsForSale = options.creditsForSale ?? false;
     this.#startingCredits = options.startingCredits ?? 0;
+    this.#maxRendersPerDay = options.maxRendersPerDay ?? Number.POSITIVE_INFINITY;
     this.#now = options.now ?? Date.now;
   }
 
   createAccount(ip: string): { account: Account; apiKey: string } {
-    if (this.#store.accountsSince(ip, this.#now() - DAY_MS) >= ACCOUNTS_PER_DAY_PER_IP) {
+    const recent = this.#store.accountsSince(ip, this.#now() - DAY_MS);
+    if (recent >= ACCOUNTS_PER_DAY_PER_IP) {
       throw new ServiceError('rate_limited', 'Too many new accounts from this address today');
     }
+    // Otherwise making more accounts would be a way to get more credits.
+    const credits = recent === 0 ? this.#startingCredits : 0;
     const id = newId('acc');
     // Only a hash is stored, so a leaked database doesn't leak keys.
     const apiKey = newId('pm');
     this.#store.transaction(() => {
       this.#store.createAccount({ id, keyHash: hashKey(apiKey), ip, createdAt: this.#now() });
-      if (this.#startingCredits > 0) {
-        this.#store.addCredits(id, this.#startingCredits, `starting:${id}`, this.#now());
+      if (credits > 0) {
+        this.#store.addCredits(id, credits, `starting:${id}`, this.#now());
       }
     });
-    return { account: { id, credits: this.#startingCredits }, apiKey };
+    return { account: { id, credits }, apiKey };
   }
 
   authenticate(apiKey: string): Account {
@@ -161,6 +171,9 @@ export class RenderService {
   }
 
   #checkLimits(accountId: string, ip: string, credits: number): void {
+    if (this.#store.rendersSince(this.#now() - DAY_MS) >= this.#maxRendersPerDay) {
+      throw new ServiceError('busy', 'We have reached our limit for today. Try again tomorrow');
+    }
     const { maxActive } = tierFor(credits);
     if (this.#store.activeRenders(accountId) >= maxActive) {
       throw new ServiceError(
@@ -171,7 +184,10 @@ export class RenderService {
     if (credits > 0) {
       const available = this.#store.account(accountId)?.credits ?? 0;
       if (available < credits) {
-        const message = `This costs ${credits} credits and you have ${available}. POST /v1/checkout returns a page where a person can buy more`;
+        const buy = this.creditsForSale
+          ? 'POST /v1/checkout returns a page where a person can buy more'
+          : 'They are not for sale yet';
+        const message = `This costs ${credits} credits and you have ${available}. ${buy}`;
         throw new ServiceError('insufficient_credits', message, { cost: credits, available });
       }
       return;

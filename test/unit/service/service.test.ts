@@ -33,6 +33,13 @@ describe('accounts', () => {
     h.service.createAccount('192.0.2.7');
   });
 
+  it('gives free credits once a day per IP address', () => {
+    const credits = () => h.service.createAccount('192.0.2.6').account.credits;
+    expect([credits(), credits()]).toEqual([5, 0]);
+    h.clock.now += DAY + 1;
+    expect(credits()).toBe(5);
+  });
+
   it("hides other people's uploads and videos", async () => {
     const { account: other } = h.service.createAccount('192.0.2.7');
     const render = await finished();
@@ -111,6 +118,16 @@ describe('createRender', () => {
     };
     for (let i = 0; i < 10; i++) await tryOne();
     await expect(tryOne()).rejects.toThrow(code('rate_limited'));
+  });
+
+  it('stops at the daily limit for everyone, credits or not', async () => {
+    await h.close();
+    h = await harness({ startingCredits: 5, maxRendersPerDay: 1 });
+    await finished();
+    await expect(finished(PAID_SPEC)).rejects.toThrow(code('busy'));
+    expect(credits()).toBe(5);
+    h.clock.now += DAY + 1;
+    expect((await finished(PAID_SPEC)).status).toBe('done');
   });
 
   it('limits uploads', () => {

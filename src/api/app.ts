@@ -211,6 +211,7 @@ export function createApp({ service, payments, clientIp, log }: AppOptions) {
 
   const accountView = (account: Account) => ({
     ...account,
+    creditsForSale: service.creditsForSale,
     freeRendersLeft: service.freeRendersLeft(account),
   });
   const caller = (c: Context<Env>) => ({

@@ -30,7 +30,7 @@ beforeEach(async () => {
   await new Promise((done) => probe.close(done));
   url = `http://localhost:${port}`;
 
-  h = await harness({ baseUrl: url });
+  h = await harness({ baseUrl: url, creditsForSale: true });
   h.clock.now = Date.now();
   const { service, storage, catalog, dir, worker } = h;
   const payments = new FakePayments(url);
