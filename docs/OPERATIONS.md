@@ -49,6 +49,32 @@ start, so something has to start it again.
 Not covered: `/health` says nothing about payments, or about the disk before it is full. A render that hangs is only noticed at
 its time limit, which is hours for long 4K videos.
 
+## Rendering on another machine
+
+The website needs very little of a machine, and rendering a lot. With `WORKER_TOKEN` set, the service doesn't
+render. A worker on another machine does:
+
+```shell
+openssl rand -hex 32   # the token, the same on both sides
+
+WORKER_TOKEN=... pnpm start                                                   # the website
+SERVICE_URL=https://... WORKER_TOKEN=... RENDERER_GPU=true pnpm worker        # the other machine
+```
+
+- The worker only makes calls to the service, so its machine needs no open port. While it is off, videos wait.
+- Its token is good for taking work, and for the files of the video it is making at that moment. It doesn't
+  give access to accounts, credits or other files. To lock a worker out, change the token on the service.
+- Both sides need the same version of the code and the same presets. Otherwise the worker gets no work, and
+  says so in its log.
+- SIGTERM puts back what it is doing. If it dies, or can't be reached for a minute, the next one starts that
+  video over.
+- It uses 4 CPU threads unless `RENDERER_CPUS` says otherwise, and renders one video at a time.
+- `/health` of the service has `workerSilentSeconds`, the time since a worker last called. A worker that is off
+  isn't a failure of the website, so set an alert on it, or on `waitingSeconds`.
+
+A worker opens files from strangers. Before it does that for a public website, give it a user of its own that
+can't read anyone else's files and isn't in the `docker` group, with a rootless Docker.
+
 ## Limits on media tools
 
 Everything that touches an upload runs in a container without network, capabilities or a writable root. It

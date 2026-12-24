@@ -530,6 +530,13 @@ export class Store {
     return row && toRender(row);
   }
 
+  /** The render that this worker is working on. */
+  renderOf(id: string, owner: string): Render | undefined {
+    const sql = "SELECT * FROM renders WHERE id = ? AND owner = ? AND status = 'rendering'";
+    const row = this.#get(sql, id, owner);
+    return row && toRender(row);
+  }
+
   /** The hash is null for a render from before it was stored. */
   renderByIdempotencyKey(
     accountId: string,

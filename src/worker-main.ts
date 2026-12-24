@@ -1,0 +1,63 @@
+// Renders for a service on another machine. It only makes calls to that, and listens to nothing.
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { loadCatalog } from './presets/pack.ts';
+import { renderVideo } from './render/render.ts';
+import { DockerSandbox, sandboxFor } from './render/sandbox.ts';
+import { RemoteQueue } from './service/remote-queue.ts';
+import { Worker } from './service/worker.ts';
+import { loadWorkerConfig } from './worker-config.ts';
+
+/** How often to ask for work. */
+const POLL_MS = 5000;
+/** A video that is done is worth waiting for the network to come back. */
+const RECORD_TRIES = 600;
+const CLEAN_UP_MS = 10 * 60_000;
+const PUT_BACK_MS = 10_000;
+
+process.umask(0o077);
+const log = (message: string, details: Record<string, unknown> = {}) => {
+  process.stdout.write(
+    `${JSON.stringify({ time: new Date().toISOString(), message, ...details })}\n`,
+  );
+};
+
+const config = loadWorkerConfig(process.env);
+// Nothing that is started from here needs it.
+delete process.env.WORKER_TOKEN;
+const presets = join(config.dataDir, 'presets');
+const catalog = await loadCatalog(join(presets, 'index.json'), [
+  'presets/removed.json',
+  'presets/screened-out.json',
+]);
+const sandbox = new DockerSandbox(config.renderer);
+const worker = new Worker({
+  queue: new RemoteQueue({
+    url: config.serviceUrl,
+    token: config.token,
+    presets: catalog.version,
+  }),
+  render: (input, job) => renderVideo(sandboxFor(sandbox, job), input),
+  presetPath: (path) => join(presets, 'pack', path),
+  workDir: join(config.dataDir, 'work'),
+  checkSandbox: () => sandbox.check(),
+  killOwned: (owner) => sandbox.killOwned(owner),
+  recordTries: RECORD_TRIES,
+  ...{ catalog, log },
+});
+
+const stopping = new AbortController();
+const working = worker.run(stopping.signal, POLL_MS);
+setInterval(() => {
+  sandbox.killExpired().catch((error: unknown) => log('clean up failed', { error: String(error) }));
+}, CLEAN_UP_MS);
+log('working', { service: config.serviceUrl, presets: catalog.version });
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, async () => {
+    log('stopping');
+    stopping.abort();
+    await Promise.race([working, sleep(PUT_BACK_MS)]);
+    process.exit(0);
+  });
+}

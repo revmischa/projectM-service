@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 export const presetSchema = z.object({
@@ -25,12 +26,16 @@ const plain = (name: string) => name.trim().toLowerCase();
 /** The presets on offer: everything in the pack that isn't blocked. */
 export class PresetCatalog {
   readonly #presets: Map<string, Preset>;
+  /** The same for everyone who has the same presets on offer. */
+  readonly version: string;
   /** What a search looks at, prepared once because there are thousands. */
   readonly #text: Map<string, string>;
 
   constructor(presets: Preset[], blocked: Iterable<string> = []) {
     const skip = new Set(blocked);
     this.#presets = new Map(presets.filter((p) => !skip.has(p.id)).map((p) => [p.id, p]));
+    const ids = [...this.#presets.keys()].sort().join();
+    this.version = createHash('sha256').update(ids).digest('hex').slice(0, 12);
     this.#text = new Map(
       [...this.#presets.values()].map(
         ({ id, name, subcategory = '' }) =>

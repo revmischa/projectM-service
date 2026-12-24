@@ -5,6 +5,7 @@ import { createApp } from './api/app.ts';
 import { clientNetwork } from './api/client.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import { listen } from './api/listen.ts';
+import { RemoteWorker, workerRoutes } from './api/worker.ts';
 import type { Config } from './config.ts';
 import { currentCommit, healthRoutes } from './health.ts';
 import { FakePayments } from './payments/fake.ts';
@@ -13,6 +14,7 @@ import { loadCatalog } from './presets/pack.ts';
 import { renderVideo } from './render/render.ts';
 import { type Sandbox, sandboxFor } from './render/sandbox.ts';
 import { RenderBudget } from './service/budget.ts';
+import { LocalQueue } from './service/queue.ts';
 import { RenderService } from './service/service.ts';
 import { Store } from './service/store.ts';
 import { Worker } from './service/worker.ts';
@@ -79,8 +81,14 @@ export async function startServer(
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
+  const queue = new LocalQueue({ store, storage, budget, log, ...times });
+  const { workerToken: token } = config;
+  const remoteWorker = token ? new RemoteWorker() : undefined;
+  if (token) {
+    app.route('/', workerRoutes({ queue, store, storage, catalog, token }, remoteWorker));
+  }
   const worker = new Worker({
-    ...{ store, storage, catalog, budget, log, ...times },
+    ...{ catalog, log, queue, ...times },
     render: (input, job) => renderVideo(sandboxFor(sandbox, job), input),
     presetPath: (path) => join(presets, 'pack', path),
     workDir: join(config.dataDir, 'work'),
@@ -88,7 +96,10 @@ export async function startServer(
     killOwned: async (owner) => sandbox.killOwned?.(owner),
   });
   const commit = config.commit ?? (await currentCommit());
-  app.route('/', healthRoutes({ commit, worker, store }));
+  app.route(
+    '/',
+    healthRoutes({ commit, store, ...(remoteWorker ? { remoteWorker } : { worker }) }),
+  );
   app.route('/', pageRoutes());
 
   const server = await listen(app.fetch, config);
@@ -96,9 +107,9 @@ export async function startServer(
 
   // Not before: a copy that can't listen shouldn't touch the queue.
   const stopping = new AbortController();
-  const working = worker.run(stopping.signal);
+  const working = remoteWorker ? undefined : worker.run(stopping.signal);
   const cleanUp = async () => {
-    await sandbox.killExpired?.();
+    if (!remoteWorker) await sandbox.killExpired?.();
     await service.cleanUp();
   };
   const cleaning = setInterval(() => {

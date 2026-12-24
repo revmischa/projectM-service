@@ -4,16 +4,20 @@ import { Hono } from 'hono';
 
 export interface HealthSources {
   commit: string;
-  worker: { healthy(): boolean };
+  /** Left out if the worker is on another machine. */
+  worker?: { healthy(): boolean };
+  remoteWorker?: { silentSeconds(now: number): number | null };
   store: { oldestQueued(): number | null };
   now?: () => number;
 }
 
 /**
  * For whoever watches the service, so it isn't part of the API. Answers 503 when
- * the worker is stuck. A long queue isn't a failure, since a restart wouldn't help.
+ * the worker is stuck. A long queue isn't a failure, since a restart wouldn't help. For the
+ * same reason, neither is a worker on another machine that is off.
  */
-export function healthRoutes({ commit, worker, store, now = Date.now }: HealthSources) {
+export function healthRoutes(sources: HealthSources) {
+  const { commit, worker, remoteWorker, store, now = Date.now } = sources;
   return new Hono().get('/health', (c) => {
     let database = true;
     let waitingSeconds: number | null = null;
@@ -23,10 +27,11 @@ export function healthRoutes({ commit, worker, store, now = Date.now }: HealthSo
     } catch {
       database = false;
     }
-    const checks = { worker: worker.healthy(), database };
+    const checks = { worker: worker?.healthy() ?? true, database };
     const ok = checks.worker && checks.database;
+    const silent = remoteWorker && { workerSilentSeconds: remoteWorker.silentSeconds(now()) };
     c.header('cache-control', 'no-store');
-    return c.json({ ok, commit, checks, waitingSeconds }, ok ? 200 : 503);
+    return c.json({ ok, commit, checks, waitingSeconds, ...silent }, ok ? 200 : 503);
   });
 }
 
