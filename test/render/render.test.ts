@@ -36,12 +36,12 @@ beforeAll(async () => {
 });
 afterAll(() => rm(dir, { recursive: true, force: true }));
 
-/** Which of red, green and blue is strongest at a given second. */
-async function colorAt(video: string, second: number): Promise<string | undefined> {
+/** Which of red, green and blue is strongest at a given second, in part of the picture. */
+async function colorAt(video: string, second: number, crop = 'iw:ih'): Promise<string | undefined> {
   const { stdout } = await sandbox.run({
     argv: [
       ...(['ffmpeg', '-v', 'error', '-ss', String(second), '-i', '/in/video'] as const),
-      ...['-frames:v', '1', '-vf', 'scale=1:1,format=rgb24', '-f', 'rawvideo', '-'],
+      ...['-frames:v', '1', '-vf', `crop=${crop},scale=1:1,format=rgb24`, '-f', 'rawvideo', '-'],
     ],
     mounts: [{ host: video, container: '/in/video' }],
     timeoutMs: 30_000,
@@ -88,6 +88,20 @@ describe.concurrent('renderVideo', () => {
     });
     const streams = parseProbe(probed.stdout.toString()).streams;
     expect(streams.map((s) => s.codec_name).sort()).toEqual(['aac', 'h264']);
+  });
+
+  it('is the right way up', async () => {
+    const outputPath = join(dir, 'upright.mp4');
+    await renderVideo(sandbox, {
+      audioPath: audio,
+      choosePresets: () => [preset('top-red')],
+      outputPath,
+      spec,
+      maxDurationSeconds: 60,
+    });
+
+    expect(await colorAt(outputPath, 4, 'iw:ih/5:0:0')).toBe('red');
+    expect(await colorAt(outputPath, 4, 'iw:ih/5:0:ih*4/5')).toBe('blue');
   });
 
   it('refuses audio over the limit', async () => {

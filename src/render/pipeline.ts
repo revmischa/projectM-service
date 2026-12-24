@@ -60,6 +60,8 @@ export function renderArgv(options: PipelineOptions): Argv {
     ...`audio. ! ${unboundedQueue} ! audioconvert ! projectm`.split(' '),
     `preset=${options.presetDir}`,
     'texture-dir=/opt/projectm/textures',
+    // Would fade the last picture on the CPU, and projectM draws over all of it anyway.
+    'shader=none',
     'enable-playlist=true',
     'shuffle-presets=false',
     `preset-duration=${options.presetSeconds}`,
