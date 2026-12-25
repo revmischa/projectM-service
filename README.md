@@ -204,6 +204,9 @@ can download them, and make videos from them. The list looks like this:
 }
 ```
 
+With `<html lang="en" data-soon>` in `index.html`, the page shows the visuals and samples, says that it opens soon, and
+calls no API. So it can be put online as plain files before the rest is.
+
 The font is [Martian Mono](https://github.com/evilmartians/mono), under the SIL Open Font License.
 
 ## Benchmark
