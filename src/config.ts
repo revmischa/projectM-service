@@ -39,7 +39,7 @@ const envSchema = z.object({
   /** Shows "Continue with Google". docs/OPERATIONS.md says where to get these. */
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
-  /** Free credits for new accounts, once a day per IP address. For previews, so not together with Stripe. */
+  /** Free credits for new accounts, once a day per address. For previews, so not together with Stripe. */
   STARTING_CREDITS: z.coerce.number().int().min(0).default(0),
   /** Everyone's renders together, in any 24 hours. Set this wherever rendering costs money. */
   MAX_RENDERS_PER_DAY: z.coerce.number().int().min(0).optional(),

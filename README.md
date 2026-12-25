@@ -104,7 +104,8 @@ set these as well when it runs on a public address:
   [Rendering on another machine](docs/OPERATIONS.md#rendering-on-another-machine) for both.
 - `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to
   tell people apart, and it is only safe if nobody can go around those proxies. Addresses in
-  `X-Forwarded-For` may have a port, which is ignored.
+  `X-Forwarded-For` may have a port, which is ignored. See
+  [Limits per address](docs/OPERATIONS.md#limits-per-address).
 - `MAX_RENDERS_PER_DAY` and `MAX_RENDERS_PER_MONTH` limit everyone's videos together, in any 24 hours and
   in a calendar month in UTC. Rendering one again because it came out black or frozen counts again. Neither
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
