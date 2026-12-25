@@ -96,6 +96,8 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
    have the free plan.
 2. `pnpm site preview prod`, then `pnpm site deploy prod`. The certificate and CloudFront take some minutes. The files are
    there before the site is.
+   Don't open the domain before that. A computer that looks it up too early remembers for about 15 minutes that it has no
+   address, and the check at the end of the deploy then fails.
 3. Put the site on CloudFront's free plan, with the addresses that the deploy printed and the hosted zone. An account can
    have three free plans.
 
