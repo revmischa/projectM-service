@@ -31,8 +31,8 @@ let answer: (
 ) => Response | undefined | Promise<Response | undefined>;
 const logged: string[] = [];
 
-async function start(limits: RenderLimits = {}) {
-  h = await harness({ startingCredits: 100 });
+async function start(limits: RenderLimits = {}, disk: { realDisk?: boolean } = {}) {
+  h = await harness({ startingCredits: 100, ...disk });
   const now = () => h.clock.now;
   const budget = new RenderBudget(h.store, limits);
   const queue = new LocalQueue({ store: h.store, storage: h.storage, budget, now });
@@ -316,6 +316,32 @@ describe('workerRoutes', () => {
       (await post('claim', { owner, presets: h.catalog.version, protocol: 2 })).json();
     expect(await claim('worker-a')).toMatchObject({ job: { attempts: 1 } });
     expect(await claim('worker-b')).toEqual({ job: null, tookOver: false });
+  });
+
+  it('does so when two ask at the same moment, and counts a try that is sent twice once', async () => {
+    server.close();
+    await h.close();
+    await start({}, { realDisk: true });
+    await ask(PAID_SPEC);
+    await ask(PAID_SPEC);
+    const owners = ['worker-a', 'worker-b'];
+    for (let round = 1; round <= 30; round++) {
+      const claims = await Promise.all(
+        owners.map(async (owner) => {
+          const claim = { owner, presets: h.catalog.version, protocol: 2 };
+          const { job } = (await (await post('claim', claim)).json()) as { job: Job | null };
+          return job ? [{ owner, id: job.id }] : [];
+        }),
+      );
+      const jobs = claims.flat();
+      expect(jobs).toHaveLength(1);
+      for (const { owner, id } of jobs) {
+        const chosen = { owner, tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
+        await Promise.all([1, 2].map(() => post(`renders/${id}/tries`, chosen)));
+        expect(h.store.triesSince(0)).toBe(round);
+        await post(`renders/${id}/requeue`, { owner, countAttempt: false });
+      }
+    }
   });
 
   it('keeps the video of a worker that still has the render', async () => {

@@ -93,6 +93,14 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   /** The render that is being made. Forgotten on a restart, which only makes this less strict. */
   let current: { id: string; since: number; tries: Set<string> } | undefined;
 
+  /** One at a time, since claims and tries look at something, wait for the disk, and then change it. */
+  let last: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    const done = last.then(work);
+    last = done.catch(() => {});
+    return done;
+  };
+
   const limit = bodyLimit({ maxSize: 1024 * 1024 });
   const read = async <T extends z.ZodType>(c: Context, schema: T): Promise<z.output<T>> => {
     const parsed = schema.safeParse(await c.req.json().catch(() => undefined));
@@ -115,10 +123,12 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     if (presets !== catalog.version) {
       throw new ServiceError('conflict', 'The worker has other presets than the service');
     }
-    if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
-    const { job, tookOver = false } = await queue.claim(owner);
-    if (job) current = { id: job.id, since: now(), tries: new Set() };
-    return c.json({ job: job ? toJob(job) : null, tookOver });
+    return inTurn(async () => {
+      if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
+      const { job, tookOver = false } = await queue.claim(owner);
+      if (job) current = { id: job.id, since: now(), tries: new Set() };
+      return c.json({ job: job ? toJob(job) : null, tookOver });
+    });
   });
   app.get('/worker/owners', async (c) => c.json({ owners: await queue.activeOwners() }));
   app.post('/worker/renders/:id/renew', limit, async (c) => {
@@ -128,17 +138,19 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   });
   app.post('/worker/renders/:id/tries', limit, async (c) => {
     const { owner, tryId, ...chosen } = await read(c, trySchema);
-    // It didn't get our answer.
-    if (current?.tries.has(tryId)) return c.json({ mine: Boolean(store.renderOf(id(c), owner)) });
-    try {
-      const mine = await queue.startTry(id(c), owner, chosen);
-      if (mine) current?.tries.add(tryId);
-      return c.json({ mine });
-    } catch (error) {
-      if (error instanceof NoRoomError) return c.json({ noRoom: true });
-      if (!(error instanceof LimitReachedError)) throw error;
-      return c.json({ limit: error.message });
-    }
+    return inTurn(async () => {
+      // It didn't get our answer.
+      if (current?.tries.has(tryId)) return c.json({ mine: Boolean(store.renderOf(id(c), owner)) });
+      try {
+        const mine = await queue.startTry(id(c), owner, chosen);
+        if (mine) current?.tries.add(tryId);
+        return c.json({ mine });
+      } catch (error) {
+        if (error instanceof NoRoomError) return c.json({ noRoom: true });
+        if (!(error instanceof LimitReachedError)) throw error;
+        return c.json({ limit: error.message });
+      }
+    });
   });
   app.post('/worker/renders/:id/finish', limit, async (c) => {
     const { owner } = await read(c, onlyOwner);

@@ -31,10 +31,12 @@ export async function harness(
     baseUrl?: string;
     limits?: RenderLimits;
     google?: OpenIdProvider | undefined;
+    /** Asks the disk for its free space, which takes a moment, instead of going by `disk`. */
+    realDisk?: boolean;
   } & Partial<RenderServiceOptions> = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'service-'));
-  const { baseUrl = 'http://x', limits, google, ...serviceOptions } = options;
+  const { baseUrl = 'http://x', limits, google, realDisk, ...serviceOptions } = options;
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
   const store = new Store(join(dir, 'db.sqlite'));
@@ -42,7 +44,8 @@ export async function harness(
   const disk = { free: 1e12 };
   const freeBytes = async () => disk.free;
   const storage = new LocalStorage({
-    ...{ dir: join(dir, 'files'), baseUrl, secret: 's', freeBytes },
+    ...{ dir: join(dir, 'files'), baseUrl, secret: 's' },
+    ...(realDisk ? {} : { freeBytes }),
     reservedBytes: () => reservedBytes(store, 2),
   });
   const catalog = new PresetCatalog(presets);
