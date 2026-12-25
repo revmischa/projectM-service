@@ -107,7 +107,8 @@ for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of
   const outputs = CODECS.flatMap((codec) =>
     STREAMS.map((stream) => streamArgs({ folder: '/to', id: name, codec, stream, gpu })),
   );
-  // Reading 4K takes longer than a GPU needs for all of them. Without one, they would need too much memory.
+  // Reading 4K takes longer than a GPU needs for all of them. Not tried without one, where all at once may
+  // need too much memory.
   for (const args of gpu ? [outputs.flat()] : outputs)
     await ffmpeg('-i', `/from/${video}`, ...args);
   for (const codec of CODECS) {
