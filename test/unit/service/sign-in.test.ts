@@ -463,12 +463,18 @@ describe('Google', () => {
     const one = browser();
     one.start();
     const { url } = await h.signIn.startGoogle(one.token);
-    const answer = await fetch(url, { redirect: 'manual' });
-    const back = new URL(answer.headers.get('location') ?? '');
-    const finishing = h.signIn.finishGoogle(one.token, Object.fromEntries(back.searchParams), IP);
+    const redirect = await fetch(url, { redirect: 'manual' });
+    const back = new URL(redirect.headers.get('location') ?? '');
     // Another tab is faster, while we ask Google.
+    let answer = () => {};
+    provider.answers = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const finishing = h.signIn.finishGoogle(one.token, Object.fromEntries(back.searchParams), IP);
     const { options } = await h.signIn.startSignIn(one.token);
     const other = h.signIn.signIn(one.token, device.get(options));
+    await other;
+    answer();
     await expect(finishing).rejects.toMatchObject(failed);
     expect(h.signIn.account(await other)?.id).toBe(saved.account().id);
     expect(h.store.identityOwner('google', provider.subject)).toBeUndefined();

@@ -59,15 +59,14 @@ export function renderArgv(options: PipelineOptions): Argv {
     ...`audio. ! ${unboundedQueue} ! audioconvert ! projectm`.split(' '),
     `preset=${options.presetDir}`,
     'texture-dir=/opt/projectm/textures',
-    // Would fade the last picture on the CPU, and projectM draws over all of it anyway.
-    'shader=none',
     'enable-playlist=true',
     'shuffle-presets=false',
     `preset-duration=${options.presetSeconds}`,
     `soft-cut-duration=${softCut}`,
     'mesh-size=64,36',
     ...`! video/x-raw,width=${width},height=${height},framerate=${fps}/1`.split(' '),
-    ...`! ${smallQueue} ! videoconvert !`.split(' '),
+    // One thread, the default, can't keep up with the GPU in 4K.
+    ...`! ${smallQueue} ! videoconvert n-threads=4 !`.split(' '),
     ...encoder(maxKbps, fps, options.gpu),
     ...'! h264parse ! mp4mux name=mux faststart=true'.split(' '),
     // Holds the whole video until the end. The default is in /tmp, which is small.
