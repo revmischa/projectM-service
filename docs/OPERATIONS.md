@@ -15,10 +15,11 @@ It is Postgres. There are two ways to run it:
 - **With `DATABASE_URL`**, it is a server of yours, such as `postgres://user:password@host/name?sslmode=verify-full`,
   and two copies can use it at once. The user has to be allowed to create tables. The address of an Aurora DSQL
   cluster, `postgres://admin@<cluster>.dsql.<region>.on.aws/postgres`, works without a password: it signs in with
-  the AWS credentials of the machine. With one, it uses that, such as a token that opens
-  only this cluster. All queries keep to what DSQL has, but the tests in CI only run on Postgres.
-  `TEST_DSQL_URL=postgres://... pnpm test:dsql` runs the ones with two copies at once on a cluster. Make one just for
-  that, since they delete everything in it.
+  the AWS credentials of the machine. A token as the password works too, but only
+  for tests: it runs out after 15 minutes, or a week at most, and then the service can't connect anymore.
+  All queries keep to what DSQL has, but the tests in CI only run on Postgres.
+  `TEST_DSQL_URL=postgres://... pnpm test:dsql` runs the ones with two copies at once on a cluster. They delete
+  everything in it, so make one just for that and never use it for anything else, also not afterwards.
 
 ## Deploying, stopping and restarting
 
