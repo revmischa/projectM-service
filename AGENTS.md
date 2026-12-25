@@ -50,7 +50,8 @@ After touching:
 - The website goes by a cookie, everyone else by an API key. A request that changes something with the cookie
   has to pass `checkOrigin`, and only `src/api/session.ts` gives out cookies.
 - What can't be undone in an account with a sign-in goes through `SignIn.checkConfirmed`. With the cookie, it
-  also goes through `checkShown`, since another tab may have opened a different account.
+  also goes through `checkShown`, since another tab may have opened a different account. Moving older
+  accounts into it compares the account in the same way.
 - Tests sign in with `authenticator.ts` and `provider.ts` in `test/unit/service/`. They never contact Google.
 - Coverage thresholds are in `vitest.config.ts`. Raise coverage, don't lower the threshold.
 - Keep pull requests small, and update the docs in the same change.

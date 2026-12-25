@@ -245,6 +245,44 @@ it('signs out everywhere', async () => {
   expect((await session()).account).toBeNull();
 });
 
+it('only moves accounts into the one that the page shows', async () => {
+  const old = h.service.createAccount('192.0.2.7');
+  const move = (id: string) =>
+    call('POST', '/v1/session/exchange', { keys: [old.apiKey], move: true }, { 'x-account': id });
+  // The page shows an account, but none is open.
+  expect(await move('acc_other')).toMatchObject(refused(409, 'other_account'));
+  expect(setCookie).toBeNull();
+  await call('POST', '/v1/session');
+  const { id } = (await session()).account;
+  for (const shown of ['acc_other', '']) {
+    expect(await move(shown)).toMatchObject(refused(409, 'other_account'));
+  }
+  expect(h.store.isClosed(old.account.id)).toBe(false);
+  // Without moving anything, nobody has to say so.
+  const look = { keys: [old.apiKey] };
+  const asked = await call('POST', '/v1/session/exchange', look, { 'x-account': '' });
+  expect(asked.body.others).toEqual([0]);
+  expect((await move(id)).status).toBe(200);
+  expect(h.store.currentAccount(old.account.id)).toBe(id);
+});
+
+it('replaces a key at once, or leaves the old one', async () => {
+  await call('POST', '/v1/session');
+  await save();
+  const old = (await call('POST', '/v1/session/key')).body.apiKey;
+  expect(await call('POST', '/v1/session/key')).toMatchObject(refused(409, 'conflict'));
+  h.clock.now += 11 * 60 * 1000;
+  const late = await call('POST', '/v1/session/key?replace=true');
+  expect(late).toMatchObject(refused(403, 'confirm_first'));
+  const { id } = (await session()).account;
+  expect(h.service.authenticate(old).id).toBe(id);
+  h.clock.now -= 11 * 60 * 1000;
+  const { status, body } = await call('POST', '/v1/session/key?replace=true');
+  expect(status).toBe(201);
+  expect(h.service.authenticate(body.apiKey).id).toBe(id);
+  expect(() => h.service.authenticate(old)).toThrow('Unknown');
+});
+
 it('says whether what someone paid for is in this account', async () => {
   await call('POST', '/v1/session');
   const { account } = await session();

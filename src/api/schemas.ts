@@ -156,6 +156,7 @@ export const passkeyProofSchema = credentialSchema.extend({
 
 export const signInUrlSchema = z.object({ url: z.url() });
 export const signInIdSchema = z.object({ provider: z.string(), id: z.string() });
+export const createKeyQuerySchema = z.strictObject({ replace: z.literal('true').optional() });
 export const googleQuerySchema = z.strictObject({ link: z.literal('true').optional() });
 /** Google adds more to this than we need. */
 export const googleAnswerSchema = z.object({

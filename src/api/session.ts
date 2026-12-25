@@ -9,6 +9,7 @@ import type { Account } from '../service/store.ts';
 import { requestLimit } from './client.ts';
 import {
   apiKeySchema,
+  createKeyQuerySchema,
   errorSchema,
   exchangedSchema,
   googleAnswerSchema,
@@ -64,7 +65,14 @@ export function checkOrigin(c: Context, { origin }: Pick<SignIn, 'origin'>): voi
  * which one it shows, so that a permanent change can't end up in the other one.
  */
 export function checkShown(c: Context, account: Account | undefined): void {
-  if (!account || c.req.header('x-account') === account.id) return;
+  if (!account || shownAccount(c) === account.id) return;
+  refuseOther();
+}
+
+/** Empty if the page shows none. */
+const shownAccount = (c: Context) => c.req.header('x-account') ?? '';
+
+function refuseOther(): never {
   const message = 'Another account is open in this browser now. Nothing was changed';
   throw new ServiceError('other_account', message);
 }
@@ -133,6 +141,7 @@ const routes = {
   }),
   createKey: createRoute({
     ...{ method: 'post', path: '/v1/session/key', hide },
+    request: { query: createKeyQuerySchema },
     responses: { 201: json(apiKeySchema, 'The key'), ...errors },
   }),
   revokeKey: createRoute({
@@ -193,6 +202,8 @@ export function addSessionRoutes(
   });
   app.openapi(routes.exchange, (c) => {
     const { keys, move } = c.req.valid('json');
+    // What moves has to end up in the account that the page shows, or in a new session if it has none.
+    if (move && shownAccount(c) !== (signIn.account(cookie.get(c))?.id ?? '')) refuseOther();
     const { token, ...result } = signIn.exchangeKeys(cookie.get(c), keys, { move });
     remember(c, token);
     return c.json(result, 200);
@@ -235,7 +246,10 @@ export function addSessionRoutes(
     signIn.remove(forChange(c), c.req.valid('param'));
     return c.body(null, 204);
   });
-  app.openapi(routes.createKey, (c) => c.json({ apiKey: signIn.createKey(forChange(c)) }, 201));
+  app.openapi(routes.createKey, (c) => {
+    const replace = c.req.valid('query').replace === 'true';
+    return c.json({ apiKey: signIn.createKey(forChange(c), { replace }) }, 201);
+  });
   app.openapi(routes.revokeKey, (c) => {
     signIn.revokeKey(forChange(c));
     return c.body(null, 204);
