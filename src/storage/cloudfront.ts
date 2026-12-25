@@ -1,5 +1,5 @@
 import { getSignedUrl } from '@aws-sdk/cloudfront-signer';
-import type { Storage } from './storage.ts';
+import { dispositionOf, type Storage } from './storage.ts';
 
 export interface CloudFrontOptions {
   /** Where the bucket's files are, such as https://videos.example. */
@@ -13,13 +13,13 @@ export interface CloudFrontOptions {
  * Links to files in a bucket behind CloudFront. It has to pass `response-content-disposition` on to S3,
  * which then sends the name of the file.
  */
-export function cloudFrontLinks(options: CloudFrontOptions): Storage['downloadUrl'] {
-  const { url: base, keyPairId, privateKey } = options;
-  return (key, { filename, expiresAt }) => {
+export function cloudFrontLinks(settings: CloudFrontOptions): Storage['downloadUrl'] {
+  const { url: base, keyPairId, privateKey } = settings;
+  return (key, options) => {
     // Not with a + for each space, which not everyone who checks a signature reads the same way.
-    const disposition = encodeURIComponent(`inline; filename="${filename}"`);
+    const disposition = encodeURIComponent(dispositionOf(options));
     const url = new URL(`${key}?response-content-disposition=${disposition}`, base);
-    const dateLessThan = new Date(expiresAt).toISOString();
+    const dateLessThan = new Date(options.expiresAt).toISOString();
     return getSignedUrl({ url: url.href, keyPairId, privateKey, dateLessThan });
   };
 }
