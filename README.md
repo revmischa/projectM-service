@@ -133,6 +133,10 @@ MAX_DOWNLOAD_GB_PER_DAY=50
 MAX_STORED_GB=40
 ```
 
+40 GB is enough for 500 free videos a month, which are kept for 3 days, but not for as many paid ones, which are kept
+for 30. It holds about 130 songs of 4 minutes in 1080p, or 44 in 4K, and is full after that. 500 of them a month take
+160 GB in 1080p and 450 GB in 4K, so set `MAX_STORED_GB` and the disk to what you want to sell.
+
 Uploads are refused when less than 5 GB of disk is free, on top of what the video that is being made can
 still take. One that no video is made from is deleted after two hours, the others after three days. A video
 that might not fit on the disk is refunded before it is rendered. See [Disk space](docs/OPERATIONS.md#disk-space).
