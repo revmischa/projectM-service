@@ -68,8 +68,14 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **What it can cost at worst.** The function is the only part that grows with traffic and has no ceiling of its own. One
   environment that is busy all day costs about $5.40, so there are at most two. The firewall limits requests per address,
   and an alarm turns the function off when it has used too much in a day. The page and the samples go on without it.
+  That sets its concurrency limit to 0, so turning it on again is one command.
+- **Logs** are kept for two weeks, without a line for each request, since they cost by size.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
 - **Downloads** go through CloudFront, never straight from S3, where a GB costs $0.09.
+
+There are two stages, one to try things on and the real one, and they share nothing. Migrations run on the first one before
+the other. What Alchemy knows about them is kept in AWS, not here or on one computer, and holds no readable secrets.
+Restoring the database from a backup has to have worked once before credits cost money.
 
 Steps, each of which works on its own:
 
