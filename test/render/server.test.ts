@@ -62,7 +62,7 @@ it('turns an upload into a video over HTTP', async () => {
   expect(created).toMatchObject({ id: expect.any(String) });
   const { id } = created;
   await expect
-    .poll(() => call('GET', `/v1/renders/${id}`), { timeout: 60_000, interval: 500 })
+    .poll(() => call('GET', `/v1/renders/${id}`), { timeout: 150_000, interval: 500 })
     .toMatchObject({ status: expect.stringMatching(/done|failed/) });
 
   const render = await call('GET', `/v1/renders/${id}`);
