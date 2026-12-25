@@ -120,6 +120,8 @@ function whose(by: Whose): [string, ...string[]] {
 /** The network around a home, or nothing if only the home counts. */
 const areaOf = (ip: string) => ip.slice(0, ip.indexOf('/') + 1);
 
+const marks = (values: unknown[]) => values.map(() => '?').join(', ');
+
 /**
  * Queries are here and nowhere else. What reads something and then changes it because of that has to
  * be in a transaction, or something else may get in between.
@@ -776,17 +778,28 @@ export class Store {
 
   /** Whether a stored file belongs to an upload or a video that hasn't been deleted. */
   async isFileKnown(key: string): Promise<boolean> {
-    const [folder, name = ''] = key.split('/');
-    if (folder === 'uploads') {
-      return (await this.#count('uploads WHERE id = ? AND deleted_at IS NULL', name)) > 0;
+    return (await this.knownFiles([key])).has(key);
+  }
+
+  /** Those of these files that are known. For up to 1000 at a time, with one question for each folder. */
+  async knownFiles(keys: string[]): Promise<Set<string>> {
+    const known = new Set<string>();
+    const uploads = keys.filter((key) => key.startsWith('uploads/')).map((key) => key.slice(8));
+    if (uploads.length > 0) {
+      const sql = `SELECT id FROM uploads WHERE id IN (${marks(uploads)}) AND deleted_at IS NULL`;
+      for (const { id } of await this.#all(sql, ...uploads)) known.add(`uploads/${id}`);
     }
-    const video = name.replace(/\.mp4$/, '');
-    return (
-      (await this.#count(
-        "renders WHERE id = ? AND video = ? AND (status = 'rendering' OR expires_at IS NOT NULL)",
-        ...[renderOfVideo(video), video],
-      )) > 0
-    );
+    const videos = keys
+      .filter((key) => key.startsWith('videos/'))
+      .map((key) => key.replace(/^videos\/(.*?)(\.mp4)?$/, '$1'));
+    if (videos.length > 0) {
+      const sql = `SELECT video FROM renders WHERE id IN (${marks(videos)})
+        AND (status = 'rendering' OR expires_at IS NOT NULL)`;
+      for (const { video } of await this.#all(sql, ...videos.map(renderOfVideo))) {
+        known.add(`videos/${video}.mp4`);
+      }
+    }
+    return new Set(keys.filter((key) => known.has(key)));
   }
 
   /** The account that a stored video belongs to now. */

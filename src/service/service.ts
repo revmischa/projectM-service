@@ -583,7 +583,7 @@ export class RenderService {
       // Also what was left when an earlier clean-up was interrupted.
       leftovers: () =>
         this.#storage.deleteLeftovers(
-          (key) => this.#store.isFileKnown(key),
+          (keys) => this.#store.knownFiles(keys),
           now - KEEP_UNUSED_UPLOAD_MS,
         ),
     };

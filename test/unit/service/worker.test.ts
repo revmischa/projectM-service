@@ -447,6 +447,9 @@ describe('a render whose worker died', () => {
     const current = await claim();
     expect(current).not.toBe(old);
     expect(await about(old)).toEqual([false, undefined]);
+    const { uploadId } = (await h.store.renderOf(id, 'worker')) ?? {};
+    const files = [old, current, `uploads/${uploadId}`, 'uploads/other', `${current}.part`, 'else'];
+    expect([...(await h.store.knownFiles(files))]).toEqual([current, `uploads/${uploadId}`]);
     expect(await about(current)).toEqual([true, h.account.id]);
   });
 });

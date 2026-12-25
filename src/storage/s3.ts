@@ -15,7 +15,7 @@ import {
   UploadPartCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { KEY, type Storage, type Transfer } from './storage.ts';
+import { KEY, type KnownFiles, type Storage, type Transfer } from './storage.ts';
 
 /** A request can have 5 GB at most, and a video 10,000 parts. After a break, one part is sent again. */
 const PART_BYTES = 64 * 1024 ** 2;
@@ -162,20 +162,20 @@ export class S3Storage implements Storage {
     return true;
   }
 
-  async deleteLeftovers(
-    isKnown: (key: string) => Promise<boolean>,
-    changedBefore: number,
-  ): Promise<void> {
+  async deleteLeftovers(knownOf: KnownFiles, changedBefore: number): Promise<void> {
     for (const Prefix of ['uploads/', 'videos/']) {
       const pages = paginateListObjectsV2(
         { client: this.#client },
         { Bucket: this.#bucket, Prefix },
       );
       for await (const { Contents = [] } of pages) {
-        for (const { Key: key = '', LastModified } of Contents) {
-          const isOld = LastModified && LastModified.getTime() < changedBefore;
-          if (isOld && KEY.test(key) && !(await isKnown(key))) await this.delete(key);
-        }
+        // At most 1000 in each page.
+        const old = Contents.flatMap(({ Key: key = '', LastModified }) =>
+          LastModified && LastModified.getTime() < changedBefore && KEY.test(key) ? [key] : [],
+        );
+        if (old.length === 0) continue;
+        const known = await knownOf(old);
+        for (const key of old) if (!known.has(key)) await this.delete(key);
       }
     }
   }

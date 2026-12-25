@@ -6,7 +6,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { ServiceError } from '../service/errors.ts';
-import { KEY, type Storage, VIDEOS_KEEP_FREE_BYTES } from './storage.ts';
+import { KEY, type KnownFiles, type Storage, VIDEOS_KEEP_FREE_BYTES } from './storage.ts';
 
 /** Uploads are refused below this, so that rendering and the database keep working. */
 const KEEP_FREE_BYTES = 5e9;
@@ -35,6 +35,9 @@ export interface SignedRequest {
 
 const otherSize = (size: number) =>
   new ServiceError('invalid_request', `The file has to have ${size} bytes, as you said before`);
+
+/** How many the clean-up asks about in one question. */
+const FILES_AT_ONCE = 1000;
 
 /** Files in a directory, behind signed URLs that work like a bucket's. */
 export class LocalStorage implements Storage {
@@ -214,22 +217,22 @@ export class LocalStorage implements Storage {
     await rm(this.path(key), { force: true });
   }
 
-  async deleteLeftovers(
-    isKnown: (key: string) => Promise<boolean>,
-    changedBefore: number,
-  ): Promise<void> {
+  async deleteLeftovers(knownOf: KnownFiles, changedBefore: number): Promise<void> {
     for (const folder of ['uploads', 'videos']) {
       const names = await readdir(join(this.#dir, folder)).catch(() => []);
-      for (const name of names) {
-        const key = `${folder}/${name}`;
-        // An unfinished upload has a longer name, so it is never a known key.
-        if (await isKnown(key)) continue;
-        const path = join(this.#dir, key);
-        const changed = await stat(path).then(
-          (stats) => stats.mtimeMs,
-          () => Number.POSITIVE_INFINITY,
-        );
-        if (changed < changedBefore) await rm(path, { force: true });
+      for (let from = 0; from < names.length; from += FILES_AT_ONCE) {
+        const keys = names.slice(from, from + FILES_AT_ONCE).map((name) => `${folder}/${name}`);
+        const known = await knownOf(keys);
+        for (const key of keys) {
+          // An unfinished upload has a longer name, so it is never a known key.
+          if (known.has(key)) continue;
+          const path = join(this.#dir, key);
+          const changed = await stat(path).then(
+            (stats) => stats.mtimeMs,
+            () => Number.POSITIVE_INFINITY,
+          );
+          if (changed < changedBefore) await rm(path, { force: true });
+        }
       }
     }
   }

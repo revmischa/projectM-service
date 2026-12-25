@@ -103,10 +103,10 @@ it('stores a file, and deletes it', async () => {
 
 it('deletes old files that nobody knows', async () => {
   for (const key of ['uploads/a', 'uploads/b', 'videos/a.mp4']) await put(key, key);
-  const isKnown = async (key: string) => key === 'uploads/a';
-  await storage.deleteLeftovers(isKnown, Date.now() - HOUR);
+  const knownOf = async (keys: string[]) => new Set(keys.filter((key) => key === 'uploads/a'));
+  await storage.deleteLeftovers(knownOf, Date.now() - HOUR);
   expect(await storage.exists('uploads/b')).toBe(true);
-  await storage.deleteLeftovers(isKnown, Date.now() + HOUR);
+  await storage.deleteLeftovers(knownOf, Date.now() + HOUR);
   const left = ['uploads/a', 'uploads/b', 'videos/a.mp4'].map((key) => storage.exists(key));
   expect(await Promise.all(left)).toEqual([true, false, false]);
 });
