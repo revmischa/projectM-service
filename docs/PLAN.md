@@ -29,7 +29,35 @@ A Lambda function rendered on the CPU, inside the request. A function has at mos
 about 6 vCPUs, and 15 minutes. By the measurements below, a 4 minute song needs about 10 minutes
 there at 1080p, and 4K doesn't fit at all. It also had no GPU.
 
-## Where to render
+## Hosting
+
+The website runs on a small server, and videos are made at home on a desktop with a GPU. The worker there only
+makes calls to the website, so no port is open at home. While that machine is off, videos wait. What has to be in
+place on it first is in [Operations](OPERATIONS.md#rendering-on-another-machine).
+
+| A month                                                       | About     |
+| ------------------------------------------------------------- | --------- |
+| Lightsail server: 1 GB of memory, 40 GB disk, 2 TB of traffic | $7.00     |
+| DNS zone                                                      | $0.50     |
+| Domain, $16 a year                                            | $1.33     |
+| **Total**, without tax and the desktop's electricity          | **$8.83** |
+
+Prices are from AWS for us-west-2 on 2026-12-24. Backups of the database are small enough to cost cents.
+
+- **Traffic.** Both directions count toward the 2 TB, and only sending more than that costs extra, $0.09 per GB. With
+  `MAX_DOWNLOAD_GB_PER_DAY=50`, a month of downloads stays under 1.6 TB. That limit is counted by the service, so set
+  a budget alert at AWS too.
+- **Disk.** After the system, the samples and the room that has to stay free, about 25 GB are left for videos. That is
+  150 free ones in 720p, or 80 in 1080p, each 4 minutes long. 4K is around 900 MB per song and 20 minutes of it can
+  be 9 GB, so it stays off until there is more room.
+- **When that gets too small**, add a disk for $0.10 per GB, or move finished videos to R2: $0.015 per GB, the
+  first 10 GB free, and nothing for downloads. R2 needs a Cloudflare account and a new `Storage`, so it isn't the first step.
+  CloudFront's free plan has 100 GB of downloads a month, less than the server.
+
+## Rendering in the cloud
+
+For when the desktop isn't enough. Nothing here is needed for the preview. GPU instances also need a quota from AWS
+that new accounts don't have.
 
 ### Measurements
 
@@ -67,8 +95,8 @@ adds a few minutes (up to about $0.05) to the first job after a quiet period.
 **Downloads can cost more than rendering.** The 4K30 clip was 46 MB, so a song is about 900 MB. S3
 charges about $0.09 per GB sent out, after the first 100 GB a month, which are free. It also can't limit
 how often a link is used, so nobody can say in advance what a day of downloads costs. R2, Cloudflare's
-version of S3, speaks the same API and doesn't charge for downloads, so finished videos go there before
-anything is public. Uploads can stay in S3, where sending data in is free.
+version of S3, speaks the same API and doesn't charge for downloads, so finished videos would go there.
+Uploads can stay in S3, where sending data in is free.
 
 ### Options
 
@@ -119,14 +147,12 @@ So far there is one result, from the same desktop, on 8 CPU threads and at the p
 
 ### Everything else
 
-The API runs as one small always-on container with SQLite on a disk that is backed up continuously.
-That is around $10 a month, and it is the same code that runs locally. It handles far more traffic
-than the render queue will. Jobs go through a store interface, so moving to a bigger database later
-doesn't touch the API.
+The API is one process with SQLite on a disk that is backed up. It handles far more traffic than the render queue
+will. Jobs go through a store interface, so moving to a bigger database later doesn't touch the API.
 
-Infrastructure as code comes with the deployment phase. SST is the first choice because it covers
-AWS and Cloudflare in TypeScript. Check then that it can express GPU functions on Managed Instances,
-and use Alchemy or Pulumi directly if not. Everything runs in us-west-2.
+One server doesn't need infrastructure as code. With more than that, SST is the first choice because it covers AWS
+and Cloudflare in TypeScript. Check then that it can express GPU functions on Managed Instances, and use Alchemy or
+Pulumi directly if not. Everything runs in us-west-2.
 
 ## Tiers
 
@@ -262,9 +288,9 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
 5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use. Done.
    A refund or a dispute takes the credits back.
 6. **Website and MCP server.** Done.
-7. **Preview**: infrastructure as code, one GPU function, S3 and R2, the benchmark on real instances, then a
-   public preview with free credits. Needs an AWS spending limit and a Turnstile check on new accounts.
-   Signing in with passkeys and Google is done.
+7. **Preview**: the server, the worker on the desktop, and free credits for everyone. Needs the limits on
+   downloads, disk and costs, a budget alert, a Turnstile check on new accounts, and a test of signing in with real
+   passkeys and Google. Signing in itself is done.
 8. **Launch**: domain, terms and privacy pages, takedown address, alerts and a daily spending limit.
 
 ## Decisions
@@ -274,11 +300,9 @@ Made:
 - The name is Trackmelt, at trackmelt.com. Passkeys only work on one domain, so it stays.
 - The preset licensing risk is accepted.
 - Free credits in a preview first. Prices come after the benchmark.
-- AWS, in us-west-2. GPU functions on Lambda if they can render, otherwise Batch. Videos in R2, because
-  downloads are free there.
+- Less than $10 a month: a small server at AWS in us-west-2, and rendering on a desktop. See [Hosting](#hosting).
 
 Open:
 
-1. How much the preview may cost a month.
-2. Prices, after the benchmark.
-3. A Stripe account, or another seller that handles sales tax. Not needed for the preview.
+1. Prices, after the benchmark.
+2. A Stripe account, or another seller that handles sales tax. Not needed for the preview.
