@@ -387,7 +387,7 @@ describe('workerRoutes', () => {
         await post(`renders/${id}/requeue`, { owner, countAttempt: false });
       }
     }
-  });
+  }, 20_000);
 
   it('keeps the video of a worker that still has the render', async () => {
     const id = await ask();

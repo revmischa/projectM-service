@@ -440,7 +440,9 @@ describe('a full disk', () => {
 
     it('does not start a video in the room that those on their way have', async () => {
       h.store.addCredits(h.account.id, 5, 'more', 1);
-      const [first, second] = [await start(PAID_SPEC), await start(PAID_SPEC)];
+      const first = await start(PAID_SPEC);
+      h.clock.now += 1;
+      const second = await start(PAID_SPEC);
       const started = Promise.withResolvers<void>();
       const arrived = Promise.withResolvers<void>();
       const pull = async (body: ReadableStreamDefaultController) => {
