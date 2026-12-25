@@ -49,13 +49,13 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   of our own, so a CloudFront Function adds the content security policy. AWS accounts on the Free Tier can't have this
   plan.
 - **Paths**: the plan allows five rules for paths, and five for the firewall. The function gets everything by default, so new
-  routes need no rule. S3 gets `/samples/*`, `/backdrop/*`, `/assets/*` with the page's own files, `/v1/presets/*/*` with
-  thumbnails and sources, and `/videos/*`. The function hands out the page itself. In step 1, without a function, S3 is
-  the default.
-- **Lambda Web Function**: runs our Node server as it is, with many requests in one environment. CloudFront adds a secret
-  header to its requests, and the server refuses the others before it does anything else, so going around the firewall
-  leads nowhere. Signed requests would need a hash of the body from the caller, which Stripe can't send, and would
-  probably replace our own `Authorization`.
+  routes need no rule. S3 gets `/` with the page itself, `/files/*` with its scripts, samples and loops,
+  `/v1/presets/*/*` with thumbnails and sources, and `/videos/*`. So the page doesn't need the function. In step 1, S3 is the
+  default for everything.
+- **Lambda Web Function**: runs our Node server as it is, with many requests in one environment. CloudFront signs its
+  requests to it (`IamAuth`), so nobody gets around the firewall. Whether a webhook from Stripe and our own `Authorization`
+  arrive that way has to be tried. If not, CloudFront adds a secret header, and the server refuses what comes without it. That
+  is weaker: anyone who finds the address can use up the `rateLimit`.
 - **Aurora DSQL**: Postgres that costs nothing while idle, with 100,000 units of work and 1 GB free each month. The credits
   and the queue need transactions, and what we have is SQL already, so it fits better than DynamoDB. It has no locks:
   when two transactions change the same row, the second one fails at the end and has to run again. So whatever
@@ -84,10 +84,13 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
 
 Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wasn't clear. Nothing of this has run yet.
 
-- **What it can cost at worst.** The function is the only part that grows with traffic and has no ceiling of its own. There are at
-  least two environments, and `maxEnvironments` keeps it at that. Busy all day, both cost about $11 together. The firewall limits requests per address,
-  and an alarm turns the function off when it has used too much in a day. The page and the samples go on without it.
-  That sets its `rateLimit` to 0, so turning it on again is one command. On normal days `rateLimit` is a ceiling too.
+- **What it can cost at worst.** The function is the only part that grows with traffic and has no ceiling of its own. An
+  environment that is busy all day costs $5.42 a day. `maxEnvironments` can't be less than 2, and two of them come to
+  $10.84 **a day**, or about $325 a month. So before the API goes online there has to be a low `rateLimit` for normal days,
+  and an alarm that sets it to 0 when a day costs too much, tried once for real. The page and the samples go on without
+  the function, and turning it on again is one command.
+- **What has to be measured** on the first stage: AWS may keep a second environment running. Then the $2.90 becomes about $5.80,
+  which with the rest is over $10 a month.
 - **The worker** asks for work every 5 seconds today, which alone is half of the million requests, and a transaction each time.
   With nothing to do it will ask every 30 seconds, about 86,000 times a month. What that costs in DSQL has to be measured
   before relying on the free part.
