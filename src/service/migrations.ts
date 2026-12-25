@@ -73,6 +73,8 @@ export const MIGRATIONS = [
      owner text,
      lease_until bigint,
      claimed_at bigint,
+     -- The name of the video's file. Each claim has another one.
+     video text,
      -- How much room the video takes, for as long as it is there.
      bytes bigint,
      UNIQUE (account_id, idempotency_key)

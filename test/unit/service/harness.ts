@@ -12,7 +12,7 @@ import { SignIn } from '../../../src/service/sign-in.ts';
 import { Store } from '../../../src/service/store.ts';
 import { Worker } from '../../../src/service/worker.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
-import { pendingVideoKey, uploadKey } from '../../../src/storage/storage.ts';
+import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
 import { testDatabase } from './database.ts';
 
 export const id = (n: number) => n.toString(16).padStart(12, '0');
@@ -60,8 +60,8 @@ export async function harness(
     ...{ dir: join(dir, 'files'), baseUrl, secret: 's' },
     ...(realDisk ? {} : { freeBytes }),
     reservedBytes: () =>
-      reservedBytes(store, clock.now, copies, ({ id, owner }) =>
-        remote ? storage.size(pendingVideoKey(id, owner)) : writtenIn(workDir, owner),
+      reservedBytes(store, clock.now, copies, ({ owner, video }) =>
+        remote ? storage.size(videoKey(video)) : writtenIn(workDir, owner),
       ),
   });
   const catalog = new PresetCatalog(presets);
@@ -101,6 +101,12 @@ export async function harness(
     log,
   });
 
+  /** Where the video of a render is in storage, or would be. */
+  const videoOf = async (id: string) => {
+    const { rows } = await database.query('SELECT video FROM renders WHERE id = $1', [id]);
+    return videoKey(String(rows[0]?.video));
+  };
+
   const { account } = await service.createAccount('192.0.2.1');
   const upload = async (owner = account) => {
     const created = await service.createUpload({ account: owner, ip: '192.0.2.1' });
@@ -129,6 +135,6 @@ export async function harness(
       render,
       worker,
     },
-    ...{ account, caller, upload, close },
+    ...{ account, caller, upload, videoOf, close },
   };
 }

@@ -165,9 +165,9 @@ copy are there already. The rest is to be built.
 | Stripe                             | Buying doesn't work, the rest does                 | Every hour, the service goes through Stripe's own list of events of the last days, with refunds and disputes, and adds what it missed                                                                             |
 | Too much traffic                   | See above, in what order it gives way              | An email at each step                                                                                                                                                                                             |
 
-- **Each claim has a file of its own**: render, worker and attempt are in its name. Finishing a video saves that name in the same
-  change that checks who has the render, and links go by the saved name. So a signed URL that is still good can't replace a
-  finished video, and nothing has to be renamed, which S3 can't do. The hourly
+- **Each claim has a file of its own**, with a new name that is saved with the claim. Links go by the saved name. So a worker
+  that lost the render can't replace the video of the next one, not even with a signed URL that is still good, and nothing has to be
+  renamed, which S3 can't do. The hourly
   clean-up deletes what no render names, once it is older than a claim can last. A lifecycle rule can't tell the two apart.
 - **What notices trouble doesn't depend on what it watches.** Credits back after a day, calling for Fargate and the limits run in the
   small scheduled function, and emails come from AWS's alarms.

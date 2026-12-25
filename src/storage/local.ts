@@ -186,11 +186,6 @@ export class LocalStorage implements Storage {
     await rename(path, target);
   }
 
-  /** Gives a file another name, and replaces what had that one. */
-  async rename(from: string, to: string): Promise<void> {
-    await rename(this.path(from), this.path(to));
-  }
-
   async delete(key: string): Promise<void> {
     await rm(this.path(key), { force: true });
   }

@@ -17,7 +17,6 @@ import { type Job, LEASE_MS, LocalQueue } from '../../../src/service/queue.ts';
 import { PROTOCOL, RemoteQueue } from '../../../src/service/remote-queue.ts';
 import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
 import { Worker } from '../../../src/service/worker.ts';
-import { videoKey } from '../../../src/storage/storage.ts';
 import { DAY, FREE_SPEC, harness, PAID_SPEC } from '../service/harness.ts';
 
 const token = 'a-token-for-the-worker-of-40-characters!';
@@ -196,7 +195,7 @@ describe('a worker on another machine', () => {
     expect(await worker.runOnce()).toBe(true);
     expect(await status(id)).toMatchObject({ status: 'done', durationSeconds: 90 });
     expect((await status(id)).presets).toHaveLength(3);
-    expect(await h.storage.exists(videoKey(id))).toBe(true);
+    expect(await h.storage.exists(await h.videoOf(id))).toBe(true);
     expect(await h.store.storedBytes()).toBe(MP4.length);
     expect(await worker.runOnce()).toBe(false);
     expect(await remote.silentSeconds(h.clock.now + 5000)).toBe(5);
@@ -326,7 +325,7 @@ describe('a worker on another machine', () => {
           more = controller;
         },
       });
-      const receiving = h.storage.receive(`videos/${id}--${owner}.mp4`, body, 4 * MiB);
+      const receiving = h.storage.receive(await h.videoOf(id), body, 4 * MiB);
       more?.enqueue(Buffer.alloc(2 * MiB));
       await expect.poll(upload).toBe('ok');
       more?.enqueue(Buffer.alloc(2 * MiB));
@@ -526,7 +525,7 @@ describe('workerRoutes', () => {
     const finish = async (owner: string) => (await post(`renders/${id}/finish`, { owner })).json();
     expect(await finish('worker-a')).toEqual({ mine: false });
     expect(await finish('worker-b')).toEqual({ mine: true });
-    expect(await readFile(h.storage.path(videoKey(id)), 'utf8')).toBe(`${MP4} from b`);
+    expect(await readFile(h.storage.path(await h.videoOf(id)), 'utf8')).toBe(`${MP4} from b`);
   });
 
   it('takes only so much from a service', async () => {
@@ -561,7 +560,7 @@ describe('workerRoutes', () => {
     expect((await finish()).status).toBe(500);
     h.store.finishRender = finishRender;
     expect(await (await finish()).json()).toEqual({ mine: true });
-    expect(await readFile(h.storage.path(videoKey(id)), 'utf8')).toBe(MP4);
+    expect(await readFile(h.storage.path(await h.videoOf(id)), 'utf8')).toBe(MP4);
   });
 
   it('keeps the finished video when the database cannot save', async () => {
@@ -581,7 +580,7 @@ describe('workerRoutes', () => {
     expect((await finish()).status).toBe(500);
     h.store.transaction = transaction;
     expect(await (await finish()).json()).toEqual({ mine: true });
-    expect(await readFile(h.storage.path(videoKey(id)), 'utf8')).toBe(MP4);
+    expect(await readFile(h.storage.path(await h.videoOf(id)), 'utf8')).toBe(MP4);
   });
 
   it('is not misled by a redirect', async () => {

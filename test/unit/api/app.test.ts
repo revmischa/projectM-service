@@ -5,7 +5,7 @@ import { createApp } from '../../../src/api/app.ts';
 import { type DownloadLimits, Downloads } from '../../../src/api/downloads.ts';
 import { fileRoutes, presetFileRoutes } from '../../../src/api/files.ts';
 import { FakePayments } from '../../../src/payments/fake.ts';
-import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
+import { uploadKey } from '../../../src/storage/storage.ts';
 import { DAY, harness, id } from '../service/harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
@@ -262,7 +262,7 @@ describe('API', () => {
     const make = async () => {
       const { body } = await call('POST', '/v1/renders', { uploadId: await upload() });
       await h.worker.runOnce();
-      await writeFile(h.storage.path(videoKey(body.id)), Buffer.alloc(150_000));
+      await writeFile(h.storage.path(await h.videoOf(body.id)), Buffer.alloc(150_000));
       const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;
       return async () => {
         const response = await app.request(videoUrl);
@@ -294,7 +294,7 @@ describe('API', () => {
     };
     const { body } = await call('POST', '/v1/renders', { uploadId: await upload() });
     await h.worker.runOnce();
-    await writeFile(h.storage.path(videoKey(body.id)), Buffer.alloc(1_000_000));
+    await writeFile(h.storage.path(await h.videoOf(body.id)), Buffer.alloc(1_000_000));
     await mkdir(join(h.dir, 'A'));
     await writeFile(join(h.dir, 'A/p3.milk'), 'x'.repeat(200_000));
     const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;

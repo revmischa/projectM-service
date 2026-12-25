@@ -488,9 +488,9 @@ describe('deleting', () => {
     await h.service.deleteAccount(account);
     await expect(h.service.authenticate(apiKey)).rejects.toThrow(code('unauthorized'));
     expect(await h.storage.exists(uploadKey(mine.uploadId))).toBe(false);
-    expect(await h.storage.exists(videoKey(id))).toBe(false);
+    expect(await h.storage.exists(await h.videoOf(id))).toBe(false);
     expect(await h.worker.runOnce()).toBe(false);
-    expect(await h.storage.exists(videoKey(others.id))).toBe(true);
+    expect(await h.storage.exists(await h.videoOf(others.id))).toBe(true);
   });
 
   it('forgets addresses after a day', async () => {
@@ -513,10 +513,10 @@ describe('deleting', () => {
 describe('videos', () => {
   it('links to the video until it is deleted', async () => {
     const render = await finished();
-    expect(h.service.videoUrl(render)).toContain(videoKey(render.id));
+    expect(h.service.videoUrl(render)).toContain(await h.videoOf(render.id));
     await h.service.deleteVideo(h.account, render.id);
     expect(h.service.videoUrl(await h.service.getRender(h.account, render.id))).toBeNull();
-    expect(await h.storage.exists(videoKey(render.id))).toBe(false);
+    expect(await h.storage.exists(await h.videoOf(render.id))).toBe(false);
   });
 
   describe('with a limit on what is stored', () => {
@@ -614,7 +614,7 @@ describe('videos', () => {
     h.clock.now += 3 * DAY + 1;
     expect(h.service.videoUrl(old)).toBeNull();
     await h.service.cleanUp();
-    expect(await h.storage.exists(videoKey(old.id))).toBe(false);
+    expect(await h.storage.exists(await h.videoOf(old.id))).toBe(false);
     expect(await h.storage.exists(uploadKey(old.uploadId))).toBe(false);
     expect(await h.storage.exists(uploadKey(uploadId))).toBe(true);
     const request = { uploadId: old.uploadId, spec: FREE_SPEC, selection: random };
@@ -633,7 +633,7 @@ describe('videos', () => {
       throw new Error('no');
     };
     await h.service.cleanUp();
-    expect(await h.storage.exists(videoKey(old.id))).toBe(false);
+    expect(await h.storage.exists(await h.videoOf(old.id))).toBe(false);
     expect(await h.storage.exists(uploadKey(old.uploadId))).toBe(false);
     const details = { level: 'error', step: 'addresses', error: 'Error: no' };
     expect(logged).toEqual([['clean up failed', details]]);
@@ -649,18 +649,19 @@ describe('videos', () => {
     h.clock.now += 1000;
     const second = await finished();
     h.clock.now += 3 * DAY + 1;
+    const firstKey = await h.videoOf(first.id);
     const remove = h.storage.delete.bind(h.storage);
     h.storage.delete = async (key) => {
-      if (key === videoKey(first.id)) throw new Error('no');
+      if (key === firstKey) throw new Error('no');
       await remove(key);
     };
     await h.service.cleanUp();
-    expect(await h.storage.exists(videoKey(second.id))).toBe(false);
+    expect(await h.storage.exists(await h.videoOf(second.id))).toBe(false);
     const details = { level: 'error', id: first.id, error: 'Error: no' };
     expect(logged).toEqual([['could not delete a file', details]]);
     h.storage.delete = remove;
     await h.service.cleanUp();
-    expect(await h.storage.exists(videoKey(first.id))).toBe(false);
+    expect(await h.storage.exists(await h.videoOf(first.id))).toBe(false);
   });
 
   it('never deletes an upload that a new video uses', async () => {
@@ -691,7 +692,9 @@ describe('videos', () => {
 
     await h.service.cleanUp();
     expect(await readdir(files('uploads'))).toEqual([used.uploadId, `upl_x.2.partial`].sort());
-    expect(await readdir(files('videos'))).toEqual([`${used.id}.mp4`]);
+    expect(await readdir(files('videos'))).toEqual([
+      (await h.videoOf(used.id)).replace('videos/', ''),
+    ]);
     const request = { uploadId: unused, spec: FREE_SPEC, selection: random };
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('not_found'));
   });

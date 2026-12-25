@@ -478,10 +478,10 @@ export class RenderService {
   }
 
   /** A temporary link, or null if there is no video. */
-  videoUrl({ id, status, expiresAt }: Render): string | null {
+  videoUrl({ id, status, expiresAt, video }: Render): string | null {
     const now = this.#now();
-    if (status !== 'done' || expiresAt === null || expiresAt <= now) return null;
-    return this.#storage.downloadUrl(videoKey(id), {
+    if (status !== 'done' || !video || expiresAt === null || expiresAt <= now) return null;
+    return this.#storage.downloadUrl(videoKey(video), {
       filename: `projectm-${id.slice(-8)}.mp4`,
       expiresAt: Math.min(expiresAt, now + LINK_MS),
     });
@@ -525,7 +525,7 @@ export class RenderService {
       return this.#store.closeAccount(account.id, this.#now());
     });
     for (const id of uploads) await this.#storage.delete(uploadKey(id));
-    for (const id of videos) await this.#storage.delete(videoKey(id));
+    for (const video of videos) await this.#storage.delete(videoKey(video));
     for (const id of checkouts) await this.#closeCheckout(id);
     const counts = { uploads: uploads.length, videos: videos.length };
     this.#log('account deleted', { accountId: account.id, ...counts });
@@ -536,16 +536,17 @@ export class RenderService {
    * reset the daily limit.
    */
   async deleteVideo(account: Account, id: string): Promise<void> {
-    const isCanceled = await this.#store.transaction(async () => {
+    const { isCanceled, video } = await this.#store.transaction(async () => {
       const render = await this.getRender(account, id);
       if (render.status === 'rendering') {
         throw new ServiceError('conflict', 'It is being rendered. Try again when it is done');
       }
-      return this.#store.cancelRender(render, this.#now());
+      const isCanceled = await this.#store.cancelRender(render, this.#now());
+      return { isCanceled, video: render.video };
     });
     const details = { id, accountId: account.id };
     if (isCanceled) return this.#log('render canceled', details);
-    await this.#storage.delete(videoKey(id));
+    if (video) await this.#storage.delete(videoKey(video));
     await this.#store.markVideoDeleted(id);
     this.#log('video deleted', details);
   }
@@ -583,8 +584,9 @@ export class RenderService {
   }
 
   async #deleteExpiredVideos(now: number): Promise<void> {
-    await this.#each('videos', await this.#store.expiredRenders(now), async (id) => {
-      await this.#storage.delete(videoKey(id));
+    const expired = await this.#store.expiredRenders(now);
+    await this.#each('videos', expired, async ({ id, video }) => {
+      await this.#storage.delete(videoKey(video));
       await this.#store.markVideoDeleted(id);
     });
   }
@@ -595,20 +597,24 @@ export class RenderService {
       unusedBefore: now - KEEP_UNUSED_UPLOAD_MS,
     };
     // A file that stays belongs to nothing now, so it goes with the leftovers another time.
-    await this.#each('uploads', await this.#store.deleteStaleUploads(created, now), (id) =>
-      this.#storage.delete(uploadKey(id)),
-    );
+    const stale = await this.#store.deleteStaleUploads(created, now);
+    const uploads = stale.map((id) => ({ id }));
+    await this.#each('uploads', uploads, ({ id }) => this.#storage.delete(uploadKey(id)));
   }
 
   /** One that can't be deleted is logged, and doesn't keep the others. */
-  async #each(kind: string, ids: string[], remove: (id: string) => Promise<void>): Promise<void> {
+  async #each<T extends { id: string }>(
+    kind: string,
+    files: T[],
+    remove: (file: T) => Promise<void>,
+  ): Promise<void> {
     let count = 0;
-    for (const id of ids) {
+    for (const file of files) {
       try {
-        await remove(id);
+        await remove(file);
         count++;
       } catch (error) {
-        this.#log('could not delete a file', { level: 'error', id, error: String(error) });
+        this.#log('could not delete a file', { level: 'error', id: file.id, error: String(error) });
       }
     }
     if (count > 0) this.#log('deleted what was past its time', { kind, count });

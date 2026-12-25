@@ -92,7 +92,7 @@ export async function reservedBytes(
   store: Store,
   now: number,
   copies: Copies,
-  written: (render: { id: string; owner: string }) => Promise<number>,
+  written: (render: { owner: string; video: string }) => Promise<number>,
 ): Promise<number> {
   const left = (await store.rendering(now)).map(async (render) => {
     const most = maxVideoBytes(render.spec, render.seconds) * copies;
@@ -229,19 +229,28 @@ export class LocalQueue implements Queue {
     });
   }
 
-  async storeVideo(id: string, _owner: string, path: string) {
-    await this.#storage.store(videoKey(id), path);
+  /** One that lost the render keeps its file. */
+  async storeVideo(id: string, owner: string, path: string) {
+    const video = (await this.#store.renderOf(id, owner))?.video;
+    if (video) await this.#storage.store(videoKey(video), path);
   }
 
-  /** The video has to be in its place already. */
-  async finish(id: string, owner: string) {
-    const bytes = await this.#storage.size(videoKey(id));
+  /** The video has to be in its place already. `video` is the name of one that was looked at. */
+  async finish(id: string, owner: string, video?: string) {
+    video ??= (await this.#store.renderOf(id, owner))?.video ?? undefined;
+    if (!video) return false;
+    const bytes = await this.#storage.size(videoKey(video));
     const now = this.#now();
     const render = await this.#store.transaction(async () => {
       const render = await this.#store.renderOf(id, owner);
       if (!render) return undefined;
       const expiresAt = now + tierFor(render.credits).keepVideoMs;
-      const isFinished = await this.#store.finishRender(id, owner, { now, expiresAt, bytes });
+      const isFinished = await this.#store.finishRender(id, owner, {
+        video,
+        now,
+        expiresAt,
+        bytes,
+      });
       return isFinished ? render : undefined;
     });
     if (!render) return false;
