@@ -82,8 +82,8 @@ export interface RenderFailure {
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS "creditsOwed" FROM accounts';
 
-/** Of the 3000 rows that a transaction in DSQL can change. */
-const ROWS_AT_ONCE = 1000;
+/** A transaction in DSQL can change 3000 rows and 10 MiB, and a video with many presets has 30 KB. */
+const ROWS_AT_ONCE = 200;
 
 /**
  * What a transaction locks, see `Store.lock`. An account when it adds something to it, counts what
@@ -92,6 +92,8 @@ const ROWS_AT_ONCE = 1000;
 export const lockOf = {
   account: (id: string) => `account ${id}`,
   network: (ip: string) => `network ${ip}`,
+  /** Only a hash of who it is, since locks stay for a day. */
+  identity: (provider: string, subjectHash: string) => `identity ${provider} ${subjectHash}`,
   payment: (id: string) => `payment ${id}`,
   /** What everybody may render, and how many wait. */
   renders: 'renders',
@@ -978,8 +980,6 @@ export class Store {
     leaseUntil: number,
     { now = leaseUntil, alone = false }: { now?: number; alone?: boolean } = {},
   ): Promise<Render | undefined> {
-    // Looking first keeps an idle worker from changing something all the time.
-    if ((await this.queuedRenders()) === 0) return undefined;
     // Two that take the same one change the same row.
     return this.transaction(async () => {
       if (alone) {

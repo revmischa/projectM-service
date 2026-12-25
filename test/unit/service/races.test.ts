@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { type RenderSpec, usualVideoBytes } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import { type Database, openDatabase } from '../../../src/service/database.ts';
+import type { OpenIdProvider } from '../../../src/service/openid.ts';
 import { LocalQueue } from '../../../src/service/queue.ts';
 import { hash, RenderService } from '../../../src/service/service.ts';
 import { SignIn } from '../../../src/service/sign-in.ts';
@@ -31,6 +32,17 @@ afterAll(() => postgres?.stop());
 const NOW = 1_800_000_000_000;
 const DEAD = { code: 'internal', message: '' };
 
+/** Remembers what was started, and takes everyone for the same person. */
+const started: string[] = [];
+const google = {
+  name: 'google',
+  signInUrl: async ({ state }: { state: string }) => {
+    started.push(state);
+    return 'http://x';
+  },
+  subject: async () => 'someone',
+} as unknown as OpenIdProvider;
+
 /** Everything but the files, which are always there. */
 function copyOf(
   database: Database,
@@ -48,7 +60,7 @@ function copyOf(
   } as unknown as Storage;
   const budget = new RenderBudget(store, limits);
   const service = new RenderService({ store, storage, catalog, budget, now, startingCredits: 5 });
-  const signIn = new SignIn({ store, service, publicUrl: 'https://videos.example', now });
+  const signIn = new SignIn({ store, service, google, publicUrl: 'https://videos.example', now });
   const queue = new LocalQueue({ store, storage, copies: 1, budget, now });
   return { store, service, signIn, queue };
 }
@@ -317,6 +329,21 @@ describe('two copies at the same moment', { timeout: 60_000 }, () => {
     expect([done.length, errors]).toEqual([1, ['conflict']]);
     const keys = await atOnce(4, (copy) => copy.signIn.createKey(token));
     expect([keys.done.length, keys.errors]).toEqual([1, repeat('conflict', 3)]);
+  });
+
+  it('open one account for a new Google account in several browsers', async () => {
+    const browsers: { token: string | undefined; state: string | undefined }[] = [];
+    for (let i = 0; i < 6; i++) {
+      const { token } = await copies[0].signIn.startGoogle(undefined);
+      browsers.push({ token, state: started.at(-1) });
+    }
+    const { done, errors } = await atOnce(6, ({ signIn }, i) =>
+      signIn.finishGoogle(browsers[i]?.token, { code: 'c', state: browsers[i]?.state }, `home${i}`),
+    );
+    expect(errors).toEqual([]);
+    const accounts = await Promise.all(done.map((token) => copies[0].signIn.account(token)));
+    const owner = await copies[0].store.identityOwner('google', 'someone');
+    expect(accounts.map((account) => account?.id)).toEqual(repeat(owner ?? 'none', 6));
   });
 
   it('take an answer to a sign-in once', async () => {

@@ -26,7 +26,8 @@ import {
 import { MIGRATIONS } from './migrations.ts';
 
 const DUMP = 'database.jsonl';
-const ROWS_AT_ONCE = 500;
+/** DSQL takes 10 MiB in one transaction. */
+const ROWS_AT_ONCE = 200;
 
 /** These only matter right now. */
 export const NOT_IN_BACKUPS = ['locks', 'progress', 'request_counts', 'workers'];

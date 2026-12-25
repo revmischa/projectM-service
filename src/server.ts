@@ -148,12 +148,14 @@ export async function startServer(
   const stopping = new AbortController();
   const working = remoteWorker ? undefined : worker.run(stopping.signal);
   const cleanUp = async () => {
-    if (!remoteWorker) await sandbox.killExpired?.();
+    try {
+      if (!remoteWorker) await sandbox.killExpired?.();
+    } catch (error) {
+      log('clean up failed', { level: 'error', step: 'containers', error: String(error) });
+    }
     await service.cleanUp();
   };
-  const cleaning = setInterval(() => {
-    cleanUp().catch((error: unknown) => log('clean up failed', { error: String(error) }));
-  }, CLEAN_UP_MS);
+  const cleaning = setInterval(cleanUp, CLEAN_UP_MS);
   const saving = setInterval(saveSent, SAVE_SENT_MS);
 
   /**

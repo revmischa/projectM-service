@@ -583,14 +583,13 @@ it('lets the keyboard pass the presets with one Tab, and move between them with 
   expect(await focused()).toBe(shuffled[4]);
 });
 
-it('says how long it has been working, and shows it on a phone', async () => {
+it('says how long it will take while it waits, and shows it on a phone', async () => {
   await page.setViewportSize({ width: 375, height: 700 });
   h.store.claimRender = async () => undefined;
   await page.locator('#file').setInputFiles(song);
   await button('Make the video').click();
   await page.getByText('You can close this page').waitFor();
-  const time = page.locator('.video time');
-  await expect.poll(() => time.textContent(), { timeout: 8000 }).toMatch(/^0:0[1-9]$/);
+  await page.getByText(/^Up next\. Done in about \d min$/).waitFor();
   const inView = await page.evaluate(
     "document.querySelector('.video').getBoundingClientRect().bottom <= innerHeight",
   );

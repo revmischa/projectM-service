@@ -439,8 +439,9 @@ export class RenderService {
   }
 
   /**
-   * Deletes every file, closes payment pages and makes the key and every sign-in useless. What stays
-   * is needed for the limits and the books, and says nothing about who it was. An API key isn't
+   * Deletes the files, closes payment pages and makes the key and every sign-in useless. Of more than
+   * 200 videos, the rest is deleted by the next `cleanUp`. Until then only a link from before opens them.
+   * What stays is needed for the limits and the books, and says nothing about who it was. An API key isn't
    * enough for an account with a sign-in: `confirmed` says that its owner just signed in.
    */
   async deleteAccount(account: Account, { confirmed = false } = {}): Promise<void> {
@@ -481,32 +482,53 @@ export class RenderService {
     await this.#store.markVideoDeleted(id);
   }
 
-  /** Deletes what is past its time. */
+  /**
+   * Deletes what is past its time. A step that fails is logged and doesn't keep the others from
+   * running. This never throws, since all that a caller could do is to call it again later.
+   */
   async cleanUp(): Promise<void> {
     const now = this.#now();
-    await this.#store.forgetAddresses(now - DAY_MS);
-    await this.#store.finishClosing();
-    await this.#store.forgetRequests(Math.floor(now / MINUTE_MS));
-    await this.#store.forgetSessions(now);
-    await this.#store.forgetProgress();
-    await this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS);
-    await this.#store.forgetUnknownPayments(now - KEEP_UNKNOWN_PAYMENTS_MS);
+    const steps: Record<string, () => Promise<void>> = {
+      addresses: () => this.#store.forgetAddresses(now - DAY_MS),
+      'closed accounts': () => this.#store.finishClosing(),
+      requests: () => this.#store.forgetRequests(Math.floor(now / MINUTE_MS)),
+      sessions: () => this.#store.forgetSessions(now),
+      progress: () => this.#store.forgetProgress(),
+      checkouts: () => this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS),
+      payments: () => this.#store.forgetUnknownPayments(now - KEEP_UNKNOWN_PAYMENTS_MS),
+      videos: () => this.#deleteExpiredVideos(now),
+      uploads: () => this.#deleteStaleUploads(now),
+      // Also what was left when an earlier clean-up was interrupted.
+      leftovers: () =>
+        this.#storage.deleteLeftovers(
+          (key) => this.#store.isFileKnown(key),
+          now - KEEP_UNUSED_UPLOAD_MS,
+        ),
+    };
+    for (const [step, run] of Object.entries(steps)) {
+      try {
+        await run();
+      } catch (error) {
+        this.#log('clean up failed', { level: 'error', step, error: String(error) });
+      }
+    }
+  }
+
+  async #deleteExpiredVideos(now: number): Promise<void> {
     for (const id of await this.#store.expiredRenders(now)) {
       await this.#storage.delete(videoKey(id));
       await this.#store.markVideoDeleted(id);
     }
+  }
+
+  async #deleteStaleUploads(now: number): Promise<void> {
     const created = {
       usedBefore: now - KEEP_UPLOAD_MS,
       unusedBefore: now - KEEP_UNUSED_UPLOAD_MS,
     };
-    // A file that is left when this gets interrupted belongs to nothing, so it goes below.
     for (const id of await this.#store.deleteStaleUploads(created, now)) {
       await this.#storage.delete(uploadKey(id));
     }
-    await this.#storage.deleteLeftovers(
-      (key) => this.#store.isFileKnown(key),
-      now - KEEP_UNUSED_UPLOAD_MS,
-    );
   }
 }
 

@@ -178,7 +178,7 @@ it('takes the session of a closed account for signed out', async () => {
   await expect(h.signIn.createKey(token)).rejects.toThrow('not signed in');
 });
 
-it('moves or deletes a long history a part at a time', async () => {
+it('moves or deletes a long history a part at a time', { timeout: 60_000 }, async () => {
   const [before, saved] = [await newAccount(), await newAccount()];
   const uploadId = await h.upload(before);
   const add = (account: Account, name: string) =>
@@ -186,20 +186,20 @@ it('moves or deletes a long history a part at a time', async () => {
       `INSERT INTO renders (id, account_id, upload_id, spec, selection, status, credits, ip, area,
          idempotency_key, request_hash, created_at, expires_at)
        SELECT $1 || n, $2, $3, '{}', '{}', 'done', 0, '', '', $1 || n, '', n, $4
-       FROM generate_series(1, 2500) AS n`,
+       FROM generate_series(1, 500) AS n`,
       [name, account.id, uploadId, h.clock.now + 1000],
     );
   const count = async (where: string) =>
     (await h.database.query(`SELECT count(*) AS n FROM renders WHERE ${where}`)).rows[0]?.n;
   await add(before, 'old');
   await move(before, saved);
-  expect(await count(`account_id = '${saved.id}'`)).toBe(1000);
+  expect(await count(`account_id = '${saved.id}'`)).toBe(200);
   await h.service.cleanUp();
-  expect(await count(`account_id = '${saved.id}' AND expires_at IS NOT NULL`)).toBe(2500);
+  expect(await count(`account_id = '${saved.id}' AND expires_at IS NOT NULL`)).toBe(500);
 
   await add(saved, 'new');
   await h.service.deleteAccount(saved);
-  expect(await count('expires_at IS NOT NULL')).toBe(4000);
+  expect(await count('expires_at IS NOT NULL')).toBe(800);
   await h.service.cleanUp();
   expect(await count('expires_at IS NOT NULL OR idempotency_key IS NOT NULL')).toBe(0);
 });

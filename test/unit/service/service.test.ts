@@ -619,6 +619,22 @@ describe('videos', () => {
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('not_found'));
   });
 
+  it('goes on cleaning up when a step fails, and reports that', async () => {
+    const logged: unknown[] = [];
+    await h.close();
+    h = await harness({ log: (message, details) => logged.push([message, details]) });
+    const old = await finished();
+    h.clock.now += 3 * DAY + 1;
+    h.store.forgetAddresses = async () => {
+      throw new Error('no');
+    };
+    await h.service.cleanUp();
+    expect(await h.storage.exists(videoKey(old.id))).toBe(false);
+    expect(await h.storage.exists(uploadKey(old.uploadId))).toBe(false);
+    const details = { level: 'error', step: 'addresses', error: 'Error: no' };
+    expect(logged).toEqual([['clean up failed', details]]);
+  });
+
   it('never deletes an upload that a new video uses', async () => {
     const uploads = [await h.upload(), await h.upload()];
     h.clock.now += 2 * 60 * 60 * 1000 + 1;
