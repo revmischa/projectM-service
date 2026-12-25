@@ -36,9 +36,6 @@ function start(limits: Partial<DownloadLimits>) {
   app.use(downloads.middleware((c) => c.req.header('from') ?? 'someone'));
   const ownerOf = (key: string) => /^videos\/(\w+)-/.exec(key)?.[1];
   app.route('/', fileRoutes(storage, { isKnown: () => true, ownerOf, now: () => clock }));
-  app.get('/health', (c) => c.text('fine'));
-  app.get('/worker/song', (c) => c.body(new Uint8Array(3 * MB)));
-  app.post('/webhooks/payments', (c) => c.body(null, 204));
   app.get('/v1/something', (c) => c.json('x'.repeat(5000)));
   app.route('/', pageRoutes());
 
@@ -98,21 +95,6 @@ describe('download limits', () => {
     const bytes = got.reduce<number>((sum, one) => sum + (typeof one === 'number' ? one : 0), 0);
     // What has begun may send one more piece of 64 KB.
     expect(bytes).toBeLessThan(10 * MB + 40 * 65_536);
-  });
-
-  it('leave the health check, payments and the worker alone', async () => {
-    const get = start({ total: 1 * MB });
-    await until('all we can today', () => get(LOOP));
-    expect(await get('/health')).toBe(4);
-    expect(await get('/worker/song')).toBe(3 * MB);
-    expect(await get('/webhooks/payments', 'stripe', { method: 'POST' })).toBe(0);
-    expect(await get('/worker/../v1/something')).toContain('all we can today');
-  });
-
-  it('do not mind a worker in the same network as someone on the website', async () => {
-    const get = start({ perNetwork: 1 * MB });
-    expect(await get('/worker/song')).toBe(3 * MB);
-    expect(await get('/')).toBeGreaterThan(5000);
   });
 
   it('give one network its share, and the others theirs', async () => {

@@ -1,6 +1,8 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { ServiceError } from '../service/errors.ts';
 import { isAtLimit, limitsFor } from '../service/network.ts';
+import { Counts } from './client.ts';
+import { HangUp, type RequestEnv } from './requests.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How often a video can be downloaded in full each day. Playing parts of it counts as parts. */
@@ -13,8 +15,8 @@ const SAMPLES_SHARE = 0.2;
 const FILES_SHARE = 0.9;
 /** About what the headers of an answer take. */
 const HEADER_BYTES = 1000;
-/** Called by our own machines and by Stripe. They count, but nothing good comes from refusing them. */
-const NOT_LIMITED = /^\/(health$|webhooks\/|worker\/)/;
+/** What one address gets in refusals each day, which is 1000 of them. */
+const REFUSED_BYTES = 1e6;
 
 /** In bytes a day. */
 export interface DownloadLimits {
@@ -40,7 +42,9 @@ export interface SentFile {
 }
 
 /** Whoever answers with a video or a sample calls this first. Throws if it can't be sent now. */
-export type DownloadEnv = { Variables: { startDownload?: (file: SentFile) => void } };
+export type DownloadEnv = RequestEnv & {
+  Variables: { startDownload?: (file: SentFile) => void };
+};
 
 /** Counts what is sent. Starts again every day and on a restart. */
 export class Downloads {
@@ -48,9 +52,9 @@ export class Downloads {
   readonly #now: () => number;
   #day = 0;
   /** What was sent today: in total, as samples, and by video, account and network. */
-  #sent = new Map<string, number>();
+  readonly #sent = new Counts();
   /** How much of its first copies each video has used, on any day. */
-  readonly #first = new Map<string, number>();
+  readonly #first = new Counts();
 
   constructor(limits: Partial<DownloadLimits> = {}, now: () => number = Date.now) {
     this.#limits = { ...NO_LIMITS, ...limits };
@@ -97,9 +101,28 @@ export class Downloads {
     }
   }
 
+  /** The same for a whole request. After many refusals it isn't answered at all. */
+  #checkRequest(network: string): void {
+    try {
+      this.check(network);
+    } catch (error) {
+      const refused = (each: string) => this.#today(`refused ${each}`);
+      if (isAtLimit(network, REFUSED_BYTES, refused)) throw new HangUp();
+      for (const each of limitsFor(network, 0)) {
+        this.#sent.set(`refused ${each.network}`, refused(each.network) + HEADER_BYTES);
+      }
+      // The few words that say why are included in that.
+      this.add(HEADER_BYTES, network);
+      throw error;
+    }
+  }
+
   add(bytes: number, network: string, file?: SentFile): void {
-    const names = ['total'];
-    if (file) names.push(file.account === undefined ? 'samples' : `video ${file.key}`);
+    const isSample = file !== undefined && file.account === undefined;
+    // Always sets these two, so that they are never the oldest ones and forgotten.
+    this.#sent.set('total', this.#today('total') + bytes);
+    this.#sent.set('samples', this.#today('samples') + (isSample ? bytes : 0));
+    const names = file && !isSample ? [`video ${file.key}`] : [];
     if (file && this.#isFirstCopy(file)) {
       this.#first.set(file.key, (this.#first.get(file.key) ?? 0) + bytes);
     } else {
@@ -112,27 +135,31 @@ export class Downloads {
   /** Goes around all routes, so that nothing is sent without being counted. */
   middleware(clientIp: (c: Context) => string): MiddlewareHandler<DownloadEnv> {
     return async (c, next) => {
-      const isLimited = !NOT_LIMITED.test(c.req.path);
-      const network = isLimited ? clientIp(c) : 'ours';
+      const caller = clientIp(c);
+      const isLimited = () => !c.get('isExempt');
+      const network = () => (isLimited() ? caller : 'ours');
+      // Whether one is about a payment is only known after reading it.
+      const isWebhook = c.req.path.startsWith('/webhooks/');
+      if (!isWebhook && isLimited()) this.#checkRequest(caller);
       let file: SentFile | undefined;
-      if (isLimited) this.check(network);
       c.set('startDownload', (asked) => {
         // Asking for its size alone is free.
         if (c.req.method === 'HEAD') return;
-        this.check(network, asked);
+        this.check(caller, asked);
         file = asked;
       });
       await next();
-      this.add(HEADER_BYTES, network);
+      if (isWebhook && isLimited()) this.#checkRequest(caller);
+      this.add(HEADER_BYTES, network());
       if (!c.res.body) return;
       // Counts as the data goes out, so downloads at the same moment share the limit.
       let started = false;
       const counter = new TransformStream<Uint8Array, Uint8Array>({
         transform: (chunk, controller) => {
           // What the API answers is one piece. It has done its work, so that always arrives.
-          if (started && isLimited) this.check(network, file);
+          if (started && isLimited()) this.check(caller, file);
           started = true;
-          this.add(chunk.byteLength, network, file);
+          this.add(chunk.byteLength, network(), file);
           controller.enqueue(chunk);
         },
       });

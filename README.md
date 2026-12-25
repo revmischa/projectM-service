@@ -114,7 +114,9 @@ set these as well when it runs on a public address:
   of one account get at most a tenth of it, and one address a fifth, unless
   `MAX_DOWNLOAD_GB_PER_DAY_PER_ACCOUNT` and `MAX_DOWNLOAD_GB_PER_DAY_PER_NETWORK` say otherwise. The first two
   copies of a video don't count toward those two. A 20 minute video in 4K60 can be 9 GB, so
-  choose a total that is many times that. See [Downloads](docs/OPERATIONS.md#downloads).
+  choose a total that is many times that. At 0 the website and the API don't answer either. The count is not
+  exact, so set a spending cap or a limit in the firewall at your provider as well. See
+  [Downloads](docs/OPERATIONS.md#downloads).
 
 Uploads are refused when less than 5 GB of disk is free. One that no video is made from is deleted after
 two hours, the others after three days.

@@ -6,7 +6,7 @@ import { clientNetwork } from './api/client.ts';
 import { Downloads } from './api/downloads.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import { listen } from './api/listen.ts';
-import { RemoteWorker, workerRoutes } from './api/worker.ts';
+import { hasToken, RemoteWorker, workerRoutes } from './api/worker.ts';
 import type { Config } from './config.ts';
 import { currentCommit, healthRoutes } from './health.ts';
 import { FakePayments } from './payments/fake.ts';
@@ -74,15 +74,18 @@ export async function startServer(
       redirectUri: new URL('/v1/session/google/callback', config.publicUrl).href,
     });
   const signIn = new SignIn({ store, service, google, publicUrl: config.publicUrl, log });
+  const { workerToken: token } = config;
+  const downloads = new Downloads(config.downloadLimits);
   const app = createApp({
     ...{
       service,
       signIn,
       log,
       clientIp: clientNetwork({ proxies: config.proxies, secret: config.linkSecret }),
-      downloads: new Downloads(config.downloadLimits),
+      downloads,
     },
     ...(payments ? { payments } : {}),
+    ...(token ? { isWorker: hasToken(token) } : {}),
   });
   if (fake)
     app.route(
@@ -101,7 +104,6 @@ export async function startServer(
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
   const queue = new LocalQueue({ store, storage, budget, log, ...times });
-  const { workerToken: token } = config;
   const remoteWorker = token ? new RemoteWorker() : undefined;
   if (token) {
     app.route('/', workerRoutes({ queue, store, storage, catalog, token }, remoteWorker));
