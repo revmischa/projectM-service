@@ -174,6 +174,51 @@ describe('Worker', () => {
     expect(took).toEqual([60_000, 60_000]);
   });
 
+  it('always says when all frames are there, and never goes back', async () => {
+    const renderId = await start();
+    const renewLease = h.store.renewLease.bind(h.store);
+    const slow = Promise.withResolvers<void>();
+    h.store.renewLease = async (id, owner, until, options) => {
+      if (options?.progress?.seconds === 80) await slow.promise;
+      return renewLease(id, owner, until, options);
+    };
+    const made = async () => (await h.service.progress(await fresh(renderId)))?.made;
+    const seen: unknown[] = [];
+    h.renderer.during = async ({ onProgress }) => {
+      h.clock.now += 10_000;
+      onProgress?.({ seconds: 80, durationSeconds: 90, framePath: '/nothing' });
+      const end = onProgress?.({ seconds: 90, durationSeconds: 90 });
+      seen.push(await made());
+      slow.resolve();
+      await end;
+      seen.push(await made());
+    };
+    await h.worker.runOnce();
+    expect(seen).toEqual([0, 1]);
+  });
+
+  it('only sends the newest once an earlier one got through', async () => {
+    await start();
+    const renewLease = h.store.renewLease.bind(h.store);
+    const stuck = Promise.withResolvers<void>();
+    const sent: unknown[] = [];
+    h.store.renewLease = async (id, owner, until, options) => {
+      if (options?.progress) sent.push(options.progress.seconds);
+      if (sent.length === 1) await stuck.promise;
+      return renewLease(id, owner, until, options);
+    };
+    h.renderer.during = async ({ onProgress }) => {
+      const reports = [10, 20, 30, 40].map((seconds) => {
+        h.clock.now += 10_000;
+        return onProgress?.({ seconds, durationSeconds: 90 });
+      });
+      stuck.resolve();
+      await Promise.all(reports);
+    };
+    await h.worker.runOnce();
+    expect(sent).toEqual([10, 40]);
+  });
+
   it('starts from zero with other presets', async () => {
     const renderId = await start();
     const made: unknown[] = [];

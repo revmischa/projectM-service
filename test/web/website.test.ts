@@ -308,7 +308,7 @@ it('shows how far a video is, and says when it is done', async () => {
     ),
     'base64',
   );
-  const steps = [30, 60].map((seconds) => ({ seconds, seen: Promise.withResolvers<void>() }));
+  const steps = [30, 60, 90].map((seconds) => ({ seconds, seen: Promise.withResolvers<void>() }));
   h.renderer.during = async ({ onProgress }) => {
     const framePath = join(h.dir, 'frame.jpg');
     await writeFile(framePath, jpeg);
@@ -324,7 +324,7 @@ it('shows how far a video is, and says when it is done', async () => {
   const bar = card.getByRole('progressbar', { name: 'How much of the video is made' });
   const made = async () => Number(await bar.getAttribute('value'));
   await expect.poll(made).toBeGreaterThan(0.33);
-  await card.getByText(/^3\d%. About .* left$/).waitFor();
+  await card.getByText(/^3\d%\. (About \d+|A few) .* left$/).waitFor();
   await expect.poll(() => page.title()).toMatch(/^3\d% - /);
   await card.locator('.frame img').waitFor();
   // It moves on before the server says anything new.
@@ -335,8 +335,10 @@ it('shows how far a video is, and says when it is done', async () => {
   steps[0]?.seen.resolve();
   await expect.poll(made).toBeGreaterThan(0.66);
   await expect.poll(() => card.locator('.frame img').count()).toBe(1);
-  await page.evaluate('look(true)');
   steps[1]?.seen.resolve();
+  await card.getByText('Checking the video').waitFor();
+  await page.evaluate('look(true)');
+  steps[2]?.seen.resolve();
   await card.locator('video').waitFor();
   await expect.poll(() => page.evaluate('told')).toEqual([`Your video is done: ${song.name}`]);
   await expect.poll(() => page.title()).toMatch(/^Done - /);

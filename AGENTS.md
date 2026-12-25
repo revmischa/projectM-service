@@ -23,6 +23,7 @@ After touching:
 | `src/render/`        | What to render and how                                                                 |
 | `src/service/`       | Accounts, sign-in, limits, credits, render queue, worker. All queries in `store.ts`    |
 | `src/storage/`       | Where files live. `LocalStorage` signs URLs like a bucket does                         |
+| `infra/`             | The page on AWS without the API, see `docs/HOSTING.md`. `edge/` runs at CloudFront     |
 | `src/server.ts`      | Wires everything together, `main.ts` starts it                                         |
 | `src/worker-main.ts` | A worker on another machine. `src/api/worker.ts` is the service's end of it            |
 | `test/postgres.ts`   | A real Postgres server for tests, from npm. It refuses to run as root                  |

@@ -141,6 +141,10 @@ Uploads are refused when less than 5 GB of disk is free, on top of what the vide
 still take. One that no video is made from is deleted after two hours, the others after three days. A video
 that might not fit on the disk is refunded before it is rendered. See [Disk space](docs/OPERATIONS.md#disk-space).
 
+### Hosting the page
+
+`pnpm site` puts the page and the samples on AWS, see [Hosting](docs/HOSTING.md).
+
 ### Operating it
 
 The database is Postgres. By default it runs inside the service and is stored in `DATA_DIR`. Set `DATABASE_URL` to use
