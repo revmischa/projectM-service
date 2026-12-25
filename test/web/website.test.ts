@@ -245,15 +245,21 @@ it('offers songs of ours to those without one', async () => {
   await page.reload();
   await page.getByRole('link', { name: 'A Band' }).waitFor();
   await page.getByRole('button', { name: /^No song at hand/ }).waitFor();
-  const paused = () =>
-    page.locator('#sample').evaluate((video) => 'paused' in video && video.paused);
-  expect(await paused()).toBe(true);
+  // The player is given a list of qualities, and gets a part of one only once someone plays it.
+  const main = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.64001f,mp4a.40.2"\n';
+  const one =
+    '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI="b-720.mp4"\n#EXTINF:4,\nb-720.mp4\n';
+  await writeFile(join(dir, 'b.m3u8'), `${main}b-720.m3u8\n`);
+  await writeFile(join(dir, 'b-720.m3u8'), `${one}#EXT-X-ENDLIST\n`);
+  await writeFile(join(dir, 'b-720.mp4'), 'not a video');
+  const asked: string[] = [];
+  page.on('request', (request) => asked.push(new URL(request.url()).pathname));
+  await page.reload();
+  await expect.poll(() => asked).toContain('/samples/a.m3u8');
+  await page.waitForTimeout(300);
+  expect(asked.filter((path) => path.endsWith('.mp4') && path.startsWith('/samples'))).toEqual([]);
   await page.getByRole('button', { name: 'Song b', exact: true }).click();
-  expect(await paused()).toBe(false);
-  const sources = await page
-    .locator('#sample source')
-    .evaluateAll((all) => all.map((one) => one.getAttribute('src')));
-  expect(sources).toEqual(['/samples/b.webm', '/samples/b.mp4']);
+  await expect.poll(() => asked).toContain('/samples/b-720.mp4');
   const use = async () => {
     await button('Use this song').click();
     await page.locator('#file-name', { hasText: 'Song b.mp3' }).waitFor();
