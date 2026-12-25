@@ -71,6 +71,7 @@ export interface WorkerRoutesOptions {
   now?: () => number;
 }
 
+const LOG_PATH = '/worker/log';
 /** It may call many times a second. */
 const SAVE_SEEN_MS = 5000;
 const GONE_SECONDS = 120;
@@ -124,7 +125,8 @@ export function workerRoutes(
 
   app.use('/worker/*', async (c, next) => {
     if (!isWorker(c)) throw new ServiceError('unauthorized', 'Wrong worker token');
-    await worker.seen(now());
+    // One that can't render still says so in its log, and that is no sign of life.
+    if (c.req.path !== LOG_PATH) await worker.seen(now());
     await next();
   });
 
@@ -207,7 +209,7 @@ export function workerRoutes(
     const { owner, code } = await read(c, failSchema);
     return c.json({ mine: await queue.fail(id(c), owner, code) });
   });
-  app.post('/worker/log', limit, async (c) => {
+  app.post(LOG_PATH, limit, async (c) => {
     const { lines } = await read(c, logSchema);
     // They have nothing to do with this request.
     withoutDetails(() => logForWorker(log, lines));

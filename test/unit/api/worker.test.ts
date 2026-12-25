@@ -154,6 +154,18 @@ describe('a worker on another machine', () => {
     expect(atService).toEqual([{ time, ...line, loggedAt }]);
   });
 
+  it('is gone if all it does is to log that it fails', async () => {
+    const lines = [{ time: '2026-01-01T00:00:00Z', level: 'error', message: 'worker failed' }];
+    await worker.runOnce();
+    for (let i = 0; i < 4; i++) {
+      expect(await remote.isGone(h.clock.now)).toBe(i === 3);
+      h.clock.now += 50_000;
+      expect((await post('log', { lines })).status).toBe(200);
+    }
+    await worker.runOnce();
+    expect(await remote.isGone(h.clock.now)).toBe(false);
+  });
+
   it.each([
     { lines: [{ time: 'now', level: 'info', message: 'a' }] },
     { lines: [{ time: '2026-01-01T00:00:00Z', level: 'loud', message: 'a' }] },

@@ -43,6 +43,9 @@ describe('LogSender', () => {
     expect(failed).toHaveLength(1);
     service.answer = async () => {};
     await sender.flush();
+    // Not all at once.
+    expect(got).toHaveLength(5);
+    for (let i = 1; i < 20; i++) await sender.flush();
     expect(got[0]?.[0]).toMatchObject({ level: 'error', message: 'lines were lost', dropped: 1 });
     expect(messages(got).slice(1)).toEqual(Array.from({ length: 2000 }, (_, i) => `line ${i}`));
   });
@@ -58,7 +61,19 @@ describe('LogSender', () => {
     log('good');
     await sender.flush();
     expect(failed).toHaveLength(1);
-    expect(messages(got)).toEqual(['good']);
+    expect(got).toMatchObject([[{ message: 'lines were lost', dropped: 1 }, { message: 'good' }]]);
+    log('better');
+    await sender.flush();
+    expect(messages(got)).toEqual(['lines were lost', 'good', 'better']);
+  });
+
+  it('never fails what is logged', async () => {
+    const { got, sender, log } = start();
+    log('strange', { level: 'warn' });
+    log('strange', { time: 'yesterday' });
+    log('fine');
+    await sender.flush();
+    expect(got).toMatchObject([[{ message: 'lines were lost', dropped: 2 }, { message: 'fine' }]]);
   });
 
   it('shortens what is too long for one line', async () => {
