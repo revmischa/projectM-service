@@ -87,7 +87,8 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **What it can cost at worst.** The function is the only part that grows with traffic and has no ceiling of its own. An
   environment that is busy all day costs $5.42 a day. `maxEnvironments` can't be less than 2, and two of them come to
   $10.84 **a day**, or about $325 a month. So before the API goes online there has to be a low `rateLimit` for normal days,
-  and an alarm that sets it to 0 when a day costs too much, tried once for real. The page and the samples go on without
+  and an alarm that sets it to 0 at about $1 a day, tried once for real. It goes by the function's own use, since the bill
+  lags behind. Both limits go up as sales come in, not before. The page and the samples go on without
   the function, and turning it on again is one command.
 - **What has to be measured** on the first stage: AWS may keep a second environment running. Then the $2.90 becomes about $5.80,
   which with the rest is over $10 a month.
@@ -362,7 +363,13 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
    - A budget alert, an alarm that turns the function off, and a Turnstile check on new accounts.
    - A test of the loops and samples for flashes and patterns with a proper tool.
    - A test of signing in with real passkeys and Google.
-8. **Selling credits**:
+8. **Making a video, done well**, before uploads open:
+   - A progress bar that moves smoothly, frames of the video while it renders, and the time left, with the wait in line in it.
+   - A notification in the browser when it is done, for those who turn it on.
+   - The price and the wait before anyone pays, and a preview of one's own song first.
+   - Closing the page halfway and coming back. Failures that say what to do, with the credits back by themselves.
+   - All of upload, waiting, watching, downloading and paying on a phone and a computer, also in Safari and Firefox.
+9. **Selling credits**:
    - Prices, from what renders cost and how long they take. The benchmark has short clips, so whole songs in each quality first.
    - One simple way to pay at first: Stripe's own checkout page, since the code for it is there. PayPal would need code of
      its own for payments, refunds and disputes. First Stripe's test mode: a purchase, a refund, a dispute and a webhook that comes twice.
