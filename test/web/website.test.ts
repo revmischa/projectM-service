@@ -4,17 +4,20 @@ import type { AddressInfo } from 'node:net';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
-import { type Browser, chromium, type Page } from 'playwright-core';
+import { type Browser, type CDPSession, chromium, type Page } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createApp } from '../../src/api/app.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from '../../src/api/files.ts';
 import { FakePayments } from '../../src/payments/fake.ts';
 import { RenderError } from '../../src/render/render.ts';
 import type { RenderServiceOptions } from '../../src/service/service.ts';
+import type { SignInOptions } from '../../src/service/sign-in.ts';
 import { harness } from '../unit/service/harness.ts';
+import { fakeProvider } from '../unit/service/provider.ts';
 
 let browser: Browser;
 let page: Page;
+let device: Device;
 let h: Awaited<ReturnType<typeof harness>>;
 let stop: (() => Promise<void>) | undefined;
 let url: string;
@@ -38,15 +41,51 @@ beforeEach(async () => {
   await start({ creditsForSale: true });
 });
 
+interface Device {
+  cdp: CDPSession;
+  authenticatorId: string;
+}
+
+/** Someone else's browser, with a device that makes passkeys without asking. */
+async function visit(): Promise<{ page: Page; device: Device }> {
+  const page = await (await browser.newContext()).newPage();
+  page.setDefaultTimeout(8000);
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('console', (message) => {
+    if (message.text().includes('Content Security Policy')) problems.push(message.text());
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('WebAuthn.enable');
+  const options = {
+    ...({ protocol: 'ctap2', transport: 'internal', hasResidentKey: true } as const),
+    ...{ hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  };
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', { options });
+  await page.goto(url);
+  return { page, device: { cdp, authenticatorId } };
+}
+
+/** As if both belonged to someone whose passkeys are synced. */
+async function sync(from: Device, to: Device) {
+  const { authenticatorId } = from;
+  const { credentials } = await from.cdp.send('WebAuthn.getCredentials', { authenticatorId });
+  for (const credential of credentials) {
+    const { authenticatorId } = to;
+    await to.cdp.send('WebAuthn.addCredential', { authenticatorId, credential });
+  }
+}
+
+type StartOptions = Partial<RenderServiceOptions> & Pick<SignInOptions, 'google'>;
+
 /** Can be called again, for a service with other settings. */
-async function start(options: Partial<RenderServiceOptions>) {
+async function start(options: StartOptions) {
   await stop?.();
   h = await harness({ baseUrl: url, ...options });
   h.clock.now = Date.now();
-  const { service, storage, catalog, dir, worker } = h;
+  const { service, signIn, storage, catalog, dir, worker } = h;
   const payments = new FakePayments(url);
   const log = (message: string) => problems.push(message);
-  const app = createApp({ service, payments, log, clientIp: () => '192.0.2.1' });
+  const app = createApp({ service, signIn, payments, log, clientIp: () => '192.0.2.1' });
   app.route('/', fileRoutes(storage, { isKnown: (key) => h.store.isFileKnown(key) }));
   app.route('/', presetFileRoutes(catalog, { thumbnails: dir, pack: dir }));
   app.route(
@@ -59,16 +98,10 @@ async function start(options: Partial<RenderServiceOptions>) {
   const working = worker.run(stopping.signal, 20);
 
   problems.length = 0;
-  page = await (await browser.newContext()).newPage();
-  page.setDefaultTimeout(8000);
-  page.on('pageerror', (error) => problems.push(error.message));
-  page.on('console', (message) => {
-    if (message.text().includes('Content Security Policy')) problems.push(message.text());
-  });
-  await page.goto(url);
+  ({ page, device } = await visit());
 
   stop = async () => {
-    await page.context().close();
+    for (const context of browser.contexts()) await context.close();
     stopping.abort();
     await working;
     await new Promise((done) => server.close(done));
@@ -83,6 +116,7 @@ afterEach(async () => {
 
 const song = { name: 'my <b>song</b>.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('song') };
 const button = (name: string | RegExp) => page.getByRole('button', { name });
+const accountMenu = (tab = page) => tab.getByRole('button', { name: 'Account', exact: true });
 const videos = () => page.locator('.video');
 const shown = (nth: number) => videos().nth(nth).locator('.shown button').allTextContents();
 
@@ -94,6 +128,7 @@ async function make() {
 
 async function buy() {
   await button('Buy credits').click();
+  await button('Save with a passkey').click();
   await button('Pay').click();
   await page.getByText('Thank you, your payment went through').waitFor();
   expect(page.url()).toBe(`${url}/`);
@@ -397,35 +432,154 @@ it('asks for a song first, and fits on a phone', async () => {
   expect(width).toBeLessThanOrEqual(360);
 });
 
-it('never replaces a key without asking, and can go back to an earlier one', async () => {
-  await page.getByText('videos left today: 3').waitFor();
-  const key = () => page.evaluate("localStorage.getItem('apiKey')");
-  await page.evaluate("localStorage.setItem('apiKey', 'pm_unknown')");
+it('turns the keys it used to keep into a session, without losing a video', async () => {
+  const accounts = [1, 2].map(() => h.service.createAccount('192.0.2.1'));
+  for (const { account } of accounts) {
+    const uploadId = await h.upload(account);
+    const spec = { quality: '720p', fps: 30, presetSeconds: 30 } as const;
+    const selection = { mode: 'random', filter: {} } as const;
+    await h.service.createRender({ account, ip: 'x' }, { uploadId, spec, selection });
+  }
+  const [current, earlier] = accounts.map(({ apiKey }) => apiKey);
+  await page.evaluate(`localStorage.setItem('apiKey', '${current}');
+    localStorage.setItem('oldKeys', '["${earlier}", "pm_unknown"]')`);
   await page.reload();
-  await page.getByText('We do not know the key in this browser').waitFor();
-  expect(await key()).toBe('pm_unknown');
-  await button('Start with a new key').click();
+  await expect.poll(() => videos().count()).toBe(2);
+  // Could be our mistake, so it stays.
+  expect(await page.evaluate('JSON.stringify(localStorage)')).toBe(
+    '{"oldKeys":"[\\"pm_unknown\\"]"}',
+  );
+  await page.reload();
+  await expect.poll(() => videos().count()).toBe(2);
+  expect(h.service.authenticate(String(current)).id).toBe(accounts[0]?.account.id);
+});
+
+it('saves an account with a passkey, signs out and in again', async () => {
   await page.getByText('videos left today: 3').waitFor();
-  expect(await key()).toBeNull();
-  expect(await page.evaluate("localStorage.getItem('oldKeys')")).toBe('["pm_unknown"]');
+  const save = button('Save this account');
+  expect(await save.isVisible()).toBe(false);
+  await make();
+  await save.click();
+  await button('Save with a passkey').click();
+  await accountMenu().waitFor();
+  expect(await save.isVisible()).toBe(false);
 
-  const { apiKey } = h.service.createAccount('192.0.2.1');
-  await page.getByText('Your key and your data').click();
-  expect(await page.getByLabel('Earlier key').inputValue()).toBe('pm_unknown');
-  await page.getByLabel('A key you saved').fill('pm_wrong');
-  await button('Use it').click();
-  await page.getByText('Unknown API key').waitFor();
-  await page.getByLabel('A key you saved').fill(apiKey);
-  await button('Use it').click();
-  await expect.poll(key).toBe(apiKey);
-  expect(await page.getByLabel('Your key').inputValue()).toBe(apiKey);
+  await accountMenu().click();
+  expect(await button(/^Remove Passkey/).isVisible()).toBe(false);
+  await button('Add another passkey').click();
+  await page.getByText('This device has a passkey for this account already').waitFor();
+  await button('Sign out').click();
+  await expect.poll(() => videos().count()).toBe(0);
+  await page.getByText('videos left today: 3').waitFor();
 
-  const second = h.service.createAccount('192.0.2.1').apiKey;
-  await page.getByLabel('A key you saved').fill(second);
-  await button('Use it').click();
-  await expect.poll(key).toBe(second);
-  await button('Switch to it').nth(1).click();
-  await expect.poll(key).toBe(apiKey);
+  await button('Sign in').click();
+  await button('Sign in with a passkey').click();
+  await expect.poll(() => videos().count()).toBe(1);
+  await accountMenu().waitFor();
+  await page.reload();
+  await expect.poll(() => videos().count()).toBe(1);
+  expect(await page.evaluate('document.cookie')).toBe('');
+});
+
+it('brings along what another browser had when someone signs in there', async () => {
+  await make();
+  await buy();
+  const own = page;
+  const other = await visit();
+  await sync(device, other.device);
+  page = other.page;
+  await make();
+  await button('Sign in').click();
+  await page.getByText('the credits you bought move there').waitFor();
+  await button('Sign in with a passkey').click();
+  await expect.poll(() => videos().count()).toBe(2);
+  await page.getByText('Credits: 5').waitFor();
+  // The names of files never leave the browser they were chosen in.
+  expect((await page.locator('.video h3').allTextContents()).sort()).toEqual([
+    'Song, 720p',
+    'my <b>song</b>.mp3, 720p',
+  ]);
+  await videos().first().locator('video').waitFor();
+  await own.reload();
+  await expect.poll(() => own.locator('.video').count()).toBe(2);
+});
+
+it('stays usable when someone cancels, or signs in without having a passkey', async () => {
+  await button('Sign in').click();
+  await device.cdp.send('WebAuthn.setUserVerified', {
+    ...{ authenticatorId: device.authenticatorId, isUserVerified: false },
+  });
+  await button('New here? Create a passkey').click();
+  await page.getByText('No passkey was used. You can try again').waitFor();
+  await device.cdp.send('WebAuthn.setUserVerified', {
+    ...{ authenticatorId: device.authenticatorId, isUserVerified: true },
+  });
+  await button('New here? Create a passkey').click();
+  await accountMenu().waitFor();
+});
+
+it('signs in with Google if that is set up, and says when it did not work', async () => {
+  await button('Sign in').waitFor();
+  expect(await button('Continue with Google').count()).toBe(0);
+  const provider = await fakeProvider(`${url}/v1/session/google/callback`);
+  try {
+    await start({ creditsForSale: true, google: provider.google });
+    await make();
+    await button('Save this account').click();
+    await button('Continue with Google').click();
+    await accountMenu().click();
+    await page.getByRole('listitem').getByText('Google').waitFor();
+    expect(await button('Connect Google').isVisible()).toBe(false);
+    await button('Add another passkey').click();
+    await button('Remove Google').click();
+    await expect.poll(() => button(/^Remove/).count()).toBe(0);
+    await button('Connect Google').click();
+    await accountMenu().click();
+    await button('Sign out').click();
+
+    provider.wrongKey = true;
+    await button('Sign in').click();
+    await button('Continue with Google').click();
+    await page.getByText('Signing in with Google did not work').waitFor();
+    expect(page.url()).toBe(`${url}/`);
+    provider.wrongKey = false;
+    await button('Sign in').click();
+    await button('Continue with Google').click();
+    await expect.poll(() => videos().count()).toBe(1);
+  } finally {
+    await provider.close();
+  }
+});
+
+it('works without signing in where there are no passkeys', async () => {
+  for (const missing of [
+    "Object.defineProperty(window, 'isSecureContext', { value: false })",
+    'delete window.PublicKeyCredential',
+  ]) {
+    page = (await visit()).page;
+    await page.addInitScript(missing);
+    await page.reload();
+    await make();
+    expect(await button(/Sign in|Save|passkey/).count()).toBe(0);
+    await button('Buy credits').click();
+    await button('Pay').click();
+    await page.getByText('Credits: 5').waitFor();
+  }
+});
+
+it('makes a key for scripts, shows it once and revokes it', async () => {
+  await page.getByText('For scripts and agents').click();
+  await button('Create a key').click();
+  await page.getByText('Copy it now').waitFor();
+  const key = await page.getByLabel('Your new key').inputValue();
+  expect(h.service.authenticate(key)).toMatchObject({ credits: 0 });
+  await page.reload();
+  await page.getByText('For scripts and agents').click();
+  await page.getByText('This account has a key').waitFor();
+  expect(await page.getByLabel('Your new key').isVisible()).toBe(false);
+  await button('Revoke the key').click();
+  await button('Create a key').waitFor();
+  expect(() => h.service.authenticate(key)).toThrow('Unknown API key');
 });
 
 it('makes an account only when someone makes a video', async () => {
@@ -520,32 +674,25 @@ it('makes what was asked for, also when the form changes during the upload', asy
 
 it('shares one account between tabs', async () => {
   await page.getByText('videos left today: 3').waitFor();
+  const first = page;
   const other = await page.context().newPage();
-  // This one hears nothing from the first, as if it had been asleep.
-  await other.addInitScript(
-    "addEventListener('storage', (event) => event.stopImmediatePropagation())",
-  );
   await other.goto(url);
   await other.getByText('videos left today: 3').waitFor();
   const accounts = () => h.store.accountsSince('192.0.2.1', 0);
   const before = accounts();
-  const buyIn = (tab: Page) => tab.getByRole('button', { name: 'Buy credits' }).click();
-  await Promise.all([buyIn(page), buyIn(other)]);
-  await button('Pay').click();
-  await page.getByText('Credits: 5').waitFor();
-  await other.getByRole('button', { name: 'Pay' }).click();
-  await other.getByText('Credits: 10').waitFor();
-  expect(accounts()).toBe(before + 1);
+  const click = "document.getElementById('create-key').click()";
+  await Promise.all([first.evaluate(click), other.evaluate(click)]);
+  await expect.poll(accounts).toBe(before + 1);
 
-  // The first one does hear about it.
-  const key = h.service.createAccount('192.0.2.1').apiKey;
-  await other.getByText('Your key and your data').click();
-  await other.getByLabel('A key you saved').fill(key);
-  await other.getByRole('button', { name: 'Use it' }).click();
+  // Browsers only make passkeys for the tab in front.
+  await first.bringToFront();
+  await buy();
+  await other.getByText('Credits: 5').waitFor();
+  await other.bringToFront();
+  await accountMenu(other).click();
+  await other.getByRole('button', { name: 'Sign out' }).click();
   await page.getByText('Credits: 0').waitFor();
-  await page.getByText('Your key and your data').click();
-  expect(await page.getByLabel('Your key').inputValue()).toBe(key);
-  expect(await page.getByLabel('Earlier key').count()).toBe(1);
+  await button('Sign in').waitFor();
 });
 
 it('says what replacing costs, and replaces a preset everywhere it is shown', async () => {
@@ -608,15 +755,25 @@ it('keeps the focus on Cancel while it waits', async () => {
   await page.getByText('You canceled this').waitFor();
 });
 
-it('works when the browser stores nothing, and says that the key will be gone', async () => {
+it('works when the page can store nothing, and says when it needs a cookie', async () => {
   await page.addInitScript(`Object.defineProperty(window, 'localStorage', {
     get() { throw new DOMException('Blocked', 'SecurityError'); },
   })`);
   await page.reload();
   await make();
-  await page.getByText("This browser doesn't let us store the key").waitFor();
-  const key = await page.getByLabel('Your key').inputValue();
-  expect(h.service.authenticate(key)).toMatchObject({ credits: 0 });
+  await page.reload();
+  await expect.poll(() => videos().count()).toBe(1);
+
+  await page.context().clearCookies();
+  await page.route(`${url}/v1/session`, async (route) => {
+    const response = await route.fetch();
+    await page.context().clearCookies();
+    await route.fulfill({ response, headers: { 'content-type': 'application/json' } });
+  });
+  await page.reload();
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  await page.getByText('This browser blocks cookies').waitFor();
 });
 
 it('takes a file that is dropped beside the box', async () => {
@@ -630,18 +787,24 @@ it('takes a file that is dropped beside the box', async () => {
   await page.getByText('dropped.mp3').waitFor();
 });
 
-it('deletes everything after asking twice, also what belongs to earlier keys', async () => {
-  const earlier = h.service.createAccount('192.0.2.1').apiKey;
-  await page.evaluate(`localStorage.setItem('oldKeys', '["${earlier}", "pm_gone"]')`);
-  await page.reload();
+it('deletes everything after asking twice', async () => {
   await make();
-  const before = await page.evaluate("localStorage.getItem('apiKey')");
-  await page.getByText('Your key and your data').click();
+  await page.getByText('Your data', { exact: true }).click();
   await button('Delete everything').click();
   await button('Really delete').click();
   await page.getByText('videos left today: 3').waitFor();
   expect(await videos().count()).toBe(0);
   expect(await page.evaluate('localStorage.length')).toBe(0);
-  expect(() => h.service.authenticate(earlier)).toThrow('Unknown API key');
-  expect(() => h.service.authenticate(String(before))).toThrow('Unknown API key');
+
+  // The same in the dialog, for an account that was saved.
+  await make();
+  await button('Save this account').click();
+  await button('Save with a passkey').click();
+  await accountMenu().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Delete everything' }).click();
+  await dialog.getByRole('button', { name: 'Really delete' }).click();
+  await button('Sign in').click();
+  await button('Sign in with a passkey').click();
+  await page.getByText('We do not know this passkey').waitFor();
 });

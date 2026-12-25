@@ -18,6 +18,8 @@
       <div id="stage-code" class="code"></div>
     </div>
 
+    <nav><button id="open-account" type="button" class="quiet" hidden>Sign in</button></nav>
+
     <header>
       <h1><span>Turn a song into a video</span></h1>
       <p class="intro">Upload a song and get back a video of visuals that move with it.</p>
@@ -36,7 +38,7 @@
       <p id="paid" role="status" hidden>
         Thank you, your payment went through. The credits show up above in a moment.
       </p>
-      <p id="message" role="alert" hidden></p>
+      <p id="message" class="problem" role="alert" hidden></p>
 
       <form id="form">
         <label id="drop" class="drop">
@@ -92,44 +94,39 @@
 
       <section id="made" class="videos" hidden aria-labelledby="videos-title">
         <h2 id="videos-title">Your videos</h2>
+        <div id="keep" class="keep" hidden>
+          <p>Keep your videos and credits: save this account.</p>
+          <button id="keep-save" type="button">Save this account</button>
+        </div>
         <div id="videos"></div>
       </section>
     </main>
 
     <footer>
-      <details id="key-details">
-        <summary>Your key and your data</summary>
-        <p id="no-key">
-          There is no sign-in. You get a key when you make your first video, and it is the only way to
-          your videos and credits.
-        </p>
-        <div id="has-key" hidden>
-          <p>
-            There is no sign-in. This key is the only way to your videos and credits, so save it if
-            you want to keep them:
-          </p>
-          <div class="key">
-            <input id="key" type="text" readonly aria-label="Your key" />
-            <button id="copy-key" type="button" class="quiet">Copy</button>
-          </div>
-          <p id="forgetful" hidden>
-            This browser doesn't let us store the key, so it is gone when you close the page.
-          </p>
-        </div>
-        <div id="has-old-keys" hidden>
-          <p>Keys you used here before:</p>
-          <div id="old-keys"></div>
-        </div>
-        <form id="key-form" class="key">
-          <input id="other-key" type="text" required autocomplete="off" placeholder="A key you saved" aria-label="A key you saved" />
-          <button id="use-key" type="submit" class="quiet">Use it</button>
-        </form>
+      <details>
+        <summary>Your data</summary>
         <p>
           We delete songs after three days, and free videos too. Videos made with credits stay for 30
           days. For one day we remember a scrambled form of your address, to apply the daily limits. We
-          don't see the names of your files.
+          don't see the names of your files. If you sign in, we don't learn your name or email address.
         </p>
-        <p id="delete" hidden><button id="delete-all" type="button" class="quiet">Delete everything</button></p>
+        <p><button type="button" class="quiet delete-all" hidden>Delete everything</button></p>
+      </details>
+      <details>
+        <summary>For scripts and agents</summary>
+        <p>
+          They use the <a href="/llms.txt">API</a> with a key. It can make and delete videos and spend
+          the credits of this account, so keep it secret.
+        </p>
+        <p id="key-state" role="status"></p>
+        <div id="new-key" class="key" hidden>
+          <input id="key" type="text" readonly aria-label="Your new key" />
+          <button id="copy-key" type="button" class="quiet">Copy</button>
+        </div>
+        <p>
+          <button id="create-key" type="button" class="quiet">Create a key</button>
+          <button id="revoke-key" type="button" class="quiet" hidden>Revoke the key</button>
+        </p>
       </details>
       <p class="credit">
         The letters behind this page are the code of <b id="stage-name">a preset</b>. The colors are
@@ -140,5 +137,25 @@
         music you may use. There is an <a href="/llms.txt">API</a>, also for agents.
       </p>
     </footer>
+
+    <dialog id="account-dialog" aria-labelledby="dialog-title">
+      <div class="title">
+        <h2 id="dialog-title">Sign in</h2>
+        <button id="close-dialog" type="button" class="quiet">Close</button>
+      </div>
+      <p id="dialog-message" class="problem" role="alert" hidden></p>
+      <p id="dialog-text"></p>
+      <ul id="sign-ins" class="sign-ins" hidden></ul>
+      <div id="ways" class="ways">
+        <button id="save-passkey" type="button">Save with a passkey</button>
+        <button id="use-passkey" type="button">Sign in with a passkey</button>
+        <button id="use-google" type="button">Continue with Google</button>
+      </div>
+      <p id="moving" class="hint"></p>
+      <div id="leaving" class="actions" hidden>
+        <button id="sign-out" type="button" class="quiet">Sign out</button>
+        <button type="button" class="quiet delete-all">Delete everything</button>
+      </div>
+    </dialog>
   </body>
 </html>
