@@ -15,8 +15,13 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().default(8080),
   /** What links in responses start with. */
   PUBLIC_URL: z.url().optional(),
-  /** Database, uploads, videos and presets. */
+  /** Uploads, videos, presets and the database, unless that has an address. */
   DATA_DIR: z.string().default('data'),
+  /**
+   * A Postgres server or an Aurora DSQL cluster to use instead of a database in DATA_DIR. Several
+   * copies of the service can share one.
+   */
+  DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }).optional(),
   /** Shown by /health. Without it, git is asked. */
   COMMIT: z.string().optional(),
   RENDERER_IMAGE: z.string().default('projectm-renderer'),
@@ -82,6 +87,12 @@ export function dataDirOf(env: NodeJS.ProcessEnv): string {
   return resolve(envSchema.pick({ DATA_DIR: true }).parse(withoutEmpty(env)).DATA_DIR);
 }
 
+/** Where the database is. Also for scripts that don't need the other settings. */
+export function databaseOf(env: NodeJS.ProcessEnv): { url: string | undefined; dataDir: string } {
+  const { DATABASE_URL: url } = envSchema.pick({ DATABASE_URL: true }).parse(withoutEmpty(env));
+  return { url, dataDir: dataDirOf(env) };
+}
+
 export type Config = ReturnType<typeof loadConfig>;
 
 export function loadConfig(env: NodeJS.ProcessEnv) {
@@ -121,6 +132,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     port: values.PORT,
     publicUrl,
     dataDir: dataDirOf(env),
+    database: databaseOf(env),
     commit: values.COMMIT,
     renderer: {
       image: values.RENDERER_IMAGE,

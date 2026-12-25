@@ -5,7 +5,6 @@ import { type Preset, PresetCatalog } from '../../../src/presets/catalog.ts';
 import type { RenderInput, RenderResult } from '../../../src/render/render.ts';
 import type { RenderSpec } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
-import { openDatabase } from '../../../src/service/database.ts';
 import type { OpenIdProvider } from '../../../src/service/openid.ts';
 import { LocalQueue, reservedBytes, writtenIn } from '../../../src/service/queue.ts';
 import { RenderService, type RenderServiceOptions } from '../../../src/service/service.ts';
@@ -14,6 +13,7 @@ import { Store } from '../../../src/service/store.ts';
 import { Worker } from '../../../src/service/worker.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
 import { pendingVideoKey, uploadKey } from '../../../src/storage/storage.ts';
+import { testDatabase } from './database.ts';
 
 export const id = (n: number) => n.toString(16).padStart(12, '0');
 export const FREE_SPEC: RenderSpec = { quality: '720p', fps: 30, presetSeconds: 30 };
@@ -49,7 +49,8 @@ export async function harness(
   const { baseUrl = 'http://x', limits, google, realDisk, remote, ...serviceOptions } = options;
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
-  const store = new Store(await openDatabase(join(dir, 'db.sqlite')));
+  const database = await testDatabase();
+  const store = new Store(database);
   /** Room on the disk that has everything. */
   const disk = { free: 1e12 };
   const freeBytes = async () => disk.free;
@@ -111,6 +112,7 @@ export async function harness(
       dir,
       disk,
       clock,
+      database,
       store,
       storage,
       catalog,

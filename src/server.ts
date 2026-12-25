@@ -47,7 +47,7 @@ export async function startServer(
     'presets/screened-out.json',
   ]);
   await mkdir(config.dataDir, { recursive: true });
-  const store = new Store(await openDatabase(join(config.dataDir, 'service.sqlite')));
+  const store = new Store(await openDatabase(config.database));
   const workDir = join(config.dataDir, 'work');
   const copies = config.workerToken ? 1 : 2;
   const storage: LocalStorage = new LocalStorage({
@@ -113,7 +113,7 @@ export async function startServer(
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
   const queue = new LocalQueue({ store, storage, copies, budget, log, ...times });
-  const remoteWorker = token ? new RemoteWorker() : undefined;
+  const remoteWorker = token ? new RemoteWorker(store) : undefined;
   if (token) {
     app.route('/', workerRoutes({ queue, store, storage, catalog, token }, remoteWorker));
   }
@@ -148,12 +148,14 @@ export async function startServer(
   const stopping = new AbortController();
   const working = remoteWorker ? undefined : worker.run(stopping.signal);
   const cleanUp = async () => {
-    if (!remoteWorker) await sandbox.killExpired?.();
+    try {
+      if (!remoteWorker) await sandbox.killExpired?.();
+    } catch (error) {
+      log('clean up failed', { level: 'error', step: 'containers', error: String(error) });
+    }
     await service.cleanUp();
   };
-  const cleaning = setInterval(() => {
-    cleanUp().catch((error: unknown) => log('clean up failed', { error: String(error) }));
-  }, CLEAN_UP_MS);
+  const cleaning = setInterval(cleanUp, CLEAN_UP_MS);
   const saving = setInterval(saveSent, SAVE_SENT_MS);
 
   /**

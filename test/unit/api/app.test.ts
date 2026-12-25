@@ -253,7 +253,7 @@ describe('API', () => {
       const paths = await Promise.all(
         links.map((fd) => readlink(`/proc/self/fd/${fd}`).catch(() => '')),
       );
-      return paths.filter((path) => path.startsWith(h.dir) && !path.includes('sqlite')).length;
+      return paths.filter((path) => path.startsWith(h.dir)).length;
     };
     const { body } = await call('POST', '/v1/renders', { uploadId: await upload() });
     await h.worker.runOnce();

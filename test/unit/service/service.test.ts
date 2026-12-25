@@ -1,6 +1,5 @@
 import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
 import type { RenderLimits } from '../../../src/service/budget.ts';
@@ -163,10 +162,9 @@ describe('payments', () => {
   });
 
   it('forgets payments of other products after 30 days, but nothing about ours', async () => {
-    const remembered = () => {
-      const db = new DatabaseSync(join(h.dir, 'db.sqlite'), { readOnly: true });
-      const rows = db.prepare('SELECT id FROM refunds UNION SELECT id FROM disputes').all();
-      db.close();
+    const remembered = async () => {
+      const sql = 'SELECT id FROM refunds UNION SELECT id FROM disputes';
+      const { rows } = await h.database.query(sql);
       return rows.map(({ id }) => id);
     };
     await buy('pi_1');
@@ -175,10 +173,10 @@ describe('payments', () => {
     await dispute('another', true, 1, 'pi_y');
     h.clock.now += 30 * DAY;
     await h.service.cleanUp();
-    expect(remembered()).toHaveLength(3);
+    expect(await remembered()).toHaveLength(3);
     h.clock.now += 1;
     await h.service.cleanUp();
-    expect(remembered()).toEqual(['ours']);
+    expect(await remembered()).toEqual(['ours']);
   });
 
   describe('after deleting the account', () => {
@@ -495,20 +493,18 @@ describe('deleting', () => {
 
   it('forgets addresses after a day', async () => {
     await finished();
-    const known = () => {
-      const db = new DatabaseSync(join(h.dir, 'db.sqlite'), { readOnly: true });
-      const count = (table: string) =>
-        db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ip != ''`).get()?.n;
-      const counts = ['accounts', 'uploads', 'renders'].map(count);
-      db.close();
-      return counts;
-    };
+    const known = () =>
+      inOrder(['accounts', 'uploads', 'renders', 'locks'], async (table) => {
+        const where = table === 'locks' ? "name LIKE 'network %'" : "ip != ''";
+        const sql = `SELECT count(*) AS n FROM ${table} WHERE ${where}`;
+        return (await h.database.query(sql)).rows[0]?.n;
+      });
     h.clock.now += DAY;
     await h.service.cleanUp();
-    expect(known()).toEqual([1, 1, 1]);
+    expect(await known()).toEqual([1, 1, 1, 1]);
     h.clock.now += 1;
     await h.service.cleanUp();
-    expect(known()).toEqual([0, 0, 0]);
+    expect(await known()).toEqual([0, 0, 0, 0]);
   });
 });
 
@@ -621,6 +617,22 @@ describe('videos', () => {
     expect(await h.storage.exists(uploadKey(uploadId))).toBe(true);
     const request = { uploadId: old.uploadId, spec: FREE_SPEC, selection: random };
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('not_found'));
+  });
+
+  it('goes on cleaning up when a step fails, and reports that', async () => {
+    const logged: unknown[] = [];
+    await h.close();
+    h = await harness({ log: (message, details) => logged.push([message, details]) });
+    const old = await finished();
+    h.clock.now += 3 * DAY + 1;
+    h.store.forgetAddresses = async () => {
+      throw new Error('no');
+    };
+    await h.service.cleanUp();
+    expect(await h.storage.exists(videoKey(old.id))).toBe(false);
+    expect(await h.storage.exists(uploadKey(old.uploadId))).toBe(false);
+    const details = { level: 'error', step: 'addresses', error: 'Error: no' };
+    expect(logged).toEqual([['clean up failed', details]]);
   });
 
   it('never deletes an upload that a new video uses', async () => {

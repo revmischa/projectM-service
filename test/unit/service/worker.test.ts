@@ -1,8 +1,7 @@
 import { once } from 'node:events';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
 import { SandboxBrokenError } from '../../../src/render/sandbox.ts';
 import { maxVideoBytes } from '../../../src/render/spec.ts';
@@ -180,14 +179,16 @@ describe('a render whose worker died', () => {
   });
 });
 
-describe('a render without a lease', () => {
-  it('is taken over, since a version before leases may have left it', async () => {
+describe('an idle worker', () => {
+  it('only looks whether something waits, or was left by a worker that is gone', async () => {
+    const looked = vi.spyOn(h.store, 'storedBytes');
+    expect(await h.worker.runOnce()).toBe(false);
+    expect(looked).not.toHaveBeenCalled();
     const renderId = await start(PAID_SPEC);
-    const db = new DatabaseSync(join(h.dir, 'db.sqlite'));
-    db.exec("UPDATE renders SET status = 'rendering', attempts = 1");
-    db.close();
+    await h.store.claimRender('dead', h.clock.now - 1);
+    expect(await h.store.queuedRenders()).toBe(0);
     await h.worker.runOnce();
-    expect(await fresh(renderId)).toMatchObject({ status: 'done', attempts: 2 });
+    expect((await fresh(renderId)).status).toBe('done');
   });
 });
 

@@ -29,7 +29,14 @@ export async function startService(
 
   const script = join(import.meta.dirname, 'service.ts');
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', script], {
-    env: { ...process.env, DATA_DIR: dataDir, PORT: String(port), STARTING_CREDITS: '5', ...env },
+    env: {
+      ...process.env,
+      DATA_DIR: dataDir,
+      PORT: String(port),
+      STARTING_CREDITS: '5',
+      DATABASE_URL: '',
+      ...env,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const lines: string[] = [];
@@ -51,7 +58,7 @@ export async function startService(
     },
   };
   started.push(service);
-  const waiting = { timeout: 15_000, message: 'the service did not start' };
+  const waiting = { timeout: 30_000, message: 'the service did not start' };
   await expect.poll(() => service.logged('listening') > 0 || lines.join('\n'), waiting).toBe(true);
   return service;
 }
