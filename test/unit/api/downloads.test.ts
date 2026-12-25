@@ -159,6 +159,22 @@ describe('download limits', () => {
     expect(await next('eve')('elsewhere')).toBe(9 * MB);
   });
 
+  it('only send a new video from CloudFront if all of it fits into the share', () => {
+    const downloads = new Downloads({ total: 50 * GB }, () => clock);
+    const open = (account: string, from: string, n = 0, size = 9 * GB) =>
+      downloads.addWhole(from, { key: videoKey(`${account}-${n}`), size, account });
+    open('ann', 'home', 1);
+    open('ann', 'home', 2);
+    expect(() => open('ann', 'home', 3)).toThrow('new videos');
+    expect(() => open('ann', 'elsewhere', 3)).toThrow('new videos');
+    expect(() => open('bob', 'home')).toThrow('new videos');
+    open('bob', 'elsewhere');
+    // One that is larger than the share goes if it is the first.
+    clock += DAY;
+    open('ann', 'home', 4, 30 * GB);
+    expect(() => open('ann', 'home', 5, 1)).toThrow('new videos');
+  });
+
   it('keep the page going when no more videos can be sent', async () => {
     const get = start({ total: 20 * MB, perNetwork: 10 * MB });
     const url = await video('ann-1', 3 * MB);

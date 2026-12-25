@@ -106,13 +106,7 @@ export class Downloads {
       throw new ServiceError('rate_limited', message);
     }
     if (file && this.#isFirstCopy(file)) {
-      const firstOf = (each: string) => this.#today(`first ${each}`);
-      const most = total * FIRST_SHARE;
-      if (firstOf(`of ${file.account}`) >= most || isAtLimit(network, most, firstOf)) {
-        const message =
-          'You have downloaded as many new videos as we can send today. Try again tomorrow';
-        throw new ServiceError('rate_limited', message);
-      }
+      this.#checkFirst(network, file, 0);
       return;
     }
     if (file?.account && this.#today(`account ${file.account}`) >= perAccount) {
@@ -122,6 +116,25 @@ export class Downloads {
     const sentTo = (each: string) => this.#today(`network ${each}`);
     if (isAtLimit(network, perNetwork * share, sentTo)) {
       const message = 'Too many downloads from this address today. Try again tomorrow';
+      throw new ServiceError('rate_limited', message);
+    }
+  }
+
+  /** Throws if this account or network has had its share of new videos, or would with this many bytes more. */
+  #checkFirst(network: string, { account }: SentFile, bytes: number): void {
+    const { total } = this.#limits;
+    const isOver = (name: string, most: number) => {
+      const had = this.#today(`first ${name}`);
+      // The first one always goes, or a small total would never send a long video.
+      return had >= most || (had > 0 && had + bytes > most);
+    };
+    const networks = limitsFor(network, total * FIRST_SHARE);
+    if (
+      isOver(`of ${account}`, total * FIRST_SHARE) ||
+      networks.some((each) => isOver(each.network, each.limit))
+    ) {
+      const message =
+        'You have downloaded as many new videos as we can send today. Try again tomorrow';
       throw new ServiceError('rate_limited', message);
     }
   }
@@ -166,7 +179,8 @@ export class Downloads {
     const until = this.#going.get(name) ?? 0;
     if (until - now >= LEAST_LEFT_MS) return until;
     this.check(network, file);
-    // It can't be cut off later, when the day's total is reached.
+    // It can't be cut off later, when a limit is reached.
+    if (this.#isFirstCopy(file)) this.#checkFirst(network, file, file.size);
     if (this.#today('total') + file.size > this.#limits.total * FILES_SHARE) {
       throw new ServiceError(
         'busy',

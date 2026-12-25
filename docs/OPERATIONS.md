@@ -277,7 +277,8 @@ answers, also when that is an error. Days are in UTC.
 - A single video can be sent 10 times a day, and the samples get at most a fifth of the total.
 - The first two copies of a video don't count toward the shares of its account and of an address. They have a limit of
   their own: 40% of the total for all new videos of one account, and as much for one address.
-- With files in S3, a video has to fit into what is left of the 90%, since it can't be cut off later.
+- With files in S3, a video can't be cut off later. So it has to fit into what is left of the 90%, and a new one into
+  what is left of the 40%, unless it is the first of the day.
 - At the limit for everyone the answer is a 503, and at the one for an account, an address or a video it is a 429.
   A download that is under way then is cut off. After 1000 of these answers to one address, its connections are
   closed without one for the rest of the day.

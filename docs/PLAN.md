@@ -157,6 +157,8 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   CloudFront for 15 minutes. Only the day's total is shared between copies of the service.
   Before launch: Chrome keeps to the second link for all parts of a video, so one of more than 15 minutes needs a new one
   on the way. Try that, also in Safari and Firefox.
+  Also an alert when the day's total gets close. And before 4K is for sale, compare how much one customer can order in a
+  day with what they can download before it is deleted.
 - **No caching for `/videos/*`**: use AWS's `CachingDisabled`, and an origin request policy that passes the query on. The
   policy for the page ignores the query, so someone who wants to save a video could get the cached answer for playing
   it. Few people watch the same video, S3 to CloudFront costs nothing, and a deleted video is gone at once.
