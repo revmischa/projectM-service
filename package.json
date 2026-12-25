@@ -21,6 +21,7 @@
     "renderer:build": "docker build -t projectm-renderer renderer",
     "test:processes": "vitest run --project processes",
     "test:aws": "vitest run --project aws",
+    "test:dsql": "vitest run --project unit test/unit/service/races.test.ts",
     "test:web": "vitest run --project web",
     "test:render": "vitest run --project render",
     "render": "node scripts/render.ts",

@@ -1,5 +1,5 @@
 // Two copies of the service on one Postgres server. PGlite has one connection, so nothing happens
-// at the same time there.
+// at the same time there. With TEST_DSQL_URL it runs on an Aurora DSQL cluster instead: `pnpm test:dsql`.
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -20,14 +20,18 @@ import {
   UPLOADS_PER_DAY,
 } from '../../../src/service/tiers.ts';
 import type { Storage } from '../../../src/storage/storage.ts';
+import { useDsql } from '../../dsql.ts';
 import { startPostgres } from '../../postgres.ts';
 import { DAY, FREE_SPEC, harness, PAID_SPEC } from './harness.ts';
 
-let postgres: Awaited<ReturnType<typeof startPostgres>>;
+const { TEST_DSQL_URL } = process.env;
+/** Each query goes to AWS and back there. */
+const PATIENCE = TEST_DSQL_URL ? 5 : 1;
+let postgres: Pick<Awaited<ReturnType<typeof startPostgres>>, 'createDatabase' | 'stop'>;
 beforeAll(async () => {
-  postgres = await startPostgres();
-}, 60_000);
-afterAll(() => postgres?.stop());
+  postgres = await (TEST_DSQL_URL ? useDsql(TEST_DSQL_URL) : startPostgres());
+}, 60_000 * PATIENCE);
+afterAll(() => postgres?.stop(), 60_000 * PATIENCE);
 
 const NOW = 1_800_000_000_000;
 const DEAD = { code: 'internal', message: '' };
@@ -80,7 +84,7 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'races-'));
   h = await harness();
   await start();
-}, 60_000);
+}, 60_000 * PATIENCE);
 afterEach(async () => {
   await Promise.all(copies.map(({ store }) => store.close()));
   await h.close();
@@ -123,7 +127,7 @@ const ask = (
   );
 const balance = async (account: Account) => (await copies[0].store.account(account.id))?.credits;
 
-describe('two copies at the same moment', { timeout: 60_000 }, () => {
+describe('two copies at the same moment', { timeout: 60_000 * PATIENCE }, () => {
   it('make the tables once', async () => {
     expect(await copies[0].store.accountsSince('', 0)).toBe(0);
   });

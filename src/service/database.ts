@@ -70,7 +70,7 @@ export async function connect({ url, dataDir, waitMs }: DatabaseOptions): Promis
 
 const databaseFolder = (dataDir: string) => join(dataDir, 'database');
 
-const isDsql = (host: string) => /\.dsql(-\w+)?\.[\w-]+\.on\.aws$/.test(host);
+export const isDsql = (host: string) => /\.dsql(-\w+)?\.[\w-]+\.on\.aws$/.test(host);
 
 // Running again
 
@@ -98,7 +98,7 @@ async function retrying<T>(work: () => Promise<T>): Promise<T> {
 // A server
 
 async function connectTo(url: string): Promise<Database> {
-  const { hostname, username, pathname } = new URL(url);
+  const address = new URL(url);
   const common = {
     max: CONNECTIONS,
     connectionTimeoutMillis: CONNECT_MS,
@@ -106,16 +106,29 @@ async function connectTo(url: string): Promise<Database> {
     query_timeout: QUERY_MS,
     types: { getTypeParser },
   };
-  if (!isDsql(hostname)) {
+  if (!isDsql(address.hostname)) {
     // A copy of us that is stuck in a transaction would keep its rows from everybody.
     const limits = { statement_timeout: QUERY_MS, idle_in_transaction_session_timeout: QUERY_MS };
     return new Server(new pg.Pool({ connectionString: url, ...common, ...limits }), false);
   }
-  // Signs in with the AWS credentials that it finds, so there is no password.
+  const login = dsqlLogin(address);
+  // Such as a token that someone else made, which opens nothing but this cluster.
+  if (login.password) return new Server(new pg.Pool({ ...login, ...common }), true);
+  // Signs in with the AWS credentials that it finds.
   const { AuroraDSQLPool } = await import('@aws/aurora-dsql-node-postgres-connector');
-  const user = decodeURIComponent(username) || 'admin';
-  const database = pathname.slice(1) || 'postgres';
-  return new Server(new AuroraDSQLPool({ host: hostname, user, database, ...common }), true);
+  return new Server(new AuroraDSQLPool({ ...login, ...common }), true);
+}
+
+/** Not the address itself, since its `sslmode` could turn off TLS or the check of who answers. */
+export function dsqlLogin({ hostname, username, password, pathname }: URL) {
+  return {
+    host: hostname,
+    user: decodeURIComponent(username) || 'admin',
+    ...(password && { password: decodeURIComponent(password) }),
+    database: pathname.slice(1) || 'postgres',
+    // Not `true`, which an environment variable of Node can weaken.
+    ssl: { rejectUnauthorized: true },
+  };
 }
 
 /** Everything that we count fits into a number, but comes as text by default. */
