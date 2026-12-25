@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
-import { SIGN_INS_PER_MINUTE } from '../../../src/api/session.ts';
+import { SIGN_INS_PER_MINUTE } from '../../../src/service/tiers.ts';
 import { authenticator } from '../service/authenticator.ts';
 import { DAY, harness } from '../service/harness.ts';
 import { fakeProvider } from '../service/provider.ts';
@@ -309,6 +309,7 @@ it('lets one address try to sign in only so often', async () => {
     for (const path of [...paths, 'google']) expect(await sign(path)).toBe(429);
     expect((await call('GET', '/v1/session')).status).toBe(200);
     clock.mockReturnValue(DAY + 60_000);
+    h.clock.now += 60_000;
     expect(await sign('sign-in')).toBe(400);
   } finally {
     clock.mockRestore();

@@ -54,7 +54,7 @@ async function start(
     clientIp: () => 'x',
     log: () => {},
   });
-  remote = new RemoteWorker();
+  remote = new RemoteWorker(h.store);
   const options = { queue, store: h.store, storage: h.storage, catalog: h.catalog, token, now };
   app.route('/', workerRoutes(options, remote));
   answer = () => undefined;
@@ -124,7 +124,8 @@ describe('a worker on another machine', () => {
     expect(await h.storage.exists(videoKey(id))).toBe(true);
     expect(await h.store.storedBytes()).toBe(MP4.length);
     expect(await worker.runOnce()).toBe(false);
-    expect(remote.silentSeconds(h.clock.now + 5000)).toBe(5);
+    expect(await remote.silentSeconds(h.clock.now + 5000)).toBe(5);
+    expect(await new RemoteWorker(h.store).silentSeconds(h.clock.now + 5000)).toBe(5);
   });
 
   it('reports failures, which gives the credits back', async () => {

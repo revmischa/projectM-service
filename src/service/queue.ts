@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { folderSize } from '../render/size.ts';
 import { maxVideoBytes } from '../render/spec.ts';
 import type { Storage } from '../storage/storage.ts';
 import { uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
-import type { Render, RenderFailure, Store } from './store.ts';
+import { lockOf, type Render, type RenderFailure, type Store } from './store.ts';
 import { tierFor } from './tiers.ts';
 
 /** How often a render is started when the process dies halfway, or Docker fails. */
@@ -162,40 +163,54 @@ export class LocalQueue implements Queue {
     }
   }
 
-  async claim(owner: string) {
+  /** With `alone`, there is no job while any worker has one. */
+  async claim(owner: string, { alone = false } = {}) {
     const now = this.#now();
     const abandoned = await this.#store.releaseAbandoned(now, MAX_ATTEMPTS, internalError);
     for (const { id } of abandoned) this.#log('took over a render', { id });
     if (abandoned.length > 0) return { tookOver: true };
+    // An idle worker asks every second, and the rest is more work.
+    if ((await this.#store.queuedRenders()) === 0) return {};
     // What waits stays in the queue until there is room for it again.
     if ((await this.#budget.refusal(now)) || !(await this.#hasRoom(0))) return {};
-    return { job: await this.#store.claimRender(owner, now + this.#leaseMs) };
+    const leaseUntil = now + this.#leaseMs;
+    return {
+      job: await this.#store.claimRender(owner, leaseUntil, { now, alone }),
+    };
   }
 
-  async renew(id: string, owner: string) {
-    return this.#store.renewLease(id, owner, this.#now() + this.#leaseMs);
+  /** With `maxMs`, not for longer than that. */
+  async renew(id: string, owner: string, { maxMs = Number.POSITIVE_INFINITY } = {}) {
+    const now = this.#now();
+    const claimedAfter = Math.max(0, now - maxMs);
+    return this.#store.renewLease(id, owner, now + this.#leaseMs, { claimedAfter });
   }
 
   async fetchUpload({ uploadId }: Job, _owner: string, path: string) {
     await this.#storage.fetch(uploadKey(uploadId), path);
   }
 
+  /** Counts once for each `tryId`, for a worker that asks again since it didn't get our answer. */
   async startTry(
     id: string,
     owner: string,
     chosen: { presets: string[]; durationSeconds: number },
+    tryId: string = randomUUID(),
   ) {
     const render = await this.#store.renderOf(id, owner);
     if (!render) return false;
+    if (await this.#store.hasTry(id, tryId)) return true;
     const most = maxVideoBytes(render.spec, chosen.durationSeconds) * this.#copies;
     if (!(await this.#hasRoom(most))) {
       throw new NoRoomError('The service has no room for this video');
     }
     return this.#store.transaction(async () => {
       const now = this.#now();
+      await this.#store.lock([lockOf.renders], now);
+      if (await this.#store.hasTry(id, tryId)) return true;
       const refusal = await this.#budget.refusal(now);
       if (refusal) throw new LimitReachedError(refusal);
-      return this.#store.startTry(id, owner, chosen, now);
+      return this.#store.startTry(id, owner, chosen, now, tryId);
     });
   }
 

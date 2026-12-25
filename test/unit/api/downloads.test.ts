@@ -6,13 +6,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type DownloadEnv, type DownloadLimits, Downloads } from '../../../src/api/downloads.ts';
 import { fileRoutes, pageRoutes } from '../../../src/api/files.ts';
 import { loadConfig } from '../../../src/config.ts';
-import { openDatabase } from '../../../src/service/database.ts';
 import { ServiceError } from '../../../src/service/errors.ts';
 import { joinNetworks, networksOf } from '../../../src/service/network.ts';
 import { Store } from '../../../src/service/store.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
-import { DAY, inOrder } from '../service/harness.ts';
+import { testDatabase } from '../service/database.ts';
+import { DAY } from '../service/harness.ts';
 
 const GB = 1e9;
 const MB = 1e6;
@@ -177,14 +177,14 @@ describe('download limits', () => {
     send(page);
   });
 
-  it('go on after a restart, and are shared by two copies', async () => {
-    const copies = await inOrder([0, 1], async () => {
-      const store = new Store(await openDatabase(join(dir, 'service.sqlite')));
+  it('go on after a restart, and are shared by two copies', { timeout: 30_000 }, async () => {
+    const store = new Store(await testDatabase());
+    const [before, after] = [0, 1].map(() => {
       const downloads = new Downloads({ total: 10 * MB }, () => clock);
       const save = () => downloads.save((day, bytes) => store.addSent(day, bytes));
-      return { downloads, save, close: () => store.close() };
+      return { downloads, save };
     });
-    const [before, after] = copies as [(typeof copies)[0], (typeof copies)[0]];
+    if (!before || !after) throw new Error('No copies');
     before.downloads.add(4 * MB, 'first');
     await before.save();
     await after.save();
@@ -200,7 +200,7 @@ describe('download limits', () => {
     clock += DAY;
     await after.save();
     after.downloads.check('third');
-    for (const copy of copies) await copy.close();
+    await store.close();
   });
 
   it('keep what could not be saved for the next time', async () => {

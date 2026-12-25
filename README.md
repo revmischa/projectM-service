@@ -147,8 +147,10 @@ that might not fit on the disk is refunded before it is rendered. See [Disk spac
 
 ### Operating it
 
-[docs/OPERATIONS.md](docs/OPERATIONS.md) covers deploys, restarts, health checks, updates of the
-database, and backups.
+The database is Postgres. By default it runs inside the service and is stored in `DATA_DIR`. Set `DATABASE_URL` to use
+a server.
+
+[docs/OPERATIONS.md](docs/OPERATIONS.md) covers the database, deploys, restarts, health checks and backups.
 
 ## Render one video without the service
 

@@ -1,12 +1,12 @@
 # Working in this repo
 
-`pnpm check` is the gate. It runs lint, types and unit tests in a few seconds, needs no network,
+`pnpm check` is the gate. It runs lint, types and unit tests in under a minute, needs no network,
 Docker or credentials, and is what CI runs first. Run it before every commit.
 
 After touching:
 
 - `src/server.ts`, the worker or migrations, run `pnpm test:processes`. It starts, stops and kills the real
-  service, without Docker, and takes about a minute.
+  service, without Docker, and takes under two minutes.
 - `public/` or the API, run `pnpm test:web`.
 - `renderer/` or `src/render/`, run `pnpm test:render` (about 20 seconds once the image is built).
 
@@ -26,6 +26,7 @@ After touching:
 | `infra/`             | The page on AWS without the API, see `docs/HOSTING.md`. `edge/` runs at CloudFront     |
 | `src/server.ts`      | Wires everything together, `main.ts` starts it                                         |
 | `src/worker-main.ts` | A worker on another machine. `src/api/worker.ts` is the service's end of it            |
+| `test/postgres.ts`   | A real Postgres server for tests, from npm. It refuses to run as root                  |
 | `test/processes/`    | Runs the service as its own process: overlap, stop, kill, restart                      |
 | `test/render/`       | Slow tests that render real videos                                                     |
 | `test/web/`          | Browser tests of the website, with a fake renderer                                     |
@@ -47,7 +48,12 @@ After touching:
 - A worker only changes a render that it owns. Every update of a running render goes through
   `Store.#updateOwned`, and a false answer means that another worker has it now.
 - Looking something up and then changing the database because of it goes in one `store.transaction`, or two
-  requests at once both get through. Files, other servers and logs wait until after it.
+  requests at once both get through. It may run several times, so files, other servers and logs wait until after it.
+- Two transactions only notice each other if they change the same row. One that counts something and adds to it,
+  or that relies on a row it doesn't change, takes a `store.lock` first. `races.test.ts` runs them at the same time.
+- SQL has to work in Postgres and in Aurora DSQL: no sequences, triggers, savepoints or `SKIP LOCKED`, and at most
+  3000 changed rows per transaction. `migrations.ts` has the rules for tables. A new table also goes into the list
+  in `backup.ts`.
 - Credits only move through `Store.addCredits` with a unique reference, so nothing is charged or
   refunded twice.
 - The website goes by a cookie, everyone else by an API key. A request that changes something with the cookie

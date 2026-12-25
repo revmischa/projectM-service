@@ -6,7 +6,7 @@ export interface HealthSources {
   commit: string;
   /** Left out if the worker is on another machine. */
   worker?: { healthy(): boolean };
-  remoteWorker?: { silentSeconds(now: number): number | null };
+  remoteWorker?: { silentSeconds(now: number): Promise<number | null> };
   store: { oldestQueued(): Promise<number | null> };
   now?: () => number;
 }
@@ -21,15 +21,17 @@ export function healthRoutes(sources: HealthSources) {
   return new Hono().get('/health', async (c) => {
     let database = true;
     let waitingSeconds: number | null = null;
+    let workerSilentSeconds: number | null = null;
     try {
       const oldest = await store.oldestQueued();
       waitingSeconds = oldest === null ? 0 : Math.round((now() - oldest) / 1000);
+      if (remoteWorker) workerSilentSeconds = await remoteWorker.silentSeconds(now());
     } catch {
       database = false;
     }
     const checks = { worker: worker?.healthy() ?? true, database };
     const ok = checks.worker && checks.database;
-    const silent = remoteWorker && { workerSilentSeconds: remoteWorker.silentSeconds(now()) };
+    const silent = remoteWorker && { workerSilentSeconds };
     c.header('cache-control', 'no-store');
     return c.json({ ok, commit, checks, waitingSeconds, ...silent }, ok ? 200 : 503);
   });

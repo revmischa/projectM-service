@@ -55,6 +55,13 @@ describe('loadConfig', () => {
     expect(loadConfig({ PAYMENTS: 'stripe', ...keys }).stripe?.secretKey).toBe('sk_test_x');
   });
 
+  it('takes the address of a Postgres server, and nothing else', () => {
+    const url = 'postgres://someone:secret@db.example/service?sslmode=verify-full';
+    expect(loadConfig({ DATABASE_URL: url }).database.url).toBe(url);
+    expect(loadConfig({ DATABASE_URL: '' }).database.url).toBeUndefined();
+    expect(() => loadConfig({ DATABASE_URL: 'https://db.example' })).toThrow('DATABASE_URL');
+  });
+
   it('gives no free credits where they are sold', () => {
     const stripe = {
       ...{ PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_x' },

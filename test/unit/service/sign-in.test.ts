@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SignIn } from '../../../src/service/sign-in.ts';
 import type { Account } from '../../../src/service/store.ts';
@@ -143,9 +141,7 @@ describe('sessions', () => {
   it('are stored without what is in the cookie', async () => {
     const one = browser();
     await one.start();
-    const db = new DatabaseSync(join(h.dir, 'db.sqlite'), { readOnly: true });
-    const rows = db.prepare('SELECT * FROM sessions').all();
-    db.close();
+    const { rows } = await h.database.query('SELECT * FROM sessions');
     expect(rows).toHaveLength(1);
     expect(JSON.stringify(rows)).not.toContain(one.token);
   });
