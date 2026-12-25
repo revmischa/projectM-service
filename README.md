@@ -185,7 +185,7 @@ makes those from songs and finished videos and puts them in `data/samples`, whic
 Each video is there in 4K, 1080p and 720p, and the browser switches between them by how fast the connection is and how
 large the video is shown. Browsers that play HEVC get that, since H.264 shows blocks when a lot moves. Most browsers do that with [hls.js](https://github.com/video-dev/hls.js), which comes from
 `node_modules`. Making them takes hours for a song of four minutes, or minutes with
-`RENDERER_GPU=true` and an NVIDIA GPU, and up to 3.5 GB.
+`RENDERER_GPU=true` and an NVIDIA GPU, and about 3 GB.
 Without that folder the page leaves them out. You need the rights to publish and hand out these songs: anyone
 can download them, and make videos from them. The list looks like this:
 
