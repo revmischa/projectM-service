@@ -41,7 +41,15 @@ export default defineConfig({
         },
       },
       // Needs Docker and the renderer image: pnpm renderer:build
-      { test: { name: 'render', include: ['test/render/**/*.test.ts'], testTimeout: 90_000 } },
+      // Without a GPU, which takes a while on a busy CI machine.
+      {
+        test: {
+          name: 'render',
+          include: ['test/render/**/*.test.ts'],
+          testTimeout: 180_000,
+          hookTimeout: 60_000,
+        },
+      },
     ],
   },
 });
