@@ -191,6 +191,9 @@ importers:
       '@aws-sdk/client-sqs':
         specifier: ^3.1197.0
         version: 3.1197.0
+      '@aws-sdk/client-sts':
+        specifier: ^3.1197.0
+        version: 3.1197.0
       '@aws-sdk/cloudfront-signer':
         specifier: ^3.1193.0
         version: 3.1193.0
@@ -375,6 +378,10 @@ packages:
 
   '@aws-sdk/client-sqs@3.1197.0':
     resolution: {integrity: sha512-rnElMmpUrkV/BKdxTQHNRMTVpVc8M4oMJwJ1OpvvD3lPPLyLNqAqDi4U0hCUoUyTXQOtEmcAQKunQqyeS0i0kQ==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/client-sts@3.1197.0':
+    resolution: {integrity: sha512-s4Iigf9GwF5K9bpAX17+a+/6QuM7JIqjkDjdqMHqK0AZgIOXp8pDWUUAZdwKPQrdI1YdyKfZPoNj6gLwtgBTZw==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/cloudfront-signer@3.1193.0':
@@ -2102,6 +2109,18 @@ snapshots:
       '@aws-sdk/core': 3.982.2
       '@aws-sdk/credential-provider-node': 3.973.2
       '@aws-sdk/middleware-sdk-sqs': 3.972.54
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.21.0
+      tslib: 2.9.1
+
+  '@aws-sdk/client-sts@3.1197.0':
+    dependencies:
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/credential-provider-node': 3.973.2
+      '@aws-sdk/signature-v4-multi-region': 3.996.53
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.43.3
       '@smithy/fetch-http-handler': 5.8.1

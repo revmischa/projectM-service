@@ -8,6 +8,7 @@ import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import { listen } from './api/listen.ts';
 import { RequestLog } from './api/request-log.ts';
 import { hasToken, RemoteWorker, workerRoutes } from './api/worker.ts';
+import { bucketStorage, queueDoorbell } from './aws.ts';
 import type { Config } from './config.ts';
 import { currentCommit, healthRoutes } from './health.ts';
 import type { Log } from './log.ts';
@@ -51,15 +52,18 @@ export async function startServer(
   const store = new Store(await openDatabase(config.database));
   const workDir = join(config.dataDir, 'work');
   const copies = config.workerToken ? 1 : 2;
-  const storage: LocalStorage = new LocalStorage({
+  const local: LocalStorage = new LocalStorage({
     dir: join(config.dataDir, 'files'),
     baseUrl: config.publicUrl,
     secret: config.linkSecret,
     reservedBytes: () =>
       reservedBytes(store, Date.now(), copies, ({ owner, video }) =>
-        copies === 1 ? storage.size(videoKey(video)) : writtenIn(workDir, owner),
+        copies === 1 ? local.size(videoKey(video)) : writtenIn(workDir, owner),
       ),
   });
+  const bucket = config.bucket && (await bucketStorage(config.bucket));
+  const storage = bucket?.storage ?? local;
+  const doorbell = config.queue && queueDoorbell(config.queue);
   const budget = new RenderBudget(store, config.renderLimits);
   const fake = config.payments === 'fake' ? new FakePayments(config.publicUrl) : undefined;
   const stripe =
@@ -77,6 +81,7 @@ export async function startServer(
     creditsForSale: config.payments !== 'off',
     expireCheckout: stripe && ((checkout) => stripe.expireCheckout(checkout)),
     isPaused: async () => (await remoteWorker?.isGone(Date.now())) ?? false,
+    ...(doorbell ? { ring: doorbell.ring } : {}),
     log,
   });
   const payments = fake ?? stripe;
@@ -99,6 +104,7 @@ export async function startServer(
       requestLog,
     },
     ...(payments ? { payments } : {}),
+    ...(bucket ? { fileOrigins: bucket.origins } : {}),
     ...(token ? { isWorker: hasToken(token) } : {}),
   });
   if (fake)
@@ -108,7 +114,7 @@ export async function startServer(
     );
   app.route(
     '/',
-    fileRoutes(storage, {
+    fileRoutes(local, {
       samples: join(config.dataDir, 'samples'),
       isKnown: (key) => store.isFileKnown(key),
       ownerOf: (key) => store.ownerOf(key),
@@ -122,7 +128,11 @@ export async function startServer(
     app.route(
       '/',
       workerRoutes(
-        { queue, store, storage, catalog, token, log, publicUrl: config.publicUrl },
+        {
+          ...{ queue, store, storage, catalog, token, log },
+          filesUrl: bucket?.origins[0] ?? config.publicUrl,
+          ...(doorbell ? { doorbell: doorbell.login } : {}),
+        },
         remoteWorker,
       ),
     );

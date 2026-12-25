@@ -79,7 +79,7 @@ async function start(
     token,
     log,
     now,
-    publicUrl: publicUrl ?? url,
+    filesUrl: publicUrl ?? url,
     doorbell: async () => login,
   };
   service.route('/', workerRoutes(options, remote));
@@ -428,6 +428,15 @@ describe('a worker on another machine', () => {
     const lost = workerWith({ url, token, presets: h.catalog.version });
     await expect(lost.runOnce()).rejects.toThrow('PUBLIC_URL');
     expect((await h.store.render(id, h.account.id))?.status).toBe('queued');
+
+    server.close();
+    await h.close();
+    await start({}, { publicUrl: 'https://bucket.example' });
+    await ask();
+    const claim = (filesOrigin: string) =>
+      new RemoteQueue({ url, token, presets: h.catalog.version, filesOrigin }).claim('worker-a');
+    await expect(claim('https://other.example')).rejects.toThrow('FILES_URL');
+    expect((await claim('https://bucket.example')).job).toBeDefined();
   });
 
   it('asks for another link when one no longer works', async () => {
@@ -612,6 +621,11 @@ describe('workerRoutes', () => {
     await expect(fetching()).rejects.toThrow('compressed');
     link = 'http://192.0.2.1/files/uploads/a';
     await expect(fetching()).rejects.toThrow('not encrypted');
+    const strict = new RemoteQueue({
+      ...{ url, token, presets: '', filesOrigin: 'https://files.example' },
+    });
+    link = 'https://192.0.2.1/files/uploads/a';
+    await expect(strict.fetchUpload(job, 'worker-a', path, signal)).rejects.toThrow('FILES_URL');
     answer = () => new Response('x'.repeat(2 ** 20 + 1));
     await expect(queue.activeOwners()).rejects.toThrow('more than');
     answer = () => new Response('{}');

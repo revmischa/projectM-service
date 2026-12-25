@@ -85,8 +85,7 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   only the safety net, and set longer than any video is kept. One request can
   send 5 GB, and the longest video in 4K may have 9 GB, so videos go up in parts, and parts of an upload that never finished are
   deleted by a rule as well.
-  The code for it is there and tested against a stand-in, but the service doesn't use it yet. The worker also needs
-  a setting for the one other host that it may get files from.
+  The service uses it if `S3_BUCKET` is set, which has only run against a stand-in.
 - **Locally** and in tests, [PGlite](https://pglite.dev) stands in for DSQL and a folder for S3, so it still runs without an account.
   PGlite has one connection and never shows a conflict, so the tests of races also have to pass on a real DSQL cluster
   before step 4.
@@ -131,8 +130,8 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   without one. That is about 130,000 requests a month, of a million that are free. The message only says "look now". The
   worker then takes work from the database as before, so messages that come twice, late or never do no harm. In case one is
   lost, it also looks by itself every ten minutes. It gets a login from the back function that lasts an hour and is good for this
-  one queue. The code for both ends is there. Without a queue, the worker asks every five seconds as before. Still to do: who
-  gives out the login, and the page has to go by the alarm, since a worker that listens now calls the service rarely.
+  one queue. The code for both ends is there. Without a queue, the worker asks every five seconds as before. Still to do:
+  the page has to go by the alarm, since a worker that listens now calls the service rarely.
   And the worker has to stop listening while it can't render, or the alarm stays quiet.
 - **Its sign of life** is that open request, also while it renders. SQS counts them, and an alarm goes off when there are none for
   15 minutes. That works without the functions, for as long as its login lasts. No data counts as

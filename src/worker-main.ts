@@ -33,6 +33,7 @@ const queue = new RemoteQueue({
   url: config.serviceUrl,
   token: config.token,
   presets: catalog.version,
+  ...(config.filesOrigin ? { filesOrigin: config.filesOrigin } : {}),
 });
 const logHere = createLog();
 const sender = new LogSender(

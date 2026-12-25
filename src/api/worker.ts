@@ -32,6 +32,8 @@ export const claimSchema = z.strictObject({
   protocol: z.number(),
   /** Where this worker calls. One of another version may not say. */
   service: z.string().max(1000).optional(),
+  /** The one other host that it takes links to. Any with https if it doesn't say. */
+  files: z.string().max(1000).optional(),
 });
 export const trySchema = z.strictObject({
   owner: ownerSchema,
@@ -79,8 +81,8 @@ export interface WorkerRoutesOptions {
   /** Shared with the worker. */
   token: string;
   log: Log;
-  /** Where the links to files lead, if that isn't https. */
-  publicUrl: string;
+  /** Where the links to files lead. */
+  filesUrl: string;
   /** For the worker to listen for new work. */
   doorbell?: () => Promise<DoorbellLogin>;
   now?: () => number;
@@ -142,7 +144,7 @@ export function workerRoutes(
     catalog,
     token,
     log,
-    publicUrl,
+    filesUrl,
     doorbell,
     now = Date.now,
   } = options;
@@ -182,7 +184,7 @@ export function workerRoutes(
   };
 
   app.post('/worker/claim', limit, async (c) => {
-    const { owner, presets, protocol, service } = await read(c, claimSchema);
+    const { owner, presets, protocol, service, files } = await read(c, claimSchema);
     if (protocol !== PROTOCOL) {
       throw new ServiceError('conflict', 'The worker runs another version than the service');
     }
@@ -190,9 +192,12 @@ export function workerRoutes(
       throw new ServiceError('conflict', 'The worker has other presets than the service');
     }
     // It would refuse the links to files, and every video would fail.
-    const { protocol: scheme, origin } = new URL(publicUrl);
-    if (scheme !== 'https:' && origin !== service) {
-      const message = 'PUBLIC_URL has to start with https://, or be the SERVICE_URL of the worker';
+    const { protocol: scheme, origin } = new URL(filesUrl);
+    const takesLinks = origin === service || (files ? origin === files : scheme === 'https:');
+    if (!takesLinks) {
+      const message = files
+        ? 'FILES_URL of the worker is not where the service keeps its files'
+        : 'PUBLIC_URL has to start with https://, or be the SERVICE_URL of the worker';
       throw new ServiceError('conflict', message);
     }
     return inTurn(async () => {

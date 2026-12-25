@@ -48,7 +48,7 @@ function start(limits: Partial<DownloadLimits> = {}) {
     catalog,
     token,
     now,
-    publicUrl: 'https://x',
+    filesUrl: 'https://x',
     log: () => {},
   };
   app.route('/', workerRoutes(options));

@@ -8,7 +8,7 @@ export default defineConfig({
       exclude: [
         ...['src/main.ts', 'src/server.ts'],
         // test/aws runs them.
-        ...['src/storage/s3.ts', 'src/service/doorbell.ts'],
+        ...['src/aws.ts', 'src/storage/s3.ts', 'src/service/doorbell.ts'],
         // These need an account at AWS.
         ...['infra/aws.ts', 'infra/cloud.ts', 'infra/site.ts', 'infra/stack.ts'],
       ],

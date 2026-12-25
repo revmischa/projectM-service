@@ -24,6 +24,14 @@ it('only sends its token over an encrypted connection', () => {
   expect(() => loadWorkerConfig({ SERVICE_URL: 'https://x', WORKER_TOKEN: 'short' })).toThrow();
 });
 
+it('can hold links to files to one host', () => {
+  const env = { SERVICE_URL: 'https://example.com', WORKER_TOKEN };
+  expect(loadWorkerConfig(env)).not.toHaveProperty('filesOrigin');
+  const { filesOrigin } = loadWorkerConfig({ ...env, FILES_URL: 'https://files.example/a' });
+  expect(filesOrigin).toBe('https://files.example');
+  expect(() => loadWorkerConfig({ ...env, FILES_URL: 'http://files.example' })).toThrow('https');
+});
+
 it('takes the token from a file that only its owner can read', () => {
   const file = join(tmpdir(), `worker-token-${process.pid}`);
   writeFileSync(file, `${WORKER_TOKEN}\n`, { mode: 0o600 });
