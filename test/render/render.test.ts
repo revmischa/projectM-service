@@ -67,6 +67,41 @@ describe.concurrent('renderVideo', () => {
     expect(colors).toEqual(['green', 'blue', 'red']);
   });
 
+  it('shows the beat of a drum under other sounds when the reaction is strong', async () => {
+    const kick = '0.3*sin(2*PI*60*t)*lt(mod(t,0.5),0.15)';
+    const { stdout } = await sandbox.run({
+      argv: [
+        ...(['ffmpeg', '-v', 'error', '-f', 'lavfi'] as const),
+        ...['-i', `aevalsrc='${kick}+0.25*sin(2*PI*2000*t)':d=8`, '-f', 'mp3', '-'],
+      ],
+      mounts: [],
+      timeoutMs: 30_000,
+    });
+    const audioPath = join(dir, 'drum.mp3');
+    await writeFile(audioPath, stdout);
+    const spreadWith = async (reaction: 'normal' | 'strong') => {
+      const outputPath = join(dir, `${reaction}.mp4`);
+      await renderVideo(sandbox, {
+        ...{ audioPath, outputPath, maxDurationSeconds: 60 },
+        choosePresets: () => [preset('bass')],
+        spec: { ...spec, reaction, transitionSeconds: 0 },
+      });
+      const frames = await sandbox.run({
+        argv: [
+          ...(['ffmpeg', '-v', 'error', '-ss', '3', '-i', '/in/video'] as const),
+          ...['-vf', 'scale=1:1,format=gray', '-f', 'rawvideo', '-'],
+        ],
+        mounts: [{ host: outputPath, container: '/in/video' }],
+        timeoutMs: 30_000,
+      });
+      const mean = frames.stdout.reduce((sum, value) => sum + value, 0) / frames.stdout.length;
+      const squares = frames.stdout.reduce((sum, value) => sum + (value - mean) ** 2, 0);
+      return Math.sqrt(squares / frames.stdout.length);
+    };
+    const [normal, strong] = await Promise.all([spreadWith('normal'), spreadWith('strong')]);
+    expect(strong).toBeGreaterThan(normal * 2);
+  });
+
   it('shows a single preset for the whole song', async () => {
     const outputPath = join(dir, 'single.mp4');
     await renderVideo(sandbox, {

@@ -104,6 +104,30 @@ describe('renderVideo', () => {
     expect(renderCommand()?.argv).toContain('preset-duration=0');
   });
 
+  it('fades for as long as asked, but not for most of the time', async () => {
+    const fade = async (transitionSeconds?: number) => {
+      sandbox.commands.length = 0;
+      await renderVideo(sandbox, { ...input, spec: { ...input.spec, transitionSeconds } });
+      const cut = renderCommand()?.argv.find((arg) => arg.startsWith('soft-cut-duration='));
+      return Number(cut?.split('=')[1]);
+    };
+    expect(await fade(0)).toBe(0);
+    expect(await fade(1)).toBe(1);
+    expect(await fade(10)).toBeCloseTo(5 / 3);
+    expect(await fade()).toBeCloseTo(5 / 3);
+  });
+
+  it('changes the sound for the visuals only, and only when asked', async () => {
+    await renderVideo(sandbox, input);
+    expect(renderCommand()?.argv).not.toContain('audiodynamic');
+    sandbox.commands.length = 0;
+    await renderVideo(sandbox, { ...input, spec: { ...input.spec, reaction: 'strong' } });
+    const argv: string[] = renderCommand()?.argv ?? [];
+    expect(argv.indexOf('audiodynamic')).toBeGreaterThan(argv.lastIndexOf('audio.'));
+    expect(argv.indexOf('audiodynamic')).toBeLessThan(argv.indexOf('projectm'));
+    expect(argv.lastIndexOf('audio.')).toBeGreaterThan(argv.indexOf('avenc_aac'));
+  });
+
   it('encodes on the GPU when there is one', async () => {
     sandbox.gpu = true;
     await renderVideo(sandbox, input);

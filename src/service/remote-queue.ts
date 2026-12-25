@@ -18,7 +18,7 @@ import { selectionSchema } from './selection.ts';
 import { MAX_UPLOAD_BYTES } from './tiers.ts';
 
 /** Goes up when the two sides of `/worker` stop understanding each other. */
-export const PROTOCOL = 2;
+export const PROTOCOL = 3;
 /** The status for a video that the service has no room for, "Insufficient Storage". */
 export const NO_ROOM = 507;
 /** For anything but files. */

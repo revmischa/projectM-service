@@ -1,4 +1,4 @@
-import type { VideoFormat } from './spec.ts';
+import type { RenderSpec, VideoFormat } from './spec.ts';
 
 type Argv = [string, ...string[]];
 
@@ -39,15 +39,30 @@ export interface PipelineOptions {
   format: VideoFormat;
   /** Zero never switches. */
   presetSeconds: number;
+  reaction: NonNullable<RenderSpec['reaction']>;
+  transitionSeconds: number;
   gpu: boolean;
 }
+
+/**
+ * What projectM hears instead of the song. Its "bass" goes up to 3.7 kHz and leaves out most of the
+ * lowest notes, so a kick drum hardly shows. This raises those, and makes quiet moments quieter. The
+ * video keeps the sound of the upload.
+ */
+const PUNCH = [
+  ...['audio/x-raw,format=F32LE', '!', 'equalizer-nbands', 'num-bands=1', 'band0::type=low-shelf'],
+  ...['band0::freq=150', 'band0::bandwidth=100', 'band0::gain=12'],
+  // Room for the louder bass.
+  ...['!', 'audioamplify', 'amplification=0.25'],
+  ...['!', 'audiodynamic', 'mode=expander', 'threshold=0.2', 'ratio=1.5', '!'],
+];
 
 export function renderArgv(options: PipelineOptions): Argv {
   const { width, height, fps, maxKbps } = options.format;
   // The encoder holds back seconds of video, so the audio needs room to wait.
   const unboundedQueue = 'queue max-size-buffers=0 max-size-bytes=0 max-size-time=0';
   const smallQueue = 'queue max-size-buffers=4 max-size-bytes=0 max-size-time=0';
-  const softCut = Math.min(3, options.presetSeconds / 3);
+  const softCut = Math.min(options.transitionSeconds, options.presetSeconds / 3);
 
   return [
     'gst-launch-1.0',
@@ -56,7 +71,9 @@ export function renderArgv(options: PipelineOptions): Argv {
     ...`audio. ! ${unboundedQueue} ! audioconvert ! avenc_aac bitrate=192000 ! aacparse ! mux.`.split(
       ' ',
     ),
-    ...`audio. ! ${unboundedQueue} ! audioconvert ! projectm`.split(' '),
+    ...`audio. ! ${unboundedQueue} ! audioconvert !`.split(' '),
+    ...(options.reaction === 'strong' ? PUNCH : []),
+    'projectm',
     `preset=${options.presetDir}`,
     'texture-dir=/opt/projectm/textures',
     'enable-playlist=true',

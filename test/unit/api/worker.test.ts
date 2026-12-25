@@ -12,7 +12,7 @@ import { RenderError } from '../../../src/render/render.ts';
 import { maxVideoBytes } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import { type Job, LEASE_MS, LocalQueue } from '../../../src/service/queue.ts';
-import { RemoteQueue } from '../../../src/service/remote-queue.ts';
+import { PROTOCOL, RemoteQueue } from '../../../src/service/remote-queue.ts';
 import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
 import { Worker } from '../../../src/service/worker.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
@@ -223,7 +223,7 @@ describe('a worker on another machine', () => {
       const owner = 'worker-a';
       const upload = () => h.upload().then(() => 'ok', String);
       const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 90 };
-      await post('claim', { owner, presets: h.catalog.version, protocol: 2 });
+      await post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL });
       await post(`renders/${id}/tries`, { owner, ...chosen });
       const MiB = 1024 ** 2;
       const video = maxVideoBytes(PAID_SPEC, 90);
@@ -323,7 +323,7 @@ describe('workerRoutes', () => {
     const upload = (owner: string) => send(`renders/${id}/upload?owner=${owner}`);
     expect((await upload('')).status).toBe(409);
     const { job } = (await (
-      await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 2 })
+      await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL })
     ).json()) as { job: object };
     expect(job).not.toHaveProperty('accountId');
     expect(await (await upload('worker-a')).text()).toBe('song');
@@ -349,7 +349,7 @@ describe('workerRoutes', () => {
     expect((await post('claim', { owner: 'x' })).status).toBe(400);
     expect((await send('claim', { method: 'POST', body: 'nonsense' })).status).toBe(400);
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 2 });
+    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
     const empty = await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT' });
     expect(empty.status).toBe(400);
   });
@@ -358,7 +358,7 @@ describe('workerRoutes', () => {
     await ask(PAID_SPEC);
     await ask(PAID_SPEC);
     const claim = async (owner: string) =>
-      (await post('claim', { owner, presets: h.catalog.version, protocol: 2 })).json();
+      (await post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL })).json();
     expect(await claim('worker-a')).toMatchObject({ job: { attempts: 1 } });
     expect(await claim('worker-b')).toEqual({ job: null, tookOver: false });
   });
@@ -373,7 +373,7 @@ describe('workerRoutes', () => {
     for (let round = 1; round <= 30; round++) {
       const claims = await Promise.all(
         owners.map(async (owner) => {
-          const claim = { owner, presets: h.catalog.version, protocol: 2 };
+          const claim = { owner, presets: h.catalog.version, protocol: PROTOCOL };
           const { job } = (await (await post('claim', claim)).json()) as { job: Job | null };
           return job ? [{ owner, id: job.id }] : [];
         }),
@@ -393,7 +393,7 @@ describe('workerRoutes', () => {
     const id = await ask();
     const chosen = { presets: ['x'], durationSeconds: 1 };
     const claim = (owner: string) =>
-      post('claim', { owner, presets: h.catalog.version, protocol: 2 });
+      post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL });
     const video = (owner: string, body: string) =>
       send(`renders/${id}/video?owner=${owner}`, { method: 'PUT', body });
     await claim('worker-a');
@@ -434,7 +434,7 @@ describe('workerRoutes', () => {
 
   it('keeps the finished video when the database is locked for a moment', async () => {
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 2 });
+    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
     const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
     await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
     await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT', body: MP4 });
@@ -451,7 +451,7 @@ describe('workerRoutes', () => {
 
   it('keeps the finished video when the database cannot save', async () => {
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 2 });
+    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
     const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
     await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
     await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT', body: MP4 });

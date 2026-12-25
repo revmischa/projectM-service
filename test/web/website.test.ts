@@ -279,6 +279,29 @@ it('writes the page in the code of the preset that is playing', async () => {
   await expect.poll(() => name.textContent()).not.toBe('p7');
 });
 
+it('takes advanced settings, and keeps them for the video in higher quality', async () => {
+  const asked: unknown[] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/v1/renders') && request.method() === 'POST') {
+      asked.push(request.postDataJSON());
+    }
+  });
+  await page.getByText('Advanced settings').click();
+  await page.getByLabel('60, from 1 credit').check();
+  await button('Make the video, 1 credit').waitFor();
+  await page.getByLabel('30', { exact: true }).check();
+  await page.getByLabel('Strong').check();
+  await page.getByLabel('Fade between visuals for').fill('0.5');
+  await make();
+  await buy();
+  await button('4K, 3 credits').click();
+  await expect.poll(() => videos().count()).toBe(2);
+  for (const spec of asked) {
+    expect(spec).toMatchObject({ reaction: 'strong', transitionSeconds: 0.5 });
+  }
+  expect(asked).toHaveLength(2);
+});
+
 it('explains a missing credit, sells some, then renders in 4K', async () => {
   await make();
   await button('4K, 3 credits').click();
