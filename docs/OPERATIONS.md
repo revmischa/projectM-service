@@ -59,8 +59,9 @@ from strangers, and a container is not a perfect wall:
 
 - A user of its own for the worker, that isn't in the groups `docker`, `sudo`, `lxd`, `video` or `render`.
 - Rootless Docker for that user. `pnpm worker` refuses to work without it, also for a service on localhost,
-  which may be a tunnel. So does `pnpm start` when it renders for a public address. `ALLOW_ROOT_DOCKER=true`
-  turns that off, for trying things out with your own songs and never for those of strangers.
+  which may be a tunnel. So does `pnpm start` when it renders and `PUBLIC_URL` or `HOST` lets other machines
+  in. `ALLOW_ROOT_DOCKER=true` turns that off, for trying things out with your own songs and never for those
+  of strangers.
 - Limits that work: rootless Docker ignores the ones on CPU, memory and processes unless systemd passes them on.
   `docker info` warns about it, and `docker run --rm --memory=64m projectm-renderer cat
   /sys/fs/cgroup/memory.max` has to print 67108864.

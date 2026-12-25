@@ -147,8 +147,19 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     const render = store.renderOf(id(c), owner);
     if (!render) return c.json({ mine: false });
     if (!render.presets) throw new ServiceError('conflict', 'This was never rendered');
-    const publish = () => storage.rename(pending, videoKey(render.id));
-    return c.json({ mine: await queue.finish(render.id, owner, publish) });
+    const video = videoKey(render.id);
+    let published = false;
+    const publish = () => {
+      storage.rename(pending, video);
+      published = true;
+    };
+    try {
+      return c.json({ mine: await queue.finish(render.id, owner, publish) });
+    } catch (error) {
+      // Saving can still fail after it. The worker asks again, and has to find its video.
+      if (published) storage.rename(video, pending);
+      throw error;
+    }
   });
   app.post('/worker/renders/:id/requeue', limit, async (c) => {
     const { owner, countAttempt } = await read(c, requeueSchema);

@@ -7,6 +7,8 @@ describe('loadConfig', () => {
     expect(loadConfig(env).renderer.rootlessOnly).toBe(true);
     expect(loadConfig({ ...env, ALLOW_ROOT_DOCKER: 'true' }).renderer.rootlessOnly).toBe(false);
     expect(loadConfig({}).renderer.rootlessOnly).toBe(false);
+    expect(loadConfig({ HOST: '0.0.0.0' }).renderer.rootlessOnly).toBe(true);
+    expect(loadConfig({ HOST: '::1' }).renderer.rootlessOnly).toBe(false);
   });
 
   it('works without any settings', () => {
