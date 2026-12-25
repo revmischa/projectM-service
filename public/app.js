@@ -178,9 +178,15 @@ function drawPrices() {
   $('limits').textContent =
     `Up to ${maxMinutes()}, and ${maxUploadBytes / 1024 / 1024} MB. ` +
     `${freeRendersPerDay} free videos a day.`;
+  const smooth = document.querySelector('[name="fps"][value="60"]');
+  const cheapest = costOf('720p', 60);
+  smooth.nextElementSibling.textContent = price(cheapest) && `, from ${plural(cheapest, 'credit')}`;
+  smooth.disabled = !creditsForSale && !canPay(cheapest);
+  if (smooth.disabled) document.querySelector('[name="fps"]').checked = true;
+  const fps = Number(checked('fps')[0]);
   const locked = [];
   for (const input of document.querySelectorAll('[name="quality"]')) {
-    const cost = costOf(input.value);
+    const cost = costOf(input.value, fps);
     input.nextElementSibling.textContent = price(cost) || ', free';
     input.disabled = !creditsForSale && !canPay(cost);
     if (!input.disabled) continue;
@@ -190,7 +196,7 @@ function drawPrices() {
   for (const element of document.querySelectorAll('[data-credits]')) {
     priced(element, Number(element.dataset.credits));
   }
-  const cost = costOf(checked('quality')[0]);
+  const cost = costOf(checked('quality')[0], fps);
   if (!sending) $('submit').textContent = `Make the video${price(cost)}`;
   const hint =
     locked.length > 0
@@ -457,14 +463,17 @@ async function submit() {
   // All of it now, since the form can still be changed during the upload.
   const options = {
     quality: checked('quality')[0],
+    fps: Number(checked('fps')[0]),
     presetSeconds: Number($('seconds').value),
+    reaction: checked('reaction')[0],
+    transitionSeconds: Number($('transition').value),
     presets: selection(),
   };
   const button = $('submit');
   try {
     offer ??= await call('GET', '/v1/offer');
     checkSize(file);
-    const cost = costOf(options.quality);
+    const cost = costOf(options.quality, options.fps);
     await checkBudget(cost);
     await checkLength(file, cost > 0);
     sending = true;
@@ -682,12 +691,14 @@ function finished(card, render) {
   const better = Object.entries({ '1080p': '1080p', '4k': '4K' })
     .filter(([quality]) => render.quality !== '4k' && quality !== render.quality)
     .map(([quality, name]) => {
-      const cost = costOf(quality);
+      const cost = costOf(quality, render.fps);
       const textContent = `${name}${price(cost)}`;
       const button = el('button', { type: 'button', className: 'quiet', textContent });
       button.title = 'Looks alike, but not identical';
       const body = {
-        ...{ uploadId: render.uploadId, quality, presetSeconds: render.presetSeconds },
+        ...{ uploadId: render.uploadId, quality, fps: render.fps },
+        ...{ presetSeconds: render.presetSeconds, reaction: render.reaction },
+        transitionSeconds: render.transitionSeconds,
         presets: { mode: 'list', ids: render.presets.map(({ id }) => id) },
       };
       button.onclick = () =>
@@ -1379,7 +1390,7 @@ $('search').onkeydown = (event) => {
   if (event.key === 'Enter') event.preventDefault();
 };
 $('category').onchange = () => run($('shuffle'), () => loadPresets(0));
-for (const input of document.querySelectorAll('[name="quality"]')) {
+for (const input of document.querySelectorAll('[name="quality"], [name="fps"]')) {
   input.onchange = () => drawPrices();
 }
 $('form').onsubmit = (event) => {

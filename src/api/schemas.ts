@@ -1,6 +1,6 @@
 import { z } from '@hono/zod-openapi';
 import { type Preset, presetFilterSchema, presetSchema } from '../presets/catalog.ts';
-import { QUALITIES, type Quality, renderSpecSchema } from '../render/spec.ts';
+import { QUALITIES, type Quality, renderSpecSchema, SPEC_DEFAULTS } from '../render/spec.ts';
 import { selectionSchema } from '../service/selection.ts';
 import type { RenderService } from '../service/service.ts';
 import type { SignIn } from '../service/sign-in.ts';
@@ -79,6 +79,17 @@ export const createRenderSchema = z
     presetSeconds: renderSpecSchema.shape.presetSeconds.default(20).openapi({
       description: 'How long each preset is shown',
     }),
+    reaction: renderSpecSchema.shape.reaction.unwrap().default(SPEC_DEFAULTS.reaction).openapi({
+      description:
+        'How much the visuals follow the beat. Try strong if they seem to ignore the drums',
+    }),
+    transitionSeconds: renderSpecSchema.shape.transitionSeconds
+      .unwrap()
+      .default(SPEC_DEFAULTS.transitionSeconds)
+      .openapi({
+        description:
+          'How long one preset fades into the next, at most a third of presetSeconds. 0 cuts',
+      }),
     presets: selectionSchema.prefault({ mode: 'random' }).openapi({
       description: 'Random presets, optionally filtered, or a list of ids to show in order',
     }),
@@ -181,6 +192,8 @@ export const renderSchema = z
     quality: renderSpecSchema.shape.quality,
     fps: renderSpecSchema.shape.fps,
     presetSeconds: z.number(),
+    reaction: renderSpecSchema.shape.reaction.unwrap(),
+    transitionSeconds: z.number(),
     durationSeconds: z.number().nullable(),
     presets: z
       .array(z.object({ id: z.string(), name: z.string().nullable(), startSeconds: z.number() }))
@@ -260,6 +273,8 @@ export function toRenderView(service: RenderService, render: Render): z.infer<ty
     status: render.status,
     queuePosition: service.queuePosition(render),
     ...spec,
+    reaction: spec.reaction ?? SPEC_DEFAULTS.reaction,
+    transitionSeconds: spec.transitionSeconds ?? SPEC_DEFAULTS.transitionSeconds,
     durationSeconds: render.durationSeconds,
     presets:
       render.presets?.map((id, i) => ({
