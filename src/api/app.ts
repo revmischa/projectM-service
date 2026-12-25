@@ -252,9 +252,9 @@ export function createApp(options: AppOptions) {
     },
   });
   app.use('/v1/*', limit);
-  for (const path of ['/v1/*', '/mcp']) {
+  for (const path of ['/v1/*', '/presets/*', '/mcp']) {
     app.use(path, async (c, next) => {
-      // A page of presets is 60 pictures.
+      // A page of presets is 60 pictures, and a render shows a new one every few seconds.
       if (!c.req.path.endsWith('.jpg')) countRequest(clientIp(c));
       await next();
     });

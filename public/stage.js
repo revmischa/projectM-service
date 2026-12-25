@@ -157,7 +157,7 @@ export function follow(video, presets) {
       const preset = presets.findLast(({ startSeconds }) => startSeconds <= video.currentTime);
       if (preset && preset !== shown) {
         shown = preset;
-        write(preset.name ?? 'Removed preset', `/v1/presets/${preset.id}/source.milk`);
+        write(preset.name ?? 'Removed preset', `/presets/${preset.id}/source.milk`);
       }
       if (video.videoWidth > 0) {
         canvas.hidden = false;

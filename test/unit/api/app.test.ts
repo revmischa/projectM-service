@@ -300,7 +300,7 @@ describe('API', () => {
     await writeFile(join(h.dir, 'A/p3.milk'), 'x'.repeat(200_000));
     const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;
 
-    for (const url of [videoUrl, `/v1/presets/${id(3)}/source.milk`]) {
+    for (const url of [videoUrl, `/presets/${id(3)}/source.milk`]) {
       const head = await app.request(url, { method: 'HEAD' });
       expect([head.status, head.body]).toEqual([200, null]);
       expect(Number(head.headers.get('content-length'))).toBeGreaterThan(100_000);
@@ -387,7 +387,7 @@ describe('API', () => {
     expect(body.total).toBe(11);
     expect(body.presets[0]).toEqual({
       ...{ id: id(10), name: 'p10', category: 'B' },
-      thumbnailUrl: `/v1/presets/${id(10)}/thumbnail.jpg`,
+      thumbnailUrl: `/presets/${id(10)}/thumbnail.jpg`,
     });
     expect(body.presets).toHaveLength(2);
     const names = async (page: string) =>
@@ -405,13 +405,13 @@ describe('API', () => {
       (await call('GET', `/v1/presets?category=${query}`)).body.total;
     expect([await total('%20a,'), await total('a%20,%20B'), await total('C')]).toEqual([10, 20, 0]);
     expect((await call('GET', '/v1/preset-categories')).body.categories).toHaveLength(2);
-    expect((await app.request(`/v1/presets/${id(99)}/thumbnail.jpg`)).status).toBe(404);
+    expect((await app.request(`/presets/${id(99)}/thumbnail.jpg`)).status).toBe(404);
     await mkdir(join(h.dir, 'A'));
     await writeFile(join(h.dir, 'A/p3.milk'), 'per_frame_1=zoom = 1;');
-    const source = await app.request(`/v1/presets/${id(3)}/source.milk`);
+    const source = await app.request(`/presets/${id(3)}/source.milk`);
     expect(source.headers.get('content-type')).toBe('text/plain');
     expect(await source.text()).toBe('per_frame_1=zoom = 1;');
-    expect((await app.request(`/v1/presets/${id(99)}/source.milk`)).status).toBe(404);
+    expect((await app.request(`/presets/${id(99)}/source.milk`)).status).toBe(404);
   });
 
   it.each([

@@ -168,11 +168,11 @@ export function presetFileRoutes(
     return preset;
   };
   return new Hono()
-    .get('/v1/presets/:id/thumbnail.jpg', async (c) => {
+    .get('/presets/:id/thumbnail.jpg', async (c) => {
       const { id } = find(c.req.param('id'));
       return sendFile(join(thumbnails, `${id}.jpg`), 'image/jpeg', undefined, headers);
     })
-    .get('/v1/presets/:id/source.milk', async (c) => {
+    .get('/presets/:id/source.milk', async (c) => {
       const { path } = find(c.req.param('id'));
       return sendFile(join(pack, path), 'text/plain', undefined, headers);
     });
