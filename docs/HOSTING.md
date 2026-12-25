@@ -32,8 +32,10 @@ it does anything if one is missing, or if the AWS CLI is set up for another acco
 | `pnpm site destroy dev`  | Deletes everything, also Alchemy's state and its key. Refused for `prod`                   |
 
 A release names a folder for each part of the site, by a hash of its files. A function at CloudFront knows every address
-of the current release and finds the file for it. It answers everything else with 404 itself, so S3 isn't asked. Switching
-changes only that function, takes seconds, and needs no emptying of the cache. `/release` says which one is live.
+of the current release and finds the file for it. It answers everything else with 404 itself, so S3 isn't asked. A
+function can have 10 KB, so of the visuals in the samples it knows only how their ids start. That is enough for about 20
+songs. Switching changes only that function, takes seconds, and needs no emptying of the cache. `/release` says which
+one is live.
 
 The functions in `infra/edge/` run in CloudFront's own JavaScript, which has no destructuring, spreading or `for … of`. A
 test refuses what isn't on [the list](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/functions-javascript-runtime-20.html).
