@@ -43,6 +43,7 @@ it('finds the files of the current release', () => {
     '/samples/my-song-1a2b-2160.mp4': '/samples/my-song/dddddddddddd/my-song-1a2b-2160.mp4',
     '/samples/my.jpg': '/samples/my/eeeeeeeeeeee/my.jpg',
     [`/backdrop/${LOOP}.mp4`]: `/backdrop/bbbbbbbbbbbb/${LOOP}.mp4`,
+    [`/presets/${LOOP}/source.milk`]: `/presets/cccccccccccc/${LOOP}/source.milk`,
     [`/v1/presets/${LOOP}/source.milk`]: `/presets/cccccccccccc/${LOOP}/source.milk`,
   };
   for (const [uri, file] of Object.entries(files)) expect(ask(uri).uri).toBe(file);
@@ -57,7 +58,7 @@ it('answers everything else itself, so that S3 is never asked for it', () => {
     ...['/v1/session', '/releases/x.json', '/page/aaaaaaaaaaaa/index.html', '/sent/page', '//'],
     ...['/samples/other.mp4', '/samples/constructor.mp4', '/samples/my-song-1a2b-1.mp4'],
     ...['/samples/my-song.mp4', '/samples/my-3c4d', `/backdrop/${LOOP}.gif`],
-    ...['/backdrop/000000000000.mp4', '/v1/presets/000000000000/source.milk'],
+    ...['/backdrop/000000000000.mp4', '/presets/000000000000/source.milk'],
   ];
   for (const uri of others) {
     const { statusCode, headers } = ask(uri);
@@ -102,7 +103,7 @@ it('has room for the visuals of twenty songs', () => {
   const large = { ...release, samples, sources: ids, loops: ids.slice(0, 55) };
   const answer = load(requestFunction(large));
   for (const source of ids) {
-    const uri = `/v1/presets/${source}/source.milk`;
+    const uri = `/presets/${source}/source.milk`;
     const request = { uri, headers: { host: { value: 'trackmelt.com' } } };
     expect(answer({ request }).uri).toBe(`/presets/cccccccccccc/${source}/source.milk`);
   }

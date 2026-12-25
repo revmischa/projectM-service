@@ -246,7 +246,7 @@ export const presetQuerySchema = z.strictObject({
 
 export const toPresetView = ({ path: _, ...preset }: Preset) => ({
   ...preset,
-  thumbnailUrl: `/v1/presets/${preset.id}/thumbnail.jpg`,
+  thumbnailUrl: `/presets/${preset.id}/thumbnail.jpg`,
 });
 
 const iso = (ms: number) => new Date(ms).toISOString();

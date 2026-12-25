@@ -155,7 +155,7 @@ class Inspection {
     }
     for (const preset of presets) {
       if (!this.#target.release.sources.includes(preset.id)) continue;
-      const path = `/v1/presets/${preset.id}/source.milk`;
+      const path = `/presets/${preset.id}/source.milk`;
       await (await this.ask(path)).arrayBuffer();
     }
   }
@@ -165,7 +165,7 @@ class Inspection {
     const videos = Object.values(this.#target.release.samples).map(({ video }) => video);
     for (const path of [
       ...['/no-such-page', '/backdrop/000000000000.mp4', '/samples/not-listed.mp4'],
-      '/v1/presets/000000000000/source.milk',
+      '/presets/000000000000/source.milk',
       ...videos.map((video) => `/samples/${video}-not-listed.mp4`),
     ]) {
       const expected = { status: 404, type: contentType('.html'), cache: ASKED_AGAIN };

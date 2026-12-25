@@ -58,11 +58,11 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
 - **Paths**: the plan allows five rules for paths, and five for the firewall. S3 is the default, and the function at CloudFront
   answers 404 to what it doesn't know, so scans for other people's software don't wake anything, and the page doesn't need the
   API to show up. `/openapi.json` and `/llms.txt` become files of the release. The default is one of the five, so these four
-  are all there can be. Finished videos go by the default:
+  are all there can be:
 
   | Path               | Goes to             | What                                                                      |
   | ------------------ | ------------------- | ------------------------------------------------------------------------- |
-  | `/v1/presets/*/*`  | S3                  | Thumbnails and sources                                                    |
+  | `/videos/*`        | S3                  | Finished videos. Only this rule checks signed links                       |
   | `/v1/back/*`       | the back function   | `/webhooks/payments`, `/worker/*` and `/health` of today, which move here |
   | `/v1/*` and `/mcp` | the public function | Everything else. These are two rules                                      |
 - **Lambda Web Function**: runs our Node server as it is, with many requests in one environment. CloudFront signs its

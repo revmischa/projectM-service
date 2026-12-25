@@ -179,7 +179,7 @@ rules. So the functions in `infra/edge/` set the headers and the caching.
 | Part                                                                                  | Where                                                           | A month            |
 | ------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------ |
 | Behaviors `/v1/*` and `/mcp` to the public Web Function, `/v1/back/*` to a second one | `orderedCacheBehaviors` and a second origin in `infra/stack.ts` | $0 to $11.60, idle |
-| A behavior for `/v1/presets/*/source.milk` to S3                                      | before `/v1/*`                                                  | $0.00              |
+| A behavior for `/videos/*` to S3, with a key group that signs the links               | one more in `orderedCacheBehaviors`                             | $0.00              |
 | A limit on requests per address                                                       | a rate-based rule in `Firewall`                                 | in the plan        |
 | What turns the public function off                                                    | A small function on a schedule, which looks at its use          | $0.10              |
 | Logs, kept for 30 days                                                                | `AWS.Logs.LogGroup`, with the tags above                        | cents              |
