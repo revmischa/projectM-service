@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
 import { listen } from '../../../src/api/listen.ts';
 import { RemoteWorker, workerRoutes } from '../../../src/api/worker.ts';
@@ -32,11 +32,22 @@ let answer: (
 ) => Response | undefined | Promise<Response | undefined>;
 const logged: string[] = [];
 
-async function start(limits: RenderLimits = {}, disk: { realDisk?: boolean } = {}) {
+async function start(
+  limits: RenderLimits = {},
+  { diskMs, ...disk }: { realDisk?: boolean; diskMs?: number } = {},
+) {
   h = await harness({ startingCredits: 100, remote: true, ...disk });
   const now = () => h.clock.now;
   const budget = new RenderBudget(h.store, limits);
-  const queue = new LocalQueue({ store: h.store, storage: h.storage, copies: 1, budget, now });
+  const { store, storage } = h;
+  const queue = new LocalQueue({
+    store,
+    storage,
+    copies: 1,
+    budget,
+    now,
+    ...(diskMs && { diskMs }),
+  });
   const app = createApp({
     service: h.service,
     signIn: h.signIn,
@@ -389,6 +400,31 @@ describe('workerRoutes', () => {
       }
     }
   }, 20_000);
+
+  it('goes on when the disk does not answer, and ignores what it says later', async () => {
+    server.close();
+    await h.close();
+    await start({}, { diskMs: 100 });
+    await ask(PAID_SPEC);
+    let answerLate = (_hasRoom: boolean) => {};
+    const never = new Promise<boolean>((resolve) => {
+      answerLate = resolve;
+    });
+    vi.spyOn(h.storage, 'hasRoom').mockReturnValueOnce(never);
+    const claims = await Promise.all(
+      ['worker-a', 'worker-b'].map((owner) =>
+        post('claim', { owner, presets: h.catalog.version, protocol: 2 }),
+      ),
+    );
+    expect(claims.map(({ status }) => status).sort()).toEqual([200, 500]);
+    const owners = h.store.activeOwners(h.clock.now);
+    expect(owners).toHaveLength(1);
+    await ask(PAID_SPEC);
+    answerLate(true);
+    await post('claim', { owner: 'worker-c', presets: h.catalog.version, protocol: 2 });
+    expect(h.store.activeOwners(h.clock.now)).toEqual(owners);
+    expect(h.store.queuedRenders()).toBe(1);
+  });
 
   it('keeps the video of a worker that still has the render', async () => {
     const id = await ask();
