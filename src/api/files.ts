@@ -31,6 +31,7 @@ const SAMPLE_TYPES: Record<string, string> = {
   json: 'application/json',
   mp3: 'audio/mpeg',
   mp4: 'video/mp4',
+  webm: 'video/webm',
   jpg: 'image/jpeg',
 };
 
@@ -115,7 +116,7 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
           return downloads.counter(key, size, now);
         };
   return new Hono()
-    .get('/samples/:name{[\\w-]+\\.(json|mp3|mp4|jpg)}', async (c) => {
+    .get('/samples/:name{[\\w-]+\\.(json|mp3|mp4|webm|jpg)}', async (c) => {
       const name = c.req.param('name');
       const path = options.samples && join(options.samples, name);
       if (!path || !(await stat(path).catch(() => null))) {

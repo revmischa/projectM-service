@@ -1306,7 +1306,15 @@ function showSample(chosen) {
   const video = $('sample');
   const playing = !video.paused;
   video.poster = `/samples/${chosen.id}.jpg`;
-  video.src = `/samples/${chosen.id}.mp4`;
+  // The browser takes the first one it can play.
+  video.replaceChildren(
+    el('source', {
+      src: `/samples/${chosen.id}.webm`,
+      type: 'video/webm; codecs="av01.0.09M.08, opus"',
+    }),
+    el('source', { src: `/samples/${chosen.id}.mp4`, type: 'video/mp4' }),
+  );
+  video.load();
   if (playing) video.play().catch(() => {});
   for (const button of $('sample-names').children) {
     button.setAttribute('aria-pressed', button.value === chosen.id);
