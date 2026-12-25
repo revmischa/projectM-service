@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createApp } from './api/app.ts';
+import { BUCKET_FILES, bucketFileRoutes } from './api/bucket-files.ts';
 import { clientNetwork } from './api/client.ts';
 import { Downloads } from './api/downloads.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
@@ -25,6 +26,7 @@ import { RenderService } from './service/service.ts';
 import { SignIn } from './service/sign-in.ts';
 import { Store } from './service/store.ts';
 import { Worker } from './service/worker.ts';
+import { SignedLinks } from './storage/links.ts';
 import { LocalStorage } from './storage/local.ts';
 import { videoKey } from './storage/storage.ts';
 
@@ -61,7 +63,14 @@ export async function startServer(
         copies === 1 ? local.size(videoKey(video)) : writtenIn(workDir, owner),
       ),
   });
-  const bucket = config.bucket && (await bucketStorage(config.bucket));
+  const links = new SignedLinks({
+    ...{ baseUrl: config.publicUrl, secret: config.linkSecret, path: BUCKET_FILES },
+  });
+  const bucket =
+    config.bucket &&
+    (await bucketStorage(config.bucket, (key, { filename, expiresAt }) =>
+      links.sign({ method: 'GET', key, expiresAt, extra: filename }),
+    ));
   const storage = bucket?.storage ?? local;
   const doorbell = config.queue && queueDoorbell(config.queue);
   const budget = new RenderBudget(store, config.renderLimits);
@@ -120,6 +129,16 @@ export async function startServer(
       ownerOf: (key) => store.ownerOf(key),
     }),
   );
+  if (bucket) {
+    app.route(
+      '/',
+      bucketFileRoutes({
+        ...{ links, downloadUrl: bucket.cloudFrontUrl },
+        size: (key) => storage.size(key),
+        ownerOf: (key) => store.ownerOf(key),
+      }),
+    );
+  }
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 

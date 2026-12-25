@@ -103,8 +103,15 @@ it('makes a video with its files in a bucket, and calls the worker', async () =>
     new ListObjectsV2Command({ Bucket: 'files', Prefix: 'videos/' }),
   );
   const [file] = Contents;
-  expect(new URL(video.videoUrl).origin).toBe('https://videos.example');
-  expect(new URL(video.videoUrl).pathname).toBe(`/${file?.Key}`);
+  // The service counts it, and then sends whoever opens it on to CloudFront.
+  expect(video.videoUrl).toContain(`${service.url}/v1/files/videos/`);
+  const opened = await fetch(video.videoUrl, { redirect: 'manual' });
+  const { origin, pathname } = new URL(opened.headers.get('location') ?? '');
+  expect([opened.status, origin, pathname]).toEqual([
+    302,
+    'https://videos.example',
+    `/${file?.Key}`,
+  ]);
   expect(file?.Size).toBe(12);
   s3.destroy();
   sqs.destroy();
@@ -117,7 +124,7 @@ it('stops at the start if the key for downloads is no good', async () => {
     privateKey: '-----BEGIN junk',
   };
   const { endpoint } = aws.config;
-  await expect(bucketStorage({ name: 'files', downloads, endpoint })).rejects.toThrow(
+  await expect(bucketStorage({ name: 'files', downloads, endpoint }, () => '')).rejects.toThrow(
     'DOWNLOADS_PRIVATE_KEY',
   );
 });

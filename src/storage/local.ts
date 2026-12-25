@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
 import { access, copyFile, mkdir, open, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -6,6 +6,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { ServiceError } from '../service/errors.ts';
+import { SignedLinks, type SignedRequest } from './links.ts';
 import { KEY, type KnownFiles, type Storage, VIDEOS_KEEP_FREE_BYTES } from './storage.ts';
 
 /** Uploads are refused below this, so that rendering and the database keep working. */
@@ -25,14 +26,6 @@ export interface LocalStorageOptions {
   freeBytes?: () => Promise<number>;
 }
 
-export interface SignedRequest {
-  method: 'GET' | 'PUT';
-  key: string;
-  expiresAt: number;
-  /** Size in bytes for uploads, file name for downloads. */
-  extra: string;
-}
-
 const otherSize = (size: number) =>
   new ServiceError('invalid_request', `The file has to have ${size} bytes, as you said before`);
 
@@ -42,8 +35,7 @@ const FILES_AT_ONCE = 1000;
 /** Files in a directory, behind signed URLs that work like a bucket's. */
 export class LocalStorage implements Storage {
   readonly #dir: string;
-  readonly #baseUrl: string;
-  readonly #secret: string;
+  readonly #links: SignedLinks;
   readonly #keepFreeBytes: number;
   readonly #reservedBytes: () => Promise<number>;
   readonly #freeBytes: () => Promise<number>;
@@ -52,8 +44,8 @@ export class LocalStorage implements Storage {
 
   constructor(options: LocalStorageOptions) {
     this.#dir = options.dir;
-    this.#baseUrl = options.baseUrl;
-    this.#secret = options.secret;
+    const { baseUrl, secret } = options;
+    this.#links = new SignedLinks({ baseUrl, secret, path: '/files/' });
     this.#keepFreeBytes = options.keepFreeBytes ?? KEEP_FREE_BYTES;
     this.#reservedBytes = options.reservedBytes ?? (async () => 0);
     this.#freeBytes =
@@ -72,16 +64,16 @@ export class LocalStorage implements Storage {
 
   async uploadUrl(key: string, options: { bytes: number; expiresAt: number }): Promise<string> {
     const { bytes, expiresAt } = options;
-    return this.#sign({ method: 'PUT', key, expiresAt, extra: String(bytes) });
+    return this.#links.sign({ method: 'PUT', key, expiresAt, extra: String(bytes) });
   }
 
   downloadUrl(key: string, options: { filename: string; expiresAt: number }): string {
     const { filename, expiresAt } = options;
-    return this.#sign({ method: 'GET', key, expiresAt, extra: filename });
+    return this.#links.sign({ method: 'GET', key, expiresAt, extra: filename });
   }
 
   async sourceUrl(key: string, { expiresAt }: { expiresAt: number }): Promise<string> {
-    return this.#sign({ method: 'GET', key, expiresAt, extra: '' });
+    return this.#links.sign({ method: 'GET', key, expiresAt, extra: '' });
   }
 
   async startTransfer(key: string, options: { bytes: number; expiresAt: number }) {
@@ -102,29 +94,9 @@ export class LocalStorage implements Storage {
     }
   }
 
-  #sign(request: SignedRequest): string {
-    const url = new URL(`/files/${request.key}`, this.#baseUrl);
-    url.searchParams.set('expires', String(request.expiresAt));
-    url.searchParams.set('extra', request.extra);
-    url.searchParams.set('signature', this.#signature(request).toString('hex'));
-    return url.href;
-  }
-
-  #signature({ method, key, expiresAt, extra }: SignedRequest): Buffer {
-    return createHmac('sha256', this.#secret)
-      .update(JSON.stringify([method, key, expiresAt, extra]))
-      .digest();
-  }
-
   /** Checks a request for a signed URL. Returns null if it isn't ours or has expired. */
   verify(method: 'GET' | 'PUT', url: URL, now: number): SignedRequest | null {
-    const key = url.pathname.replace(/^\/files\//, '');
-    const expiresAt = Number(url.searchParams.get('expires'));
-    const request = { method, key, expiresAt, extra: url.searchParams.get('extra') ?? '' };
-    const given = Buffer.from(url.searchParams.get('signature') ?? '', 'hex');
-    const expected = this.#signature(request);
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
-    return KEY.test(key) && expiresAt > now ? request : null;
+    return this.#links.verify(method, url, now);
   }
 
   /** Streams a request body of this size to storage. It only becomes visible once complete. */

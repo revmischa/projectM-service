@@ -156,11 +156,6 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     const why = 'A service that other machines can reach, by its PUBLIC_URL or HOST,';
     throw new Error(`${why} needs ${missing.join(', ')}. The README has numbers to start with`);
   }
-  if (isReachable && bucket) {
-    throw new Error(
-      "S3_BUCKET is only for this machine so far: MAX_DOWNLOAD_GB_PER_DAY doesn't count what CloudFront sends",
-    );
-  }
   const total = values.MAX_DOWNLOAD_GB_PER_DAY ?? Number.POSITIVE_INFINITY;
   const stored = values.MAX_STORED_GB ?? Number.POSITIVE_INFINITY;
   return {

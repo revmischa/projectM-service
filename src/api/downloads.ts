@@ -13,6 +13,10 @@ const FIRST_COPIES = 2;
 const SAMPLES_SHARE = 0.2;
 /** What is left of each limit is for the page and the API, so that those go on without videos. */
 const FILES_SHARE = 0.9;
+/** A player asks for many parts of a video, and goes back to the first link for some. That is one download. */
+const ONE_DOWNLOAD_MS = 15 * 60 * 1000;
+/** With less left of that, it counts as another one. */
+const LEAST_LEFT_MS = 60 * 1000;
 /** About what the headers of an answer take. */
 const HEADER_BYTES = 1000;
 /** What one address gets in refusals each day, which is 1000 of them. */
@@ -43,7 +47,11 @@ export interface SentFile {
 
 /** Whoever answers with a video or a sample calls this first. Throws if it can't be sent now. */
 export type DownloadEnv = RequestEnv & {
-  Variables: { startDownload?: (file: SentFile) => void };
+  Variables: {
+    startDownload?: (file: SentFile) => void;
+    /** For a video that someone else sends. Counts all of it, and returns until when they may send it. */
+    countDownload: (file: SentFile) => number;
+  };
 };
 
 /** Counts what is sent. Starts again every day, and on a restart except for the total. */
@@ -58,6 +66,8 @@ export class Downloads {
   readonly #sent = new Counts();
   /** How much of its first copies each video has used, on any day. */
   readonly #first = new Counts();
+  /** Until when a download that was counted as a whole goes on, by address and video. */
+  readonly #going = new Counts();
 
   constructor(limits: Partial<DownloadLimits> = {}, now: () => number = Date.now) {
     this.#limits = { ...NO_LIMITS, ...limits };
@@ -136,6 +146,18 @@ export class Downloads {
     for (const name of names) this.#sent.set(name, this.#today(name) + bytes);
   }
 
+  /** Counts a whole video for a network, unless it has just done that. Returns until when that is good for. */
+  addWhole(network: string, file: SentFile): number {
+    const now = this.#now();
+    const name = `${network} ${file.key}`;
+    const until = this.#going.get(name) ?? 0;
+    if (until - now >= LEAST_LEFT_MS) return until;
+    this.check(network, file);
+    this.add(file.size, network, file);
+    this.#going.set(name, now + ONE_DOWNLOAD_MS);
+    return now + ONE_DOWNLOAD_MS;
+  }
+
   /**
    * Keeps the day's total elsewhere. `addSent` adds to what was sent on a day, also by another copy
    * or before a restart, and returns the sum.
@@ -172,6 +194,7 @@ export class Downloads {
         this.check(caller, asked);
         file = asked;
       });
+      c.set('countDownload', (asked) => this.addWhole(caller, asked));
       await next();
       if (isWebhook && isLimited()) this.#checkRequest(caller);
       this.add(HEADER_BYTES, network());

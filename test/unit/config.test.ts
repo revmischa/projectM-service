@@ -139,7 +139,7 @@ describe('loadConfig', () => {
     expect(() => loadConfig(plain)).toThrow('DOWNLOADS_URL');
     const open = { HOST: '0.0.0.0', ...LIMITS, WORKER_TOKEN };
     expect(loadConfig({ ...open, ...queue }).queue).toBeDefined();
-    expect(() => loadConfig({ ...open, ...bucket })).toThrow('only for this machine');
+    expect(loadConfig({ ...open, ...bucket }).bucket).toBeDefined();
     expect(() => loadConfig(queue)).toThrow('set WORKER_TOKEN');
   });
 });

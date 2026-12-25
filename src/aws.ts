@@ -4,28 +4,32 @@ import type { Config } from './config.ts';
 import { type DoorbellLogin, doorbell } from './service/doorbell.ts';
 import { cloudFrontLinks } from './storage/cloudfront.ts';
 import { S3Storage, s3Client } from './storage/s3.ts';
+import type { Storage } from './storage/storage.ts';
 
 const LOGIN_SECONDS = 60 * 60;
 
-/** Files in S3 instead of the folder. The region and the login come from the environment. */
-export async function bucketStorage({
-  name,
-  downloads,
-  endpoint,
-}: NonNullable<Config['bucket']>): Promise<{ storage: S3Storage; origins: string[] }> {
+/**
+ * Files in S3 instead of the folder. The region and the login come from the environment. `downloadUrl`
+ * makes the links that people get, and `cloudFrontUrl` those that the files come from.
+ */
+export async function bucketStorage(
+  { name, downloads, endpoint }: NonNullable<Config['bucket']>,
+  downloadUrl: Storage['downloadUrl'],
+): Promise<{ storage: S3Storage; origins: string[]; cloudFrontUrl: Storage['downloadUrl'] }> {
   const client = s3Client(endpoint ? { endpoint, forcePathStyle: true } : {});
-  const downloadUrl = cloudFrontLinks(downloads);
+  const cloudFrontUrl = cloudFrontLinks(downloads);
   const storage = new S3Storage({ client, bucket: name, downloadUrl });
   const expiresAt = Date.now() + 60_000;
   try {
     // Or a bad key would only show once the first video is done.
-    await downloadUrl('videos/example.mp4', { filename: 'example.mp4', expiresAt });
+    cloudFrontUrl('videos/example.mp4', { filename: 'example.mp4', expiresAt });
   } catch (error) {
     throw new Error('DOWNLOADS_PRIVATE_KEY is not a key that can sign links', { cause: error });
   }
   // Where the page sends songs, which depends on the region and the name.
   const example = await storage.sourceUrl('uploads/example', { expiresAt });
-  return { storage, origins: [new URL(example).origin, new URL(downloads.url).origin] };
+  const origins = [new URL(example).origin, new URL(downloads.url).origin];
+  return { storage, origins, cloudFrontUrl };
 }
 
 /** Calls the worker through SQS, and lets it listen there. */
