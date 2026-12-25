@@ -26,6 +26,7 @@ let running: Promise<void> | undefined;
 let logged: string[];
 let onLog: (message: string) => void;
 let hours: number;
+let canWork: boolean;
 
 beforeAll(async () => {
   aws = await startStandIn();
@@ -42,6 +43,7 @@ beforeEach(async () => {
   logged = [];
   onLog = () => {};
   hours = 0;
+  canWork = true;
 });
 afterEach(async () => {
   stopping.abort();
@@ -58,6 +60,7 @@ function listen(login: ListenerOptions['login'], config: SQSClientConfig = {}) {
       logged.push(message);
       onLog(message);
     },
+    canWork: () => canWork,
     client: { ...aws.config, useQueueUrlAsEndpoint: false, ...config },
   });
   running = listener.run(stopping.signal);
@@ -138,6 +141,32 @@ it('asks again as soon as it can no longer listen', async () => {
   await listener.wait(stopping.signal);
   expect(await timed(listener)).toBeLessThan(3000);
   expect(logged).toEqual(['could not listen']);
+  server.close();
+});
+
+it('asks for nothing while the worker cannot render', async () => {
+  let asked = 0;
+  const server = createServer((_request, response) => {
+    asked++;
+    setTimeout(() => response.end('{}'), 20);
+  });
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const pause = () => new Promise((done) => setTimeout(done, 300));
+  canWork = false;
+  listen(async () => access(), { endpoint });
+  await pause();
+  expect(asked).toBe(0);
+  canWork = true;
+  await expect.poll(() => asked).toBeGreaterThan(2);
+  canWork = false;
+  await pause();
+  const before = asked;
+  await pause();
+  expect(asked).toBe(before);
+  canWork = true;
+  await expect.poll(() => asked).toBeGreaterThan(before);
+  expect(logged).toEqual([]);
   server.close();
 });
 

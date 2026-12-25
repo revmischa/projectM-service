@@ -55,7 +55,11 @@ const worker = new Worker({
 });
 
 const stopping = new AbortController();
-const listener = new Listener({ login: () => queue.doorbell(), log });
+const listener = new Listener({
+  login: () => queue.doorbell(),
+  canWork: () => worker.canWork(),
+  log,
+});
 const working = Promise.all([
   worker.run(stopping.signal, ASK_MS, () =>
     listener.wait(stopping.signal, queue.isBusy ? ASK_MS : undefined),

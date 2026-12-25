@@ -133,10 +133,12 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   lost, it also looks by itself every ten minutes. It gets a login from the back function that lasts an hour and is good for this
   one queue. The code for both ends is there. Without a queue, the worker asks every five seconds as before. Still to do:
   the page has to go by the alarm, since a worker that listens now calls the service rarely.
-  And the worker has to stop listening while it can't render, or the alarm stays quiet.
-- **Its sign of life** is that open request, also while it renders. SQS counts them, and an alarm goes off when there are none for
-  15 minutes. That works without the functions, for as long as its login lasts. No data counts as
-  bad, and the all-clear can come 15 minutes late. The alarm also tells the database, which the page goes by. Each worker has a
+- **Its sign of life** is that open request, also while it renders. It doesn't listen while it can't render, such as when
+  Docker has stopped or the disk is full. An idle worker checks that whenever it looks for work. SQS counts the requests,
+  and an alarm goes off when there are none for 15 minutes. If Docker stops while there is nothing to do, that takes about
+  25 minutes. It works without the functions, for as long as its login lasts. No data counts as bad, and the
+  all-clear can come 15 minutes late. If Docker answers but every render breaks, the worker still listens for moments, so
+  several broken renders in a row need an alarm of their own, from the log. The alarm also tells the database, which the page goes by. Each worker has a
   sign of life of its own.
 - **What has to be measured** on the first stage: how long the function stays up after the last request, since its memory is
   paid for until then, and how long the first request after that waits. AWS gives no number for either. If ten minutes aren't
@@ -144,8 +146,7 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **Whether AWS keeps a second environment up** gets measured as well. Its docs name no minimum. With two for each function that never
   sleep, the functions cost $11.60 a month and everything about $16, which is too much. Then there is one function for both
   until videos sell, and a rush can turn that off.
-- **A real cluster** before anyone uses it: the tests of races run on it, since conflicts only show at the end of a transaction there
-  and nobody waits for a lock. 20 tries may be too few for what all renders share. Backing up and restoring too. What it costs to
+- **On a real cluster** before anyone uses it: backing up and restoring. The tests of races have run there, see above. What it costs to
   save a picture of each video every five seconds also gets measured. If it's too much, the pictures go to S3.
 - **What the stand-in for S3 can't show**: that a file of another size is refused, that a page may send one from the browser,
   what a link answers once its login has ended, for a song and for a part of a video, and that CloudFront takes our links

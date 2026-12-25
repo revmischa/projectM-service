@@ -46,6 +46,8 @@ export function doorbell(client: SQSClient, url: string): () => Promise<void> {
 export interface ListenerOptions {
   /** Asks for a login. Null if the service has no doorbell, or not yet. */
   login: () => Promise<DoorbellLogin | null>;
+  /** While this is false it doesn't listen, so that the alarm goes off. */
+  canWork?: () => boolean;
   log?: Log;
   /** For tests. */
   client?: SQSClientConfig;
@@ -55,12 +57,13 @@ export interface ListenerOptions {
 
 /**
  * Keeps a request to SQS open all the time, also during a render, since that is the sign of life that an
- * alarm goes by.
+ * alarm goes by. Except while the worker can't render: then nobody should think that it does.
  */
 export class Listener {
   readonly #options: ListenerOptions;
   readonly #log: Log;
   readonly #now: () => number;
+  readonly #canWork: () => boolean;
   #hasRung = false;
   #isListening = false;
   #wake: () => void = () => {};
@@ -69,6 +72,7 @@ export class Listener {
     this.#options = options;
     this.#log = options.log ?? (() => {});
     this.#now = options.now ?? Date.now;
+    this.#canWork = options.canWork ?? (() => true);
   }
 
   /** Until it rings, also if it did since the last time, or until it is time to look anyway. */
@@ -87,6 +91,10 @@ export class Listener {
     const { login, tryAgainMs = TRY_AGAIN_MS } = this.#options;
     let failed = false;
     while (!stopping.aborted) {
+      if (!this.#canWork()) {
+        await sleep(tryAgainMs, undefined, { signal: stopping }).catch(() => {});
+        continue;
+      }
       let pauseMs = tryAgainMs;
       let client: SQSClient | undefined;
       try {
@@ -122,7 +130,7 @@ export class Listener {
     }
   }
 
-  /** Until the login is about to end. */
+  /** Until the login is about to end, or the worker can't render anymore. */
   async #listen(
     client: SQSClient,
     access: DoorbellLogin,
@@ -150,7 +158,7 @@ export class Listener {
       this.#ring();
       const Entries = Messages.map(({ ReceiptHandle }, i) => ({ Id: `${i}`, ReceiptHandle }));
       await client.send(new DeleteMessageBatchCommand({ QueueUrl: url, Entries }));
-    } while (!stopping.aborted && !this.#isEnding(access));
+    } while (!stopping.aborted && this.#canWork() && !this.#isEnding(access));
   }
 
   #isEnding({ expiresAt }: DoorbellLogin): boolean {
