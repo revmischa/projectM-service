@@ -99,6 +99,29 @@
           <p id="quality-hint" class="hint" hidden></p>
         </fieldset>
 
+        <details class="advanced">
+          <summary>Advanced settings</summary>
+          <fieldset>
+            <legend>Reaction to the beat</legend>
+            <div class="choices">
+              <label><input type="radio" name="reaction" value="normal" checked /> Normal</label>
+              <label><input type="radio" name="reaction" value="strong" /> Strong</label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Frames per second</legend>
+            <div class="choices">
+              <label><input type="radio" name="fps" value="30" checked /> 30</label>
+              <label><input type="radio" name="fps" value="60" /> 60<span class="price"></span></label>
+            </div>
+          </fieldset>
+          <label class="inline">
+            Fade between visuals for
+            <input id="transition" type="number" min="0" max="10" step="0.5" value="3" required /> seconds
+          </label>
+          <p class="hint">At most a third of the time each visual is shown. 0 cuts straight to the next.</p>
+        </details>
+
         <button id="submit" type="submit">Make the video</button>
       </form>
 

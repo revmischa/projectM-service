@@ -408,6 +408,14 @@ summary {
   cursor: pointer;
 }
 
+.advanced > :not(summary) {
+  margin-top: 1.25rem;
+}
+
+.advanced > .hint {
+  margin-top: 0.5rem;
+}
+
 .key {
   display: flex;
   gap: 0.5rem;

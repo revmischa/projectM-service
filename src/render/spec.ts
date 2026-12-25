@@ -12,7 +12,14 @@ export const renderSpecSchema = z.object({
   fps: z.union([z.literal(30), z.literal(60)]),
   /** Seconds each preset is shown before switching to the next. */
   presetSeconds: z.number().min(3).max(600),
+  // Videos from before these two were added don't have them.
+  /** How much the visuals follow the beat. */
+  reaction: z.enum(['normal', 'strong']).optional(),
+  /** How long one preset fades into the next. At most a third of the time each is shown. */
+  transitionSeconds: z.number().min(0).max(10).optional(),
 });
+
+export const SPEC_DEFAULTS = { reaction: 'normal', transitionSeconds: 3 } as const;
 
 export type Quality = keyof typeof QUALITIES;
 export type RenderSpec = z.infer<typeof renderSpecSchema>;
