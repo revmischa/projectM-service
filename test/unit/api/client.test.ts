@@ -1,26 +1,6 @@
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
-import { clientNetwork, network, requestLimit } from '../../../src/api/client.ts';
-
-describe('network', () => {
-  it.each([
-    ['192.0.2.1', '192.0.2.1'],
-    ['::ffff:192.0.2.1', '192.0.2.1'],
-    ['192.0.2.1:5000', '192.0.2.1'],
-    ['[2001:db8:1:2::9]:5000', '2001:db8:1:2::/64'],
-    ['[2001:db8:1:2::9]', '2001:db8:1:2::/64'],
-    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::/64'],
-    ['2001:DB8:1:2::9', '2001:db8:1:2::/64'],
-    ['2001:0db8:0001:0002:ffff::', '2001:db8:1:2::/64'],
-    ['2001:db8::1', '2001:db8:0:0::/64'],
-    ['fe80::1%eth0', 'fe80:0:0:0::/64'],
-    ['::1', '0:0:0:0::/64'],
-    ['64:ff9b::192.0.2.1', '64:ff9b:0:0::/64'],
-    ['unknown', 'unknown'],
-  ])('puts %s in %s', (address, expected) => {
-    expect(network(address)).toBe(expected);
-  });
-});
+import { clientNetwork, requestLimit } from '../../../src/api/client.ts';
 
 describe('clientNetwork', () => {
   const ask = async (proxies: number, forwarded?: string, secret = 's') => {
@@ -45,6 +25,17 @@ describe('clientNetwork', () => {
     expect(await ask(2, '192.0.2.1')).toBe(connection);
   });
 
+  it('tells the /56 of a home and the /48 around it, only by their hashes', async () => {
+    const [home, neighbor, other] = await Promise.all(
+      ['2001:db8:1:100::1', '2001:db8:1:200::1', '2001:db8:2:100::1'].map((ip) => ask(1, ip)),
+    );
+    expect(await ask(1, '2001:db8:1:1ff:ffff::9')).toBe(home);
+    expect(home).toMatch(/^[\w-]{43}\/[\w-]{43}$/);
+    expect(neighbor?.split('/')[0]).toBe(home?.split('/')[0]);
+    expect(neighbor).not.toBe(home);
+    expect(other?.split('/')[0]).not.toBe(home?.split('/')[0]);
+  });
+
   it('returns a hash that needs the secret', async () => {
     expect(await ask(0)).toMatch(/^[\w-]{43}$/);
     expect(await ask(0)).not.toBe(await ask(0, undefined, 'other'));
@@ -60,4 +51,14 @@ it('limits requests per caller and minute', () => {
   count('b');
   now += 60_000;
   count('a');
+});
+
+it('limits the requests of the network around a caller too', () => {
+  const count = requestLimit(2, () => 0);
+  // The third is over its own limit, which is no reason to stop the ones next to it.
+  for (let i = 0; i < 2; i++) count('site/a');
+  expect(() => count('site/a')).toThrow('Too many requests');
+  for (const home of ['b', 'c']) for (let i = 0; i < 2; i++) count(`site/${home}`);
+  expect(() => count('site/d')).toThrow('Too many requests');
+  count('other/d');
 });

@@ -234,10 +234,15 @@ export const MIGRATIONS = [
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
 
-/** Limits are counted by account and by address. */
+/** Limits are counted by account and by address, see `limitsFor`. */
 type Whose = { accountId: string } | { ip: string };
-const whose = (by: Whose) =>
-  ('ip' in by ? ['ip', by.ip] : ['account_id', by.accountId]) as [string, string];
+/** A condition, and its values. */
+function whose(by: Whose): [string, ...string[]] {
+  if ('accountId' in by) return ['account_id = ?', by.accountId];
+  if (!by.ip.endsWith('/')) return ['ip = ?', by.ip];
+  // Everything that starts with it. The next character after a slash is a zero.
+  return ['ip >= ? AND ip < ?', by.ip, by.ip.replace(/\/$/, '0')];
+}
 
 type Row = Record<string, SQLInputValue>;
 
@@ -357,7 +362,8 @@ export class Store {
   }
 
   accountsSince(ip: string, since: number): number {
-    return this.#count('accounts WHERE ip = ? AND created_at > ?', ip, since);
+    const [isTheirs, ...values] = whose({ ip });
+    return this.#count(`accounts WHERE ${isTheirs} AND created_at > ?`, ...values, since);
   }
 
   accountByKeyHash(keyHash: string): Account | undefined {
@@ -741,8 +747,8 @@ export class Store {
   }
 
   uploadsSince(by: Whose, since: number): number {
-    const [column, value] = whose(by);
-    return this.#count(`uploads WHERE ${column} = ? AND created_at > ?`, value, since);
+    const [isTheirs, ...values] = whose(by);
+    return this.#count(`uploads WHERE ${isTheirs} AND created_at > ?`, ...values, since);
   }
 
   /**
@@ -853,11 +859,11 @@ export class Store {
 
   /** Not counting the ones that were our fault or that were canceled. */
   failedRendersSince(by: Whose, since: number): number {
-    const [column, value] = whose(by);
+    const [isTheirs, ...values] = whose(by);
     return this.#count(
-      `renders WHERE ${column} = ? AND status = 'failed' AND created_at > ?
+      `renders WHERE ${isTheirs} AND status = 'failed' AND created_at > ?
          AND json_extract(error, '$.code') NOT IN ('internal', 'canceled', 'busy')`,
-      ...[value, since],
+      ...[...values, since],
     );
   }
 
@@ -872,10 +878,10 @@ export class Store {
 
   /** Failed ones are counted separately. */
   freeRendersSince(by: Whose, since: number): number {
-    const [column, value] = whose(by);
+    const [isTheirs, ...values] = whose(by);
     return this.#count(
-      `renders WHERE ${column} = ? AND credits = 0 AND status != 'failed' AND created_at > ?`,
-      ...[value, since],
+      `renders WHERE ${isTheirs} AND credits = 0 AND status != 'failed' AND created_at > ?`,
+      ...[...values, since],
     );
   }
 

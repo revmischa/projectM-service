@@ -12,7 +12,7 @@ if (!listFile) {
   process.exit(2);
 }
 
-const FILE_TYPES = ['.mp3', '.mp4', '.jpg'];
+const FILE_TYPES = ['.mp3', '.webm', '.mp4', '.jpg'];
 
 const listSchema = z.strictObject({
   by: z.strictObject({ name: z.string(), url: z.url({ protocol: /^https$/ }).optional() }),
@@ -71,7 +71,8 @@ async function ffmpeg(...args: string[]) {
       { host: from, container: '/from', writable: false },
       { host: work, container: '/to', writable: true },
     ],
-    timeoutMs: 30 * 60_000,
+    // AV1 takes a while: many minutes for a long song.
+    timeoutMs: 2 * 60 * 60_000,
   });
   if (exitCode !== 0) throw new Error(stderr);
 }
@@ -79,10 +80,27 @@ async function ffmpeg(...args: string[]) {
 const list = [];
 for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of samples) {
   await ffmpeg('-i', `/from/${audio}`, '-vn', '-b:a', '256k', `/to/${id}.mp3`);
+  const small = [
+    '-threads',
+    '8',
+    '-i',
+    `/from/${video}`,
+    '-vf',
+    'scale=1920:1080:flags=lanczos,format=yuv420p',
+  ];
+  // Smaller than H.264, by about half for most songs. The limit is what level 4.1 allows, which the page
+  // tells browsers to expect.
   await ffmpeg(
-    ...['-i', `/from/${video}`, '-vf', 'scale=1920:1080:flags=lanczos,format=yuv420p'],
-    // Visuals can change every pixel in every frame, and turn into blocks at the usual rates.
-    ...['-c:v', 'libx264', '-preset', 'slow', '-crf', '23', '-maxrate', '32M', '-bufsize', '64M'],
+    ...[...small, '-c:v', 'libsvtav1', '-preset', '8', '-crf', '46', '-g', '300'],
+    ...['-maxrate', '20M', '-bufsize', '40M'],
+    // Or it starts over 500 threads on a large machine, which the sandbox doesn't allow, and hangs.
+    ...['-svtav1-params', 'lp=4'],
+    ...['-c:a', 'libopus', '-b:a', '160k', `/to/${id}.webm`],
+  );
+  // For the others. Visuals can change every pixel in every frame, and turn into blocks at the usual rates.
+  await ffmpeg(
+    ...[...small, '-c:v', 'libx264', '-preset', 'slower', '-crf', '23'],
+    ...['-maxrate', '16M', '-bufsize', '32M'],
     ...['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', `/to/${id}.mp4`],
   );
   const still = ['-ss', String(posterSeconds), '-i', `/to/${id}.mp4`, '-frames:v', '1'];

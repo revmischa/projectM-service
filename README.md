@@ -1,7 +1,7 @@
-# projectM service
+# Trackmelt
 
 Upload an audio file, get back a video of [projectM](https://github.com/projectM-visualizer/projectm)
-visualizing it.
+visualizing it. It will run at trackmelt.com, and isn't open yet.
 
 This is being rebuilt from scratch, see [the plan](docs/PLAN.md). The 2024 prototype (a Rust Lambda
 deployed with CDK) is in the git history.
@@ -42,7 +42,7 @@ curl -s -H "$auth" $api/v1/renders | jq '.renders[0]'   # has videoUrl once it i
 Agents can use it over MCP at `/mcp`, with the same key:
 
 ```shell
-claude mcp add --transport http projectm $api/mcp --header "$auth"
+claude mcp add --transport http trackmelt $api/mcp --header "$auth"
 ```
 
 Everything is stored in `data/`. Settings are environment variables, listed in
@@ -104,7 +104,8 @@ set these as well when it runs on a public address:
   [Rendering on another machine](docs/OPERATIONS.md#rendering-on-another-machine) for both.
 - `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to
   tell people apart, and it is only safe if nobody can go around those proxies. Addresses in
-  `X-Forwarded-For` may have a port, which is ignored.
+  `X-Forwarded-For` may have a port, which is ignored. See
+  [Limits per address](docs/OPERATIONS.md#limits-per-address).
 - `MAX_RENDERS_PER_DAY` and `MAX_RENDERS_PER_MONTH` limit everyone's videos together, in any 24 hours and
   in a calendar month in UTC. Rendering one again because it came out black or frozen counts again. Neither
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
@@ -166,6 +167,8 @@ if one of them is in `presets/removed.json`.
 
 People without a song at hand can try one of ours, and watch what came out of it. `pnpm samples list.json`
 makes those from songs and finished videos and puts them in `data/samples`, which isn't in this repository.
+Each video is there twice, in AV1 and in H.264 for browsers without it. Making both takes
+several times as long as the video itself.
 Without that folder the page leaves them out. You need the rights to publish and hand out these songs: anyone
 can download them, and make videos from them. The list looks like this:
 

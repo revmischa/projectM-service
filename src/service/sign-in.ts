@@ -196,7 +196,7 @@ export class SignIn {
     const account = this.#need(token);
     const today = new Date(this.#now()).toISOString().slice(0, 10);
     const options = await generateRegistrationOptions({
-      rpName: 'projectM video maker',
+      rpName: 'Trackmelt',
       rpID: this.#rpId,
       // Tells several accounts apart in the browser's list. We don't know who it is.
       userName: `My videos, ${today}`,

@@ -65,7 +65,8 @@ export function renderArgv(options: PipelineOptions): Argv {
     `soft-cut-duration=${softCut}`,
     'mesh-size=64,36',
     ...`! video/x-raw,width=${width},height=${height},framerate=${fps}/1`.split(' '),
-    ...`! ${smallQueue} ! videoconvert !`.split(' '),
+    // One thread, the default, can't keep up with the GPU in 4K.
+    ...`! ${smallQueue} ! videoconvert n-threads=4 !`.split(' '),
     ...encoder(maxKbps, fps, options.gpu),
     ...'! h264parse ! mp4mux name=mux faststart=true'.split(' '),
     // Holds the whole video until the end. The default is in /tmp, which is small.

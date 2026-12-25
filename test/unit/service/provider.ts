@@ -12,6 +12,8 @@ export async function fakeProvider(redirectUri: string) {
   const codes = new Map<string, Record<string, string | undefined>>();
   const it = {
     subject: 'someone',
+    /** The answer to a code waits for this. */
+    answers: Promise.resolve() as Promise<unknown>,
     /** Changes what is in the ID token. */
     claims: {} as Record<string, unknown>,
     wrongKey: false,
@@ -39,6 +41,7 @@ export async function fakeProvider(redirectUri: string) {
       return c.redirect(back.href);
     })
     .post('/token', async (c) => {
+      await it.answers;
       const body = Object.fromEntries(new URLSearchParams(await c.req.text()));
       const asked = codes.get(body.code ?? '');
       codes.delete(body.code ?? '');
