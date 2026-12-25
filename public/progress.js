@@ -57,8 +57,10 @@ export function showProgress(first) {
     const expected = secondsLeft ? progress + ((1 - progress) * since) / secondsLeft : progress;
     shown = Math.max(shown, Math.min(expected, MOST));
     bar.value = shown;
-    text.textContent =
-      shown < MOST ? `${Math.floor(shown * 100)}%. ${text.textContent}` : 'Checking the video';
+    if (progress >= MOST) text.textContent = 'Checking the video';
+    // It takes longer than we thought.
+    else if (shown === MOST) text.textContent = 'Almost done';
+    else text.textContent = `${Math.floor(shown * 100)}%. ${text.textContent}`;
   }
 
   /** Puts the new picture over the old one once it is there, so that nothing flickers. */
