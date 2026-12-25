@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createApp } from './api/app.ts';
 import { clientNetwork } from './api/client.ts';
+import { Downloads } from './api/downloads.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import { listen } from './api/listen.ts';
 import { RemoteWorker, workerRoutes } from './api/worker.ts';
@@ -79,6 +80,7 @@ export async function startServer(
       signIn,
       log,
       clientIp: clientNetwork({ proxies: config.proxies, secret: config.linkSecret }),
+      downloads: new Downloads(config.downloadLimits),
     },
     ...(payments ? { payments } : {}),
   });
@@ -92,7 +94,7 @@ export async function startServer(
     fileRoutes(storage, {
       samples: join(config.dataDir, 'samples'),
       isKnown: (key) => store.isFileKnown(key),
-      maxBytesPerDay: config.maxDownloadBytesPerDay,
+      ownerOf: (key) => store.ownerOf(key),
     }),
   );
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };

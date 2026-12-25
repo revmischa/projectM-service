@@ -770,6 +770,13 @@ export class Store {
     );
   }
 
+  /** The account that a stored video belongs to now. */
+  ownerOf(key: string): string | undefined {
+    const id = key.replace(/^videos\/(.*)\.mp4$/, '$1');
+    const row = this.#get('SELECT account_id FROM renders WHERE id = ?', id);
+    return row && String(row.account_id);
+  }
+
   isUploadInUse(id: string): boolean {
     return this.#count("renders WHERE upload_id = ? AND status IN ('queued', 'rendering')", id) > 0;
   }

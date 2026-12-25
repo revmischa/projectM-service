@@ -2,6 +2,7 @@ import { mkdir, readdir, readlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
+import { type DownloadLimits, Downloads } from '../../../src/api/downloads.ts';
 import { fileRoutes, presetFileRoutes } from '../../../src/api/files.ts';
 import { FakePayments } from '../../../src/payments/fake.ts';
 import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
@@ -20,7 +21,7 @@ beforeEach(async () => {
 });
 afterEach(() => h.close());
 
-function start(maxBytesPerDay?: number) {
+function start(limits: Partial<DownloadLimits> = {}) {
   const payments = new FakePayments('http://x');
   app = createApp({
     service: h.service,
@@ -28,14 +29,15 @@ function start(maxBytesPerDay?: number) {
     payments,
     clientIp: () => '192.0.2.5',
     log: (message) => logged.push(message),
+    downloads: new Downloads(limits, () => h.clock.now),
   });
   const isKnown = (key: string) => h.store.isFileKnown(key);
   app.route(
     '/',
     fileRoutes(h.storage, {
       isKnown,
+      ownerOf: (key) => h.store.ownerOf(key),
       now: () => h.clock.now,
-      maxBytesPerDay,
       samples: join(h.dir, 'samples'),
     }),
   );
@@ -219,22 +221,26 @@ describe('API', () => {
   });
 
   it('limits downloads per video and for everyone, a day at a time', async () => {
-    start(150);
+    start({ total: 2_000_000 });
     const make = async () => {
       const { body } = await call('POST', '/v1/renders', { uploadId: await upload() });
       await h.worker.runOnce();
+      await writeFile(h.storage.path(videoKey(body.id)), Buffer.alloc(150_000));
       const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;
       return async () => {
         const response = await app.request(videoUrl);
-        const text = await response.text();
-        return response.ok ? text : JSON.parse(text).error.code;
+        const { byteLength } = await response.clone().arrayBuffer();
+        return response.ok
+          ? byteLength
+          : ((await response.json()) as { error: { code: string } }).error.code;
       };
     };
     const [first, second] = [await make(), await make()];
-    for (let i = 0; i < 10; i++) expect(await first()).toBe('video of song');
+    for (let i = 0; i < 10; i++) expect(await first()).toBe(150_000);
     expect(await first()).toBe('rate_limited');
-    expect(await second()).toBe('video of song');
-    expect(await second()).toBe('video of song');
+    expect(await second()).toBe(150_000);
+    // Halfway through the next one, everything but the page's share is gone.
+    await expect(second()).rejects.toThrow('all we can today');
     expect(await second()).toBe('busy');
     h.clock.now += DAY;
     const { renders } = (await call('GET', '/v1/renders')).body;
@@ -313,18 +319,21 @@ describe('API', () => {
   });
 
   it('keeps most of the daily downloads for videos', async () => {
-    start(100);
+    start({ total: 1_000_000 });
     const { body } = await call('POST', '/v1/renders', { uploadId: await upload() });
     await h.worker.runOnce();
     const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;
     await mkdir(join(h.dir, 'samples'));
-    await writeFile(join(h.dir, 'samples/a.mp4'), '0123456789');
-    const sample = async () => (await app.request('/samples/a.mp4')).text();
-    expect([await sample(), await sample()]).toEqual(['0123456789', '0123456789']);
-    expect(await sample()).toContain('busy');
+    await writeFile(join(h.dir, 'samples/a.mp4'), Buffer.alloc(100_000));
+    await writeFile(join(h.dir, 'samples/index.json'), '{"samples":["a"]}');
+    const sample = async () => (await app.request('/samples/a.mp4')).status;
+    const read = async () => (await (await app.request('/samples/a.mp4')).arrayBuffer()).byteLength;
+    expect([await read(), await read()]).toEqual([100_000, 100_000]);
+    expect(await sample()).toBe(503);
+    expect((await call('GET', '/samples/index.json')).body).toEqual({ samples: ['a'] });
     expect(await (await app.request(videoUrl)).text()).toBe('video of song');
     h.clock.now += DAY;
-    expect(await sample()).toBe('0123456789');
+    expect(await sample()).toBe(200);
   });
 
   it('searches presets', async () => {

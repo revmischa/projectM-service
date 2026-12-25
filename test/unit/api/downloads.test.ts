@@ -1,0 +1,203 @@
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Hono } from 'hono';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { type DownloadEnv, type DownloadLimits, Downloads } from '../../../src/api/downloads.ts';
+import { fileRoutes, pageRoutes } from '../../../src/api/files.ts';
+import { loadConfig } from '../../../src/config.ts';
+import { ServiceError } from '../../../src/service/errors.ts';
+import { LocalStorage } from '../../../src/storage/local.ts';
+import { videoKey } from '../../../src/storage/storage.ts';
+import { DAY } from '../service/harness.ts';
+
+const GB = 1e9;
+const MB = 1e6;
+const LOOP = '/backdrop/1f349e9a1d41.mp4';
+let dir: string;
+let storage: LocalStorage;
+let clock: number;
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'downloads-test-'));
+  storage = new LocalStorage({ dir, baseUrl: 'http://x', secret: 's', keepFreeBytes: 0 });
+  clock = DAY * 20_000;
+});
+afterEach(() => rm(dir, { recursive: true }));
+
+/** Videos are called `<account>-<number>`. */
+function start(limits: Partial<DownloadLimits>) {
+  const app = new Hono<DownloadEnv>();
+  app.onError((error, c) =>
+    error instanceof ServiceError ? c.json(error.message, error.status) : c.text('', 500),
+  );
+  const downloads = new Downloads(limits, () => clock);
+  app.use(downloads.middleware((c) => c.req.header('from') ?? 'someone'));
+  const ownerOf = (key: string) => /^videos\/(\w+)-/.exec(key)?.[1];
+  app.route('/', fileRoutes(storage, { isKnown: () => true, ownerOf, now: () => clock }));
+  app.get('/health', (c) => c.text('fine'));
+  app.get('/worker/song', (c) => c.body(new Uint8Array(3 * MB)));
+  app.post('/webhooks/payments', (c) => c.body(null, 204));
+  app.get('/v1/something', (c) => c.json('x'.repeat(5000)));
+  app.route('/', pageRoutes());
+
+  /** How much of it arrives, or why nothing does. */
+  return async (path: string, from = 'someone', init: RequestInit = {}) => {
+    const response = await app.request(path, { ...init, headers: { from, ...init.headers } });
+    if (!response.ok) return response.text();
+    let bytes = 0;
+    try {
+      for await (const chunk of response.body ?? []) bytes += chunk.byteLength;
+    } catch {
+      // Cut off at the limit.
+    }
+    return bytes;
+  };
+}
+
+async function video(name: string, bytes: number) {
+  const key = videoKey(name);
+  await storage.receive(key, new Blob([new Uint8Array(bytes)]).stream(), bytes);
+  return storage.downloadUrl(key, { filename: 'a.mp4', expiresAt: clock + 2 * DAY });
+}
+
+async function until(limit: string, get: () => Promise<number | string>) {
+  let bytes = 0;
+  for (let i = 0; i < 10_000; i++) {
+    const got = await get();
+    if (typeof got === 'string') {
+      expect(got).toContain(limit);
+      return bytes;
+    }
+    bytes += got;
+  }
+  throw new Error('Never refused');
+}
+
+describe('download limits', () => {
+  it('count the files of the website and the answers of the API', async () => {
+    const get = start({ total: 10 * MB });
+    const bytes = await until('all we can today', () => get(LOOP));
+    expect(bytes).toBeGreaterThan(9 * MB);
+    expect(bytes).toBeLessThan(10.1 * MB);
+    expect(await get('/v1/something')).toContain('all we can today');
+    clock += DAY;
+    expect(await until('all we can today', () => get('/v1/something'))).toBeGreaterThan(8 * MB);
+  });
+
+  it('count the headers of answers without a body', async () => {
+    const get = start({ total: 0.1 * MB });
+    for (let i = 0; i < 100; i++) expect(await get(LOOP, '', { method: 'HEAD' })).toBe(0);
+    expect(await get('/v1/something')).toContain('all we can today');
+  });
+
+  it('are shared by downloads at the same moment', async () => {
+    const get = start({ total: 10 * MB });
+    const got = await Promise.all(Array.from({ length: 40 }, () => get(LOOP)));
+    const bytes = got.reduce<number>((sum, one) => sum + (typeof one === 'number' ? one : 0), 0);
+    // What has begun may send one more piece of 64 KB.
+    expect(bytes).toBeLessThan(10 * MB + 40 * 65_536);
+  });
+
+  it('leave the health check, payments and the worker alone', async () => {
+    const get = start({ total: 1 * MB });
+    await until('all we can today', () => get(LOOP));
+    expect(await get('/health')).toBe(4);
+    expect(await get('/worker/song')).toBe(3 * MB);
+    expect(await get('/webhooks/payments', 'stripe', { method: 'POST' })).toBe(0);
+    expect(await get('/worker/../v1/something')).toContain('all we can today');
+  });
+
+  it('do not mind a worker in the same network as someone on the website', async () => {
+    const get = start({ perNetwork: 1 * MB });
+    expect(await get('/worker/song')).toBe(3 * MB);
+    expect(await get('/')).toBeGreaterThan(5000);
+  });
+
+  it('give one network its share, and the others theirs', async () => {
+    const get = start({ total: 100 * MB, perNetwork: 5 * MB });
+    const bytes = await until('from this address', () => get(LOOP, 'first'));
+    expect(bytes).toBeLessThan(5.1 * MB);
+    expect(await get(LOOP, 'second')).toBeGreaterThan(MB / 10);
+  });
+
+  it('give one account its share, wherever its videos go', async () => {
+    const get = start({ total: 100 * MB, perAccount: 5 * MB });
+    const urls = await Promise.all([1, 2, 3].map((n) => video(`ann-${n}`, MB)));
+    let n = 0;
+    const bytes = await until('Your videos', () => get(urls[n % 3] ?? '', `network ${n++}`));
+    // Two of each, and the share.
+    expect(bytes).toBeGreaterThanOrEqual(11 * MB);
+    expect(bytes).toBeLessThan(11.1 * MB);
+    expect(await get(await video('bob-1', MB))).toBe(MB);
+  });
+
+  it('always leave room to watch a new video and to save it', async () => {
+    const get = start({ total: 100 * MB, perAccount: 2 * MB, perNetwork: 2 * MB });
+    const [first, second] = [await video('ann-1', 3 * MB), await video('ann-2', 3 * MB)];
+    await until('today', () => get(first));
+    expect([await get(second), await get(second)]).toEqual([3 * MB, 3 * MB]);
+    expect(await get(second)).toContain('today');
+    // The next day they have the share again, but not two more.
+    clock += DAY;
+    expect(await until('today', () => get(second))).toBeLessThan(2.1 * MB);
+  });
+
+  it('keep the page going when no more videos can be sent', async () => {
+    const get = start({ total: 20 * MB, perNetwork: 10 * MB });
+    const url = await video('ann-1', 3 * MB);
+    await until('from this address', () => get(url));
+    expect(await get('/')).toBeGreaterThan(5000);
+    for (const from of ['second', 'third']) {
+      await until('today', async () => get(await video(`${from}-1`, 3 * MB), from));
+    }
+    expect(await get(url, 'fourth')).toContain('all we can today');
+    expect(await get('/', 'fourth')).toBeGreaterThan(5000);
+  });
+
+  it('fit a visitor who comes back all day, with the shares that a total gives', async () => {
+    const { downloadLimits } = loadConfig({ MAX_DOWNLOAD_GB_PER_DAY: '20' });
+    const downloads = new Downloads(downloadLimits, () => clock);
+    const send = (bytes: number, file?: { key: string; size: number; account: string }) => {
+      downloads.check('home', file);
+      downloads.add(bytes, 'home', file);
+    };
+    const root = join(import.meta.dirname, '../../../public');
+    const names = await readdir(root, { recursive: true });
+    const sizes = await Promise.all(names.map(async (name) => (await stat(join(root, name))).size));
+    const page = sizes.reduce((sum, size) => sum + size, 0) + 60 * 30_000;
+    // Three free videos of four minutes at the highest bit rate, four times each.
+    const size = (240 * 8_192_000) / 8;
+    for (let round = 0; round < 4; round++) {
+      for (let i = 0; i < 5; i++) send(page);
+      for (const key of ['a', 'b', 'c']) send(size, { key, size, account: 'ann' });
+    }
+    // And a bought one of 20 minutes in 4K60, to watch and to save.
+    const long = { key: 'd', size: 9 * GB, account: 'ann' };
+    downloads.check('home', long);
+    downloads.add(4 * GB, 'home', long);
+    send(5 * GB, long);
+    send(page);
+  });
+
+  it('are never skipped for a video without an owner', async () => {
+    const get = start({});
+    expect(await get(await video('-gone', 10))).toContain('No such file');
+  });
+});
+
+describe('the settings of the download limits', () => {
+  const GB_PER_DAY = 'MAX_DOWNLOAD_GB_PER_DAY';
+  it('are shares of the total unless they are set', () => {
+    const none = Number.POSITIVE_INFINITY;
+    const limits = { total: none, perAccount: none, perNetwork: none };
+    expect(loadConfig({}).downloadLimits).toEqual(limits);
+    expect(loadConfig({ [GB_PER_DAY]: '100' }).downloadLimits).toEqual({
+      ...{ total: 100 * GB, perAccount: 10 * GB, perNetwork: 20 * GB },
+    });
+    const own = { [`${GB_PER_DAY}_PER_ACCOUNT`]: '3', [`${GB_PER_DAY}_PER_NETWORK`]: '4' };
+    expect(loadConfig({ [GB_PER_DAY]: '100', ...own }).downloadLimits).toEqual({
+      ...{ total: 100 * GB, perAccount: 3 * GB, perNetwork: 4 * GB },
+    });
+  });
+});

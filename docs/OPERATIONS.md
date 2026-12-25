@@ -156,6 +156,21 @@ deleted files that are still open, so only a disk of a fixed size is a real limi
 Uploads are refused below 5 GB. Below 1 GB nothing is rendered: videos stay in the queue without losing an
 attempt, and go on by themselves once there is room. After two minutes of that `/health` fails.
 
+## Downloads
+
+`MAX_DOWNLOAD_GB_PER_DAY` counts whatever leaves the service: videos, samples, the website, and what the API
+answers. Days are in UTC. The counts are kept in memory, so they also start again when the service does.
+
+- Videos and samples stop at 90% of the total and of the share of an address. The rest is for the page and the
+  API, so people can still see their videos and what is going on. At 100%, those stop too.
+- A single video can be sent 10 times a day, and the samples get at most a fifth of the total.
+- At the limit for everyone the answer is a 503, and at the one for an account, an address or a video it is a 429.
+  A download that is under way then is cut off.
+- `/health`, the webhooks for payments and a worker on another machine count, but are never refused.
+- An address is what `PROXIES` makes of it, so set that right, or everyone shares one.
+
+What a CDN answers from its own cache doesn't reach the service and isn't counted.
+
 ## Payments that need a refund
 
 Deleting an account closes its open Stripe Checkout pages. Someone can still pay in the same moment, a slow

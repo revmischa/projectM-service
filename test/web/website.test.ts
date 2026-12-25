@@ -93,7 +93,14 @@ async function start(options: StartOptions) {
   const log = (message: string) => problems.push(message);
   const app = createApp({ service, signIn, payments, log, clientIp: () => '192.0.2.1' });
   const samples = join(dir, 'samples');
-  app.route('/', fileRoutes(storage, { isKnown: (key) => h.store.isFileKnown(key), samples }));
+  app.route(
+    '/',
+    fileRoutes(storage, {
+      isKnown: (key) => h.store.isFileKnown(key),
+      ownerOf: (key) => h.store.ownerOf(key),
+      samples,
+    }),
+  );
   app.route('/', presetFileRoutes(catalog, { thumbnails: dir, pack: dir }));
   app.route(
     '/',

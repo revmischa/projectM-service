@@ -10,6 +10,7 @@ import type { RenderService } from '../service/service.ts';
 import type { SignIn } from '../service/sign-in.ts';
 import type { Account } from '../service/store.ts';
 import { requestLimit } from './client.ts';
+import { type DownloadEnv, Downloads } from './downloads.ts';
 import { llmsTxt } from './llms.ts';
 import { handleMcp } from './mcp.ts';
 import {
@@ -47,13 +48,15 @@ export interface AppOptions {
   clientIp: (c: Context) => string;
   log: (message: string, details: Record<string, unknown>) => void;
   requestsPerMinute?: number;
+  /** Counts everything that is sent. By default there is only a limit on copies of a video. */
+  downloads?: Downloads;
 }
 
 /** Enough for a page that polls five videos and searches presets at the same time. */
 const REQUESTS_PER_MINUTE = 600;
 
 /** `session` is only there for the website, which has a cookie instead of a key. */
-type Env = { Variables: { account: Account; session?: string | undefined } };
+type Env = DownloadEnv & { Variables: { account: Account; session?: string | undefined } };
 
 const json = <T extends z.ZodType>(schema: T, description: string) => ({
   content: { 'application/json': { schema } },
@@ -212,6 +215,7 @@ export function createApp(options: AppOptions) {
       },
     }),
   );
+  app.use((options.downloads ?? new Downloads()).middleware(clientIp));
   // Hono answers HEAD with the GET handler and forgets the body, which would leave its file open.
   app.use(async (c, next) => {
     await next();
