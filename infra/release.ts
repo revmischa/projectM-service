@@ -103,24 +103,21 @@ export function withPageOf({ index, files, page }: Release, media: Release): Rel
 export function outdatedFolders(keys: string[], release: Release): string[] {
   const current = new Set(foldersOf(release));
   const folders = keys.flatMap(
-    (key) =>
-      /^(?:sent\/)?((?:lists|backdrop|presets|samples\/[\w-]+)\/[0-9a-f]{12})/.exec(key)?.[1] ?? [],
+    (key) => /^((?:lists|backdrop|presets|samples\/[\w-]+)\/[0-9a-f]{12})/.exec(key)?.[1] ?? [],
   );
   return [...new Set(folders)].filter((folder) => !current.has(folder));
 }
 
 /**
- * What speaks against replacing one release with another: no loops or samples, or fewer than half.
- * A folder without the files looks just like that, and the ones in the bucket would be deleted.
+ * What speaks against replacing one release with another: loops or samples that would go, or none
+ * at all in the first. A folder without the files, or with others, looks just like that.
  */
 export function findLosses(next: Release, live: Release | null): string[] {
-  const count = ({ loops, samples }: Release) => ({
-    loops: loops.length,
-    samples: Object.keys(samples).length,
-  });
-  const [now, before] = [count(next), live && count(live)];
+  const idsOf = ({ loops, samples }: Release) => ({ loops, samples: Object.keys(samples) });
+  const [now, before] = [idsOf(next), live && idsOf(live)];
   return (['loops', 'samples'] as const).flatMap((what) => {
-    const isLoss = before ? now[what] * 2 < before[what] : now[what] === 0;
-    return isLoss ? `${now[what]} ${what}, and ${before?.[what] ?? 'none'} live now` : [];
+    if (!before) return now[what].length === 0 ? `This release has no ${what}` : [];
+    const gone = before[what].filter((id) => !now[what].includes(id));
+    return gone.length > 0 ? `These ${what} would go: ${gone.join(', ')}` : [];
   });
 }

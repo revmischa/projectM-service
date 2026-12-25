@@ -38,13 +38,14 @@ changes only that function, takes seconds, and needs no emptying of the cache. `
 The functions in `infra/edge/` run in CloudFront's own JavaScript, which has no destructuring, spreading or `for … of`. A
 test refuses what isn't on [the list](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/functions-javascript-runtime-20.html).
 
-A deploy that stops halfway can be repeated. If it was killed, Alchemy keeps the stage locked for another minute. On `prod`,
+A deploy that stops halfway can be repeated, and sends what isn't in the bucket yet. So can a `destroy`. A long upload
+outlasts credentials that the AWS CLI can renew, which those in `AWS_SESSION_TOKEN` are not. If a deploy was killed, Alchemy keeps the stage locked for another minute. On `prod`,
 everything stops if trackmelt.com or its www has an A, AAAA or CNAME record that doesn't lead to this site. `prod` can't be
 deleted: Alchemy refuses any plan that would delete or replace a part of it.
 
 ## Withdrawing a loop or a sample
 
-Take it out of its `index.json` and deploy. What isn't in the lists is never sent. The address answers 404 as soon as the
+Take it out of its `index.json` and deploy with `--allow-fewer`. What isn't in the lists is never sent. The address answers 404 as soon as the
 new release is live, and once the release has passed its check, the files are deleted from the bucket. A rollback only
 changes the page, so it never brings them back. If only loops and samples have changed since the last release that passed,
 there is nothing to go back to: fix them and deploy again.
@@ -52,8 +53,9 @@ there is nothing to go back to: fix them and deploy again.
 Browsers keep a loop, or a part of a sample, for up to an hour after they got it. Nothing can take it back from there.
 After that they ask again.
 
-A deploy without any loops or samples, or with fewer than half of the live ones, is refused, since a wrong `DATA_DIR` looks
-the same. Add `--allow-fewer` if it is meant, for example for a first version without samples.
+A deploy that would take away a loop or a sample that is live names it and is refused, and so is a first one without any,
+since a wrong `DATA_DIR` looks the same. Add `--allow-fewer` if it is meant, for example to withdraw a loop. `preview` names
+them too. Without loops in `DATA_DIR`, the few in the repository are used, so look at the number of loops that it prints.
 
 ## The first deploy
 

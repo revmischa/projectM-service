@@ -48,8 +48,11 @@ class FakeSite implements Site {
           bucket.set(name, content);
         }
       },
+      names: async (folder) =>
+        [...this.#built().keys()]
+          .filter((name) => name.startsWith(`${folder}/`))
+          .map((name) => name.slice(folder.length + 1)),
       list: async () => [...bucket.keys()],
-      removeFile: async (key) => void bucket.delete(key),
       removeFolder: async (folder) => {
         for (const key of bucket.keys()) if (key.startsWith(`${folder}/`)) bucket.delete(key);
       },
@@ -136,11 +139,37 @@ describe('the first deploy', () => {
   });
 });
 
+it('sends a file again that the bucket has lost', async () => {
+  await run('deploy');
+  const lost = [...built.files.keys()].find((key) => key.endsWith('/a.mp3')) ?? '';
+  site.bucket?.delete(lost);
+  expect(await site.status('/samples/a.mp3')).toBe(404);
+  await run('deploy');
+  expect(await site.status('/samples/a.mp3')).toBe(200);
+});
+
+it('names the loops and samples that would go, and asks first', async () => {
+  built = smallSite({ loops: [LOOP, WITHDRAWN], songs: ['a', 'b'] });
+  await run('deploy');
+  // As many as before, but others.
+  built = smallSite({ loops: [LOOP, '000000000002'], songs: ['a', 'c'] });
+  for (const name of ['preview', 'deploy'] as const) {
+    await expect(run(name)).rejects.toThrow(`loops would go: ${WITHDRAWN}\n`);
+    await expect(run(name)).rejects.toThrow('samples would go: b\n');
+  }
+  expect(await site.status('/samples/b.mp3')).toBe(200);
+  said = [];
+  await run('deploy', true);
+  expect(said.join('\n')).toContain('2 loops, 2 samples');
+  expect(said.join('\n')).toContain('samples would go: b');
+  expect(await site.status('/samples/b.mp3')).toBe(404);
+});
+
 it('keeps the live samples when DATA_DIR has none', async () => {
   built = smallSite({ songs: ['a', 'b', 'c'] });
   await run('deploy');
   built = smallSite({ songs: ['a'] });
-  await expect(run('deploy')).rejects.toThrow('1 samples, and 3 live now');
+  await expect(run('deploy')).rejects.toThrow('samples would go: b, c');
   expect(await site.status('/samples/b.mp3')).toBe(200);
   await run('deploy', true);
   expect(await site.status('/samples/b.mp3')).toBe(404);
@@ -159,7 +188,7 @@ describe('a withdrawn loop', () => {
   });
 
   it('is gone after the deploy, and after every rollback', async () => {
-    await run('deploy');
+    await run('deploy', true);
     expect([await site.status(path), isStored()]).toEqual([404, false]);
     const { page } = built.release;
     await run('rollback');
@@ -171,7 +200,7 @@ describe('a withdrawn loop', () => {
 
   it('stays gone when the check fails and the page goes back', async () => {
     site.checkProblem = 'broken';
-    await expect(run('deploy')).rejects.toThrow('broken');
+    await expect(run('deploy', true)).rejects.toThrow('broken');
     expect(await site.status(path)).toBe(404);
     site.checkProblem = '';
     await run('rollback');
@@ -182,7 +211,7 @@ describe('a withdrawn loop', () => {
   it('is gone once an interrupted deploy is repeated or taken back', async () => {
     for (const again of ['deploy', 'rollback'] as const) {
       site.stopAt = 'deploy';
-      await expect(run('deploy')).rejects.toThrow('Stopped');
+      await expect(run('deploy', true)).rejects.toThrow('Stopped');
       site.stopAt = '';
       await run(again);
       expect([await site.status(path), isStored()]).toEqual([404, false]);
@@ -192,7 +221,7 @@ describe('a withdrawn loop', () => {
   it('does not come back when only the loops have changed', async () => {
     built = smallSite({ text: 'first' });
     site.checkProblem = 'broken';
-    await expect(run('deploy')).rejects.toThrow('broken');
+    await expect(run('deploy', true)).rejects.toThrow('broken');
     site.checkProblem = '';
     await expect(run('rollback')).rejects.toThrow('deploy again');
     expect(await site.status(path)).toBe(404);

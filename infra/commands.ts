@@ -22,8 +22,9 @@ export interface Files {
   write(key: string, text: string): Promise<void>;
   /** Sends a folder of what was built. */
   send(folder: string): Promise<void>;
+  /** What was built for a folder. */
+  names(folder: string): Promise<string[]>;
   list(): Promise<string[]>;
-  removeFile(key: string): Promise<void>;
   removeFolder(folder: string): Promise<void>;
 }
 
@@ -48,7 +49,7 @@ export interface Site {
 export interface Options {
   build: () => Promise<Release>;
   log: (text: string) => void;
-  /** Whether a deploy may leave the site without loops or samples, or with far fewer. */
+  /** Whether loops and samples that are live now may go, or a site may start without any. */
   allowFewer: boolean;
 }
 
@@ -72,13 +73,14 @@ async function readLive(files: Files): Promise<Release | null> {
   return text ? readRelease(files, releaseSchema.shape.id.parse(JSON.parse(text))) : null;
 }
 
-/** Sends what isn't there yet. A folder counts as sent once its mark is there, which goes last. */
+/** Sends each folder that isn't there in full. Names are enough, since their files never change. */
 async function upload(files: Files, release: Release, log: Options['log']) {
+  const sent = new Set(await files.list());
   for (const folder of foldersOf(release)) {
-    if (await files.read(`sent/${folder}`)) continue;
+    const names = await files.names(folder);
+    if (names.every((name) => sent.has(`${folder}/${name}`))) continue;
     log(`Sending ${folder}`);
     await files.send(folder);
-    await files.write(`sent/${folder}`, '{}');
   }
 }
 
@@ -86,8 +88,6 @@ async function upload(files: Files, release: Release, log: Options['log']) {
 async function removeOutdated(files: Files, release: Release, log: Options['log']) {
   for (const folder of outdatedFolders(await files.list(), release)) {
     log(`Removing ${folder}`);
-    // The mark first, or a stop in between would leave one for files that are gone.
-    await files.removeFile(`sent/${folder}`);
     await files.removeFolder(folder);
   }
 }
@@ -118,25 +118,30 @@ async function inspect(site: Site, release: Release, log: Options['log']) {
 async function preview(site: Site, { build, log, allowFewer }: Options) {
   await site.checkDomain();
   const release = await build();
-  log(`Release ${release.id}: ${foldersOf(release).join(', ')}`);
+  log(`${countsOf(release)}: ${foldersOf(release).join(', ')}`);
   const files = await site.files();
   const losses = findLosses(release, files && (await readLive(files)));
   await site.preview(release);
-  if (!allowFewer) refuse(losses);
+  confirm(losses, { log, allowFewer });
 }
 
-function refuse(losses: string[]) {
+const countsOf = ({ id, loops, samples }: Release) =>
+  `Release ${id} with ${loops.length} loops, ${Object.keys(samples).length} samples`;
+
+/** Stops if anything gets lost, unless that is meant. */
+function confirm(losses: string[], { log, allowFewer }: Pick<Options, 'log' | 'allowFewer'>) {
   if (losses.length === 0) return;
-  throw new Error(
-    `This release has ${losses.join('; ')}. Is DATA_DIR right? If so, add --allow-fewer`,
-  );
+  const text = losses.join('\n');
+  if (!allowFewer) throw new Error(`${text}\nIs DATA_DIR right? If so, add --allow-fewer`);
+  log(text);
 }
 
 async function deploy(site: Site, { build, log, allowFewer }: Options) {
   await site.checkDomain();
   const release = await build();
+  log(countsOf(release));
   let files = await site.files();
-  if (!allowFewer) refuse(findLosses(release, files && (await readLive(files))));
+  confirm(findLosses(release, files && (await readLive(files))), { log, allowFewer });
   // The files go first, so the site never shows up without them.
   if (!files) await site.deploy(null);
   files ??= await needFiles(site);

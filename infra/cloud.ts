@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { Bucket, must, run } from './aws.ts';
+import { alchemyEnvironment, Bucket, must, run } from './aws.ts';
 import { findProblems, waitForRelease } from './check.ts';
 import type { Site } from './commands.ts';
 import { type AskAws, checkDomain } from './dns.ts';
@@ -23,6 +23,9 @@ const versionsSchema = z.object({
   Versions: z.array(z.object({ Key: z.string(), VersionId: z.string() })).nullish(),
   DeleteMarkers: z.array(z.object({ Key: z.string(), VersionId: z.string() })).nullish(),
 });
+const keySchema = z.object({
+  KeyMetadata: z.object({ KeyId: z.string(), KeyState: z.string() }),
+});
 const taggingSchema = z.object({
   TagSet: z.array(z.object({ Key: z.string(), Value: z.string() })),
 });
@@ -40,7 +43,10 @@ export class AwsSite implements Site {
   constructor(stage: Stage, env: NodeJS.ProcessEnv, out: string) {
     this.stage = stage;
     this.isProtected = STAGES[stage].isProtected;
-    this.#env = { ...env, ALCHEMY_STAGE: stage };
+    // Only `#alchemy` sets the other two. Left over in a shell, they would make a second site, or
+    // show another release.
+    const own = { ALCHEMY_STAGE: stage, SITE_WITHOUT_STATE: undefined, SITE_RELEASE: undefined };
+    this.#env = { ...env, ...own };
     this.#out = out;
   }
 
@@ -67,7 +73,7 @@ export class AwsSite implements Site {
 
   async inspect(release: Release) {
     const { domain } = STAGES[this.stage];
-    const { address } = siteSchema.parse(await this.#outputs());
+    const { address } = await this.#site();
     const target = { url: siteUrl(address, domain), domain, release };
     const isLive = await waitForRelease(target);
     const problems = isLive ? await findProblems(target) : [`It doesn't show ${release.id}`];
@@ -75,8 +81,7 @@ export class AwsSite implements Site {
   }
 
   async report() {
-    const outputs = siteSchema.parse(await this.#outputs());
-    return report(this.#aws, { stage: this.stage, ...outputs });
+    return report(this.#aws, { stage: this.stage, ...(await this.#site()) });
   }
 
   async destroy() {
@@ -94,10 +99,14 @@ export class AwsSite implements Site {
       const objects = JSON.stringify({ Objects, Quiet: true });
       await this.#aws(['s3api', 'delete-objects', ...bucket, '--delete', objects]);
     }
+    const { KeyId, KeyState } = await this.#stateKey();
+    if (KeyState !== 'PendingDeletion') {
+      // The shortest there is. The key costs nothing from now on.
+      const days = ['--pending-window-in-days', '7'];
+      await this.#aws(['kms', 'schedule-key-deletion', '--key-id', KeyId, ...days]);
+    }
+    // Last, since this can't be repeated without it.
     await this.#aws(['s3api', 'delete-bucket', ...bucket]);
-    const key = ['--key-id', await this.#stateKey()];
-    // The shortest there is. The key costs nothing from now on.
-    await this.#aws(['kms', 'schedule-key-deletion', ...key, '--pending-window-in-days', '7']);
   }
 
   readonly #aws: AskAws = async (args) => {
@@ -112,8 +121,9 @@ export class AwsSite implements Site {
       await mkdir(dirname(file), { recursive: true });
       await writeFile(file, JSON.stringify(release));
     }
-    const env = { ...this.#env, ...(release ? { SITE_RELEASE: file } : {}), ...more };
-    await must(['pnpm', 'exec', 'alchemy', ...args], { env });
+    const env = await alchemyEnvironment(this.#env);
+    const own = { ...(release ? { SITE_RELEASE: file } : {}), ...more };
+    await must(['pnpm', 'exec', 'alchemy', ...args], { env: { ...env, ...own } });
   }
 
   /** The bucket that Alchemy keeps its state in. */
@@ -122,12 +132,11 @@ export class AwsSite implements Site {
     return `alchemy-state-${stateStoreName(this.stage)}-${AWS_ACCOUNT_ID}-${AWS_REGION}-an`;
   }
 
-  /** The id of the key that the state is encrypted with. */
-  async #stateKey(): Promise<string> {
+  /** The key that the state is encrypted with. */
+  async #stateKey() {
     const alias = `alias/alchemy-state-${stateStoreName(this.stage)}`;
     const answer = await this.#aws(['kms', 'describe-key', '--key-id', alias]);
-    return z.object({ KeyMetadata: z.object({ KeyId: z.string() }) }).parse(answer).KeyMetadata
-      .KeyId;
+    return keySchema.parse(answer).KeyMetadata;
   }
 
   /** On what Alchemy has made for itself, since it puts no tags of ours there. */
@@ -147,7 +156,7 @@ export class AwsSite implements Site {
       JSON.stringify({ TagSet }),
     ]);
     await this.#aws([
-      ...['kms', 'tag-resource', '--key-id', await this.#stateKey(), '--tags'],
+      ...['kms', 'tag-resource', '--key-id', (await this.#stateKey()).KeyId, '--tags'],
       ...tags.map(([key, value]) => `TagKey=${key},TagValue=${value}`),
     ]);
   }
@@ -158,6 +167,18 @@ export class AwsSite implements Site {
     const { code, stderr } = await run(args, { env: this.#env, quiet: true });
     if (code !== 0 && !stderr.includes('404')) throw new Error(stderr);
     return code === 0;
+  }
+
+  /** What a complete deploy has made. */
+  async #site() {
+    const outputs = await this.#outputs();
+    if (!outputs) throw new Error('This stage has not been deployed yet');
+    const { data, error } = siteSchema.safeParse(outputs);
+    if (data) return data;
+    const missing = error.issues.map(({ path }) => path.join('.')).join(', ');
+    throw new Error(
+      `The deploy isn't complete, with no ${missing} yet. Deploy ${this.stage} again`,
+    );
   }
 
   /** What the last deploy made, or null before the first. */

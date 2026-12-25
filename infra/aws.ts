@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { z } from 'zod';
 import type { Files } from './commands.ts';
 import { contentType } from './headers.ts';
@@ -56,29 +56,40 @@ async function regionOfCli(): Promise<string | null> {
   return stdout.trim() || null;
 }
 
+async function accountOf(env: NodeJS.ProcessEnv): Promise<string> {
+  const identity = ['aws', 'sts', 'get-caller-identity', '--query', 'Account', '--output', 'text'];
+  return (await must(identity, { env, quiet: true })).trim();
+}
+
 /**
- * The environment for the AWS CLI and for Alchemy, so that both use the same account: the one that
- * the settings name, or this stops.
+ * The environment for the AWS CLI, with the account that the settings name, or this stops. It has
+ * no credentials of its own, so that the CLI can renew them during a long upload.
  */
 export async function awsEnvironment(): Promise<NodeJS.ProcessEnv> {
   const settings = readSettings(process.env);
-  const identity = ['aws', 'sts', 'get-caller-identity', '--query', 'Account', '--output', 'text'];
-  const account = (await must(identity, { quiet: true })).trim();
+  const account = await accountOf(process.env);
   checkPlace(settings, { account, region: await regionOfCli() });
-  const { AWS_PROFILE: _, ...env } = process.env;
-  const exported = await must(['aws', 'configure', 'export-credentials'], { quiet: true });
+  return { ...process.env, AWS_REGION: settings.SITE_AWS_REGION, AWS_ACCOUNT_ID: account };
+}
+
+/** The same for Alchemy, which gets the credentials that the AWS CLI has now. */
+export async function alchemyEnvironment(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+  const exported = await must(['aws', 'configure', 'export-credentials'], { env, quiet: true });
   const credentials = credentialsSchema.parse(JSON.parse(exported));
-  return {
+  const fixed = {
     ...env,
-    AWS_REGION: settings.SITE_AWS_REGION,
-    AWS_ACCOUNT_ID: account,
+    AWS_PROFILE: undefined,
     AWS_ACCESS_KEY_ID: credentials.AccessKeyId,
     AWS_SECRET_ACCESS_KEY: credentials.SecretAccessKey,
-    ...(credentials.SessionToken ? { AWS_SESSION_TOKEN: credentials.SessionToken } : {}),
+    AWS_SESSION_TOKEN: credentials.SessionToken,
     // Alchemy then takes the account from here and nowhere else, and never asks.
     CI: 'true',
     ALCHEMY_TELEMETRY_DISABLED: '1',
   };
+  if ((await accountOf(fixed)) !== env.AWS_ACCOUNT_ID) {
+    throw new Error('The AWS CLI uses another account than at the start');
+  }
+  return fixed;
 }
 
 /** The files of the site, through the AWS CLI because that sends large ones in parts. */
@@ -115,7 +126,7 @@ export class Bucket implements Files {
   /** The files never change, so CloudFront can keep them. */
   async send(folder: string): Promise<void> {
     const from = join(this.#from, folder);
-    const names = await readdir(from, { recursive: true });
+    const names = await this.names(folder);
     const endings = new Set(names.flatMap((name) => /\.(\w+)$/.exec(name)?.[1] ?? []));
     for (const ending of endings) {
       await must(
@@ -128,6 +139,14 @@ export class Bucket implements Files {
         { env: this.#env },
       );
     }
+  }
+
+  async names(folder: string): Promise<string[]> {
+    const from = join(this.#from, folder);
+    const entries = await readdir(from, { recursive: true, withFileTypes: true });
+    return entries
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => relative(from, join(entry.parentPath, entry.name)));
   }
 
   /** The names of all files, from the top. */
@@ -143,10 +162,6 @@ export class Bucket implements Files {
         .nullable()
         .parse(JSON.parse(text || 'null')) ?? []
     );
-  }
-
-  async removeFile(key: string): Promise<void> {
-    await must(['aws', 's3', 'rm', this.#url(key), '--only-show-errors'], { env: this.#env });
   }
 
   async removeFolder(folder: string): Promise<void> {
