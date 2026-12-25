@@ -8,6 +8,7 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from '@simplewebauthn/server';
+import type { Log } from '../log.ts';
 import { ServiceError } from './errors.ts';
 import { limitsFor } from './network.ts';
 import type { OpenIdProvider, OpenIdRequest } from './openid.ts';
@@ -42,7 +43,7 @@ export interface SignInOptions {
   publicUrl: string;
   /** Left out if people can't sign in with it. */
   google?: OpenIdProvider | undefined;
-  log?: (message: string, details: Record<string, unknown>) => void;
+  log?: Log;
   now?: () => number;
 }
 
@@ -201,7 +202,7 @@ export class SignIn {
     token: string | undefined,
     { provider, id }: { provider: string; id: string },
   ): Promise<void> {
-    await this.#store.transaction(async () => {
+    const accountId = await this.#store.transaction(async () => {
       await this.checkConfirmed(token);
       const account = await this.#need(token);
       await this.#lock(account.id);
@@ -215,7 +216,9 @@ export class SignIn {
       }
       await this.#store.removeSignIn(account.id, { provider, id });
       await this.#store.deleteSessions(account.id, { except: hash(token ?? '') });
+      return account.id;
     });
+    this.#log('sign-in removed', { accountId, provider });
   }
 
   async startPasskey(token: string | undefined) {
@@ -251,7 +254,7 @@ export class SignIn {
     if (!registrationInfo) return this.#failed('not verified');
     const { id, publicKey, counter } = registrationInfo.credential;
     const transports = response.response.transports ?? [];
-    return this.#store.transaction(async () => {
+    const opened = await this.#store.transaction(async () => {
       await this.#lock(accountId);
       // Something else may have happened to the account while this was checked.
       if ((await this.#need(token)).id !== accountId) this.#failed('another account');
@@ -264,6 +267,8 @@ export class SignIn {
       // Whoever knew the token from before doesn't get into the saved account.
       return this.#open(token, accountId, { signedIn: true });
     });
+    this.#log('sign-in added', { accountId, provider: 'passkey' });
+    return opened;
   }
 
   /** Opens a session without an account for those who have none, to remember the challenge. */
@@ -295,13 +300,15 @@ export class SignIn {
       credential: { id: passkey.id, publicKey, counter, transports },
     }).catch((error: unknown) => this.#failed(error));
     if (!verified) this.#failed('not verified');
-    return this.#store.transaction(async () => {
+    const opened = await this.#store.transaction(async () => {
       await this.#checkStillOpen(token);
       if (!(await this.#store.countPasskey(passkey.id, authenticationInfo.newCounter))) {
         this.#failed('the passkey was removed');
       }
       return this.#enter(token, accountId);
     });
+    this.#log('signed in', { accountId, provider: 'passkey' });
+    return opened;
   }
 
   /** With `link`, a saved account gets another way in. Otherwise only an account without any does. */
@@ -333,7 +340,7 @@ export class SignIn {
     const subject = await google
       .subject(code, expected)
       .catch((error: unknown) => this.#failed(error));
-    return this.#store.transaction(async () => {
+    const done = await this.#store.transaction(async () => {
       // Another browser may be the first to sign in with it at the same time.
       await this.#store.lock([lockOf.identity(google.name, hash(subject))], this.#now());
       await this.#checkStillOpen(token);
@@ -347,7 +354,7 @@ export class SignIn {
           const message = 'This Google account belongs to another account here';
           throw new ServiceError('conflict', message);
         }
-        return this.#enter(token, owner);
+        return { event: 'signed in', accountId: owner, token: await this.#enter(token, owner) };
       }
       if (signIns.some(({ provider }) => provider === google.name)) {
         throw new ServiceError('conflict', 'Another Google account is connected already');
@@ -362,8 +369,11 @@ export class SignIn {
       await this.#lock(id);
       await this.#endOthersOnFirstSave(id);
       await this.#store.addIdentity(google.name, subject, id, this.#now());
-      return this.#open(token, id, { signedIn: true });
+      const opened = await this.#open(token, id, { signedIn: true });
+      return { event: 'sign-in added', accountId: id, token: opened };
     });
+    this.#log(done.event, { accountId: done.accountId, provider: google.name });
+    return done.token;
   }
 
   // The API key, for scripts and agents
@@ -373,7 +383,7 @@ export class SignIn {
   }
 
   async createKey(token: string | undefined, { replace = false } = {}): Promise<string> {
-    return this.#store.transaction(async () => {
+    const made = await this.#store.transaction(async () => {
       const account = await this.#need(token);
       await this.#lock(account.id);
       if ((await this.hasKey(account)) && !replace) {
@@ -383,8 +393,10 @@ export class SignIn {
       if (replace) await this.revokeKey(token);
       const { apiKey, keyHash } = newApiKey(this.keysOpenAccounts ? undefined : SCRIPT_KEY);
       await this.#store.setKey(account.id, keyHash);
-      return apiKey;
+      return { accountId: account.id, apiKey };
     });
+    this.#log('key made', { accountId: made.accountId, replaced: replace });
+    return made.apiKey;
   }
 
   /** A key opens accounts without a sign-in, so what it opened ends too. */

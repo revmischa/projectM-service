@@ -109,6 +109,8 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 
 ### Logs and costs
 
+The service writes [its log](OPERATIONS.md#logs) already. Sending the worker's along, alerts and costs come next.
+
 - **What is logged**: one JSON line for each thing that happens. Renders (queued, started, finished, failed and why, with how long
   each step took), sign-ins, credits, purchases, webhooks, deletions, the worker's comings and goings, refused requests by
   kind, and every error with a request id. Requests are counted by route and status, and only slow or failed ones get a

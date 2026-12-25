@@ -6,9 +6,11 @@ import { clientNetwork } from './api/client.ts';
 import { Downloads } from './api/downloads.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import { listen } from './api/listen.ts';
+import { RequestLog } from './api/request-log.ts';
 import { hasToken, RemoteWorker, workerRoutes } from './api/worker.ts';
 import type { Config } from './config.ts';
 import { currentCommit, healthRoutes } from './health.ts';
+import type { Log } from './log.ts';
 import { FakePayments } from './payments/fake.ts';
 import { StripePayments } from './payments/stripe.ts';
 import { loadCatalog } from './presets/pack.ts';
@@ -27,11 +29,10 @@ import { pendingVideoKey } from './storage/storage.ts';
 
 const CLEAN_UP_MS = 10 * 60 * 1000;
 const SAVE_SENT_MS = 60 * 1000;
+const COUNT_REQUESTS_MS = 60 * 1000;
 /** Stopping takes at most the sum of these two. */
 const PUT_BACK_MS = 10_000;
 const FINISH_REQUESTS_MS = 3000;
-
-export type Log = (message: string, details?: Record<string, unknown>) => void;
 
 /** Starts the API and one render worker in this process. */
 export async function startServer(
@@ -87,6 +88,7 @@ export async function startServer(
     });
   const signIn = new SignIn({ store, service, google, publicUrl: config.publicUrl, log });
   const downloads = new Downloads(config.downloadLimits);
+  const requestLog = new RequestLog(log);
   const app = createApp({
     ...{
       service,
@@ -94,6 +96,7 @@ export async function startServer(
       log,
       clientIp: clientNetwork({ proxies: config.proxies, secret: config.linkSecret }),
       downloads,
+      requestLog,
     },
     ...(payments ? { payments } : {}),
     ...(token ? { isWorker: hasToken(token) } : {}),
@@ -137,7 +140,7 @@ export async function startServer(
     try {
       await downloads.save((day, bytes) => store.addSent(day, bytes));
     } catch (error) {
-      log('saving what was sent failed', { error: String(error) });
+      log('saving what was sent failed', { level: 'error', error: String(error) });
     }
   };
   // Reads what was sent before this start.
@@ -158,6 +161,7 @@ export async function startServer(
   };
   const cleaning = setInterval(cleanUp, CLEAN_UP_MS);
   const saving = setInterval(saveSent, SAVE_SENT_MS);
+  const counting = setInterval(() => requestLog.flush(), COUNT_REQUESTS_MS);
 
   /**
    * Puts the current render back in the queue while the site still answers, then
@@ -166,11 +170,14 @@ export async function startServer(
   return async function stop() {
     clearInterval(cleaning);
     clearInterval(saving);
+    clearInterval(counting);
     stopping.abort();
     await Promise.race([working, sleep(PUT_BACK_MS)]);
     const closed = new Promise((resolve) => server.close(resolve));
     await Promise.race([closed, sleep(FINISH_REQUESTS_MS)]);
     server.closeAllConnections();
+    requestLog.flush();
+    log('stopped');
     await saveSent();
     await store.close();
   };

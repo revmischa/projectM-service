@@ -61,6 +61,8 @@ After touching:
   also goes through `checkShown`, since another tab may have opened a different account. Moving older
   accounts into it compares the account in the same way.
 - Tests sign in with `authenticator.ts` and `provider.ts` in `test/unit/service/`. They never contact Google.
+- Log what happens with `Log`, after the transaction, since that can run twice. Never a key, cookie, link, address or the name
+  of a file. `request-log.test.ts` looks for them.
 - Coverage thresholds are in `vitest.config.ts`. Raise coverage, don't lower the threshold.
 - Apart from health checks, only what has shown who it is may set `isExempt`. It skips the limits on downloads.
 - Keep pull requests small, and update the docs in the same change.
