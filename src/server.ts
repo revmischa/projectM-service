@@ -25,7 +25,7 @@ import { SignIn } from './service/sign-in.ts';
 import { Store } from './service/store.ts';
 import { Worker } from './service/worker.ts';
 import { LocalStorage } from './storage/local.ts';
-import { pendingVideoKey } from './storage/storage.ts';
+import { videoKey } from './storage/storage.ts';
 
 const CLEAN_UP_MS = 10 * 60 * 1000;
 const SAVE_SENT_MS = 60 * 1000;
@@ -56,8 +56,8 @@ export async function startServer(
     baseUrl: config.publicUrl,
     secret: config.linkSecret,
     reservedBytes: () =>
-      reservedBytes(store, Date.now(), copies, ({ id, owner }) =>
-        copies === 1 ? storage.size(pendingVideoKey(id, owner)) : writtenIn(workDir, owner),
+      reservedBytes(store, Date.now(), copies, ({ owner, video }) =>
+        copies === 1 ? storage.size(videoKey(video)) : writtenIn(workDir, owner),
       ),
   });
   const budget = new RenderBudget(store, config.renderLimits);

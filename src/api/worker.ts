@@ -22,7 +22,7 @@ import {
 import { NO_ROOM, PROTOCOL } from '../service/remote-queue.ts';
 import type { Store } from '../service/store.ts';
 import type { LocalStorage } from '../storage/local.ts';
-import { pendingVideoKey, uploadKey, videoKey } from '../storage/storage.ts';
+import { uploadKey, videoKey } from '../storage/storage.ts';
 
 /** The longest video in the best quality is about 9 GB. */
 const MAX_VIDEO_BYTES = 12 * 1024 ** 3;
@@ -188,15 +188,10 @@ export function workerRoutes(
   });
   app.post('/worker/renders/:id/finish', limit, async (c) => {
     const { owner } = await read(c, onlyOwner);
-    const pending = pendingVideoKey(id(c), owner);
-    const isPending = await isVideo(storage.path(pending));
     const render = await store.renderOf(id(c), owner);
-    if (!render) return c.json({ mine: false });
+    if (!render?.video) return c.json({ mine: false });
     if (!render.presets) throw new ServiceError('conflict', 'This was never rendered');
-    const video = videoKey(render.id);
-    if (isPending) await storage.rename(pending, video);
-    // Saving can fail after that. Then the worker asks again, and the video is in its place already.
-    else if (!(await isVideo(storage.path(video)))) {
+    if (!(await isVideo(storage.path(videoKey(render.video))))) {
       throw new ServiceError('upload_missing', 'PUT the video first');
     }
     return c.json({ mine: await queue.finish(render.id, owner) });
@@ -231,7 +226,9 @@ export function workerRoutes(
       throw new ServiceError('invalid_request', 'Send the video, with its size');
     }
     const body = c.req.raw.body as ReadableStream<Uint8Array>;
-    const key = pendingVideoKey((await owned(c)).id, c.req.query('owner') ?? '');
+    const { video } = await owned(c);
+    if (!video) throw new ServiceError('conflict', 'This render has no place for a video');
+    const key = videoKey(video);
     try {
       await storage.receive(key, body, size);
     } catch (error) {

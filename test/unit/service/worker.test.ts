@@ -12,7 +12,6 @@ import type { PresetSelection } from '../../../src/service/selection.ts';
 import { RenderService } from '../../../src/service/service.ts';
 import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
 import { Worker, type WorkerOptions } from '../../../src/service/worker.ts';
-import { videoKey } from '../../../src/storage/storage.ts';
 import { DAY, FREE_SPEC, harness, id, inOrder, PAID_SPEC } from './harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
@@ -56,7 +55,7 @@ describe('Worker', () => {
     expect(render.presets).toEqual(h.catalog.pick(3, 7, inB.filter).map((p) => p.id));
     expect(h.rendered[0]?.presets).toEqual(render.presets?.map((p) => h.catalog.get(p)?.path));
     expect(h.rendered[0]?.input.maxDurationSeconds).toBe(360);
-    expect(await h.storage.exists(videoKey(renderId))).toBe(true);
+    expect(await h.storage.exists(await h.videoOf(renderId))).toBe(true);
     expect(await readdir(join(h.dir, 'work'))).toEqual([]);
     expect(await h.worker.runOnce()).toBe(false);
   });
@@ -389,6 +388,32 @@ describe('a render whose worker died', () => {
     expect(await h.store.renewLease(renderId, 'slow', 1)).toBe(false);
     expect(await fresh(renderId)).toEqual(done);
     expect(await credits()).toBe(2);
+  });
+
+  it('has a file of its own in each claim, also of the same worker', async () => {
+    // Ids are random and can look like this.
+    const id = 'ren_a--b-';
+    await h.store.createRender({
+      ...{ id, accountId: h.account.id, uploadId: await h.upload(), ip: 'x' },
+      ...{ spec: FREE_SPEC, selection: inB, credits: 0 },
+      ...{ idempotencyKey: null, requestHash: '', createdAt: h.clock.now },
+    });
+    const claim = async () => {
+      await h.store.claimRender('worker', h.clock.now + 1000);
+      return h.videoOf(id);
+    };
+    const about = async (key: string) => [
+      await h.store.isFileKnown(key),
+      await h.store.ownerOf(key),
+    ];
+    const old = await claim();
+    expect(await about(old)).toEqual([true, h.account.id]);
+    await h.store.requeueRender(id, 'worker', { countAttempt: false });
+    expect(await h.store.isFileKnown(old)).toBe(false);
+    const current = await claim();
+    expect(current).not.toBe(old);
+    expect(await about(old)).toEqual([false, undefined]);
+    expect(await about(current)).toEqual([true, h.account.id]);
   });
 });
 

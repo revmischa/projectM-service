@@ -38,6 +38,11 @@ export interface Render {
   finishedAt: number | null;
   /** When the video gets deleted. */
   expiresAt: number | null;
+  /**
+   * What its file is called. Null until a worker has it. Each claim gets another name, so a worker that
+   * lost the render can't replace the video of the next one.
+   */
+  video: string | null;
 }
 
 export interface NewRender
@@ -406,7 +411,7 @@ export class Store {
       );
       const videos = await this.#all(
         `UPDATE renders SET expires_at = NULL WHERE id IN (SELECT id FROM renders
-           WHERE account_id = ? AND expires_at IS NOT NULL LIMIT ${ROWS_AT_ONCE}) RETURNING id`,
+           WHERE account_id = ? AND expires_at IS NOT NULL LIMIT ${ROWS_AT_ONCE}) RETURNING video AS id`,
         id,
       );
       const checkouts = await this.#all(
@@ -775,19 +780,20 @@ export class Store {
     if (folder === 'uploads') {
       return (await this.#count('uploads WHERE id = ? AND deleted_at IS NULL', name)) > 0;
     }
-    const id = name.replace(/\.mp4$/, '');
+    const video = name.replace(/\.mp4$/, '');
     return (
       (await this.#count(
-        "renders WHERE id = ? AND (status = 'rendering' OR expires_at IS NOT NULL)",
-        id,
+        "renders WHERE id = ? AND video = ? AND (status = 'rendering' OR expires_at IS NOT NULL)",
+        ...[renderOfVideo(video), video],
       )) > 0
     );
   }
 
   /** The account that a stored video belongs to now. */
   async ownerOf(key: string): Promise<string | undefined> {
-    const id = key.replace(/^videos\/(.*)\.mp4$/, '$1');
-    const row = await this.#get('SELECT account_id FROM renders WHERE id = ?', id);
+    const video = key.replace(/^videos\/(.*)\.mp4$/, '$1');
+    const sql = 'SELECT account_id FROM renders WHERE id = ? AND video = ?';
+    const row = await this.#get(sql, renderOfVideo(video), video);
     return row && String(row.account_id);
   }
 
@@ -930,15 +936,15 @@ export class Store {
    */
   async rendering(
     now: number,
-  ): Promise<{ id: string; owner: string; spec: RenderSpec; seconds: number }[]> {
+  ): Promise<{ id: string; owner: string; video: string; spec: RenderSpec; seconds: number }[]> {
     return (
       await this.#all(
-        `SELECT id, owner, spec, duration_seconds FROM renders
+        `SELECT id, owner, video, spec, duration_seconds FROM renders
        WHERE status = 'rendering' AND duration_seconds IS NOT NULL AND lease_until >= ?`,
         now,
       )
     ).map((row) => ({
-      ...{ id: String(row.id), owner: String(row.owner) },
+      ...{ id: String(row.id), owner: String(row.owner), video: String(row.video) },
       spec: JSON.parse(String(row.spec)),
       seconds: Number(row.duration_seconds),
     }));
@@ -992,12 +998,12 @@ export class Store {
       }
       const row = await this.#get(
         `UPDATE renders SET status = 'rendering', attempts = attempts + 1, owner = ?,
-           lease_until = ?, claimed_at = ?
+           lease_until = ?, claimed_at = ?, video = id || '${VIDEO_OF}' || ?
          WHERE id = (
            SELECT id FROM renders WHERE status = 'queued'
            ORDER BY credits > 0 DESC, created_at, id LIMIT 1
          ) RETURNING *`,
-        ...[owner, leaseUntil, now],
+        ...[owner, leaseUntil, now, randomUUID()],
       );
       if (!row) return undefined;
       // What another worker said about it before.
@@ -1259,10 +1265,12 @@ export class Store {
   }
 
   /** Also the ones of accounts that were deleted. */
-  async expiredRenders(now: number): Promise<string[]> {
-    const sql = `SELECT id FROM renders WHERE expires_at <= ?
+  async expiredRenders(now: number): Promise<{ id: string; video: string }[]> {
+    const sql = `SELECT id, video FROM renders WHERE expires_at <= ?
       OR (expires_at IS NOT NULL AND account_id IN (${DELETED_ACCOUNTS}))`;
-    return (await this.#all(sql, now)).map((row) => String(row.id));
+    return (await this.#all(sql, now)).map((row) => ({
+      ...{ id: String(row.id), video: String(row.video) },
+    }));
   }
 
   async markVideoDeleted(id: string): Promise<void> {
@@ -1272,6 +1280,11 @@ export class Store {
     });
   }
 }
+
+/** Between the render and the claim in the name of a video. */
+const VIDEO_OF = '--';
+/** An id can have it too, and what comes after it can't. */
+const renderOfVideo = (video: string) => video.slice(0, Math.max(0, video.lastIndexOf(VIDEO_OF)));
 
 const DELETED_ACCOUNTS =
   "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%' AND moved_to IS NULL";
@@ -1300,5 +1313,6 @@ function toRender(row: Row): Render {
     createdAt: Number(row.created_at),
     finishedAt: number(row.finished_at),
     expiresAt: number(row.expires_at),
+    video: row.video === null ? null : String(row.video),
   };
 }
