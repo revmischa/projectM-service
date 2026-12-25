@@ -3,12 +3,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { BUCKET_FILES, bucketFileRoutes } from '../../../src/api/bucket-files.ts';
 import { type DownloadEnv, type DownloadLimits, Downloads } from '../../../src/api/downloads.ts';
 import { fileRoutes, pageRoutes } from '../../../src/api/files.ts';
 import { loadConfig } from '../../../src/config.ts';
 import { ServiceError } from '../../../src/service/errors.ts';
 import { joinNetworks, networksOf } from '../../../src/service/network.ts';
 import { Store } from '../../../src/service/store.ts';
+import { SignedLinks } from '../../../src/storage/links.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
 import { testDatabase } from '../service/database.ts';
@@ -17,6 +19,7 @@ import { DAY } from '../service/harness.ts';
 const GB = 1e9;
 const MB = 1e6;
 const LOOP = '/backdrop/c4023e169814.mp4';
+const links = new SignedLinks({ baseUrl: 'http://x', secret: 's', path: BUCKET_FILES });
 let dir: string;
 let storage: LocalStorage;
 let clock: number;
@@ -219,6 +222,56 @@ describe('download limits', () => {
     };
     await Promise.all([downloads.save(addSent), downloads.save(addSent)]);
     expect(saved).toEqual([MB, MB]);
+  });
+
+  it('count a video from CloudFront as a whole, once for all the parts that a player asks for', async () => {
+    await video('ann-1', 10 * MB);
+    const key = videoKey('ann-1');
+    const link = links.sign({ method: 'GET', key, expiresAt: clock + DAY, extra: 'a.mp4' });
+    const app = new Hono<DownloadEnv>();
+    app.onError((error, c) => c.text(error.message, 429));
+    const downloads = new Downloads({ total: 100 * MB }, () => clock);
+    app.use(downloads.middleware((c) => c.req.header('from') ?? 'someone'));
+    const options = { links, size: (of: string) => storage.size(of), now: () => clock };
+    const downloadUrl = (_key: string, { expiresAt }: { expiresAt: number }) =>
+      `https://videos.example/?for=${(expiresAt - clock) / 60_000}`;
+    app.route('/', bucketFileRoutes({ ...options, downloadUrl, ownerOf: async () => 'ann' }));
+    const open = async (url = link, init: RequestInit = {}) => {
+      const response = await app.request(url, init);
+      return response.headers.get('location') ?? `${response.status} ${await response.text()}`;
+    };
+    const minutes = (left: number) => `https://videos.example/?for=${left}`;
+    let sent = 0;
+    const counted = async () => {
+      const before = sent;
+      await downloads.save(async (_day, bytes) => {
+        sent += bytes;
+        return sent;
+      });
+      return Math.round((sent - before) / MB);
+    };
+
+    expect(await open()).toBe(minutes(15));
+    clock += 14 * 60_000;
+    expect(await open()).toBe(minutes(1));
+    expect(await counted()).toBe(10);
+    clock += 1000;
+    expect(await open()).toBe(minutes(15));
+    expect(await open(link, { headers: { from: 'another' } })).toBe(minutes(15));
+    expect(await counted()).toBe(20);
+
+    // Its size is free, and is all that one gets.
+    const head = await app.request(link, { method: 'HEAD' });
+    expect([head.status, head.headers.get('location')]).toEqual([200, null]);
+    expect(head.headers.get('content-length')).toBe(String(10 * MB));
+    expect(await counted()).toBe(0);
+    expect(await open(link.replace('ann-1', 'ann-2'))).toContain('not valid');
+    expect(await open(link.replace('extra=a', 'extra=b'))).toContain('not valid');
+    // 90% of the total is for files.
+    for (let i = 0; i < 6; i++) await open(link, { headers: { from: `visitor ${i}` } });
+    expect(await open(link, { headers: { from: 'one more' } })).toContain('all we can today');
+    clock += 2 * DAY;
+    expect(await open()).toContain('expired');
   });
 
   it('are never skipped for a video without an owner', async () => {

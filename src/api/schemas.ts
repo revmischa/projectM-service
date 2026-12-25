@@ -223,7 +223,10 @@ export const renderSchema = z
       .openapi({ description: 'In the order shown. Null until rendering starts' }),
     credits: z.number().int().openapi({ description: 'What it cost' }),
     error: z.object({ code: z.string(), message: z.string() }).nullable(),
-    videoUrl: z.url().nullable().openapi({ description: 'Works for an hour, then ask again' }),
+    videoUrl: z
+      .url()
+      .nullable()
+      .openapi({ description: 'Works for an hour, then ask again. Can redirect' }),
     createdAt: time,
     expiresAt: time.nullable().openapi({ description: 'When the video gets deleted' }),
   })

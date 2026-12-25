@@ -155,8 +155,14 @@ service never sees them. Downloads go through CloudFront. This has only run agai
 | `QUEUE_URL`             | An SQS queue, so that the worker is told about new videos. It otherwise asks for them |
 | `QUEUE_LISTENER_ROLE`   | The role that the worker gets for an hour at a time. It may only receive and delete   |
 
-**`MAX_DOWNLOAD_GB_PER_DAY` doesn't see videos that CloudFront sends**, so with `S3_BUCKET` the service only starts on
-an address of this machine for now.
+CloudFront sends the videos, so the service can't count the bytes. Links to a video lead to the service, which counts the
+whole video and then sends the visitor on to a link that works for 15 minutes. All requests of one address for a
+video in that time are one download, also if only a part of it is played. Someone could use the second link more often
+in those 15 minutes, and that isn't counted.
+
+**A public service with a bucket needs its CloudFront distribution on the flat-rate plan.** There, more traffic costs
+nothing extra. Without the plan, it is charged by the GB with no upper limit, see [Hosting](HOSTING.md). The service
+can't tell which one it is. The `dev` stage never has the plan, so don't open the service to the public there.
 
 Start with a new database. The service doesn't move files, so songs and videos from before would be missing.
 
