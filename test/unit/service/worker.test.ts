@@ -378,9 +378,8 @@ describe('a render whose worker died', () => {
 
     const failure = { code: 'internal', message: '' };
     expect(await h.store.failRender(render, 'slow', failure, h.clock.now)).toBe(false);
-    expect(await h.store.finishRender(renderId, 'slow', { now: 1, expiresAt: 2, bytes: 3 })).toBe(
-      false,
-    );
+    const made = { video: done.video ?? '', now: 1, expiresAt: 2, bytes: 3 };
+    expect(await h.store.finishRender(renderId, 'slow', made)).toBe(false);
     expect(await h.store.requeueRender(renderId, 'slow', { countAttempt: true })).toBe(false);
     expect(await h.store.startTry(renderId, 'slow', { presets: [], durationSeconds: 1 }, 1)).toBe(
       false,
@@ -388,6 +387,21 @@ describe('a render whose worker died', () => {
     expect(await h.store.renewLease(renderId, 'slow', 1)).toBe(false);
     expect(await fresh(renderId)).toEqual(done);
     expect(await credits()).toBe(2);
+  });
+
+  it('is not done if the same worker started over while its old video was looked at', async () => {
+    const renderId = await start(PAID_SPEC);
+    const claim = () => h.store.claimRender('worker', h.clock.now + 1000);
+    await claim();
+    const queue = new LocalQueue({ store: h.store, storage: h.storage, copies: 2 });
+    const size = h.storage.size.bind(h.storage);
+    h.storage.size = async (key) => {
+      await h.store.requeueRender(renderId, 'worker', { countAttempt: false });
+      await claim();
+      return size(key);
+    };
+    expect(await queue.finish(renderId, 'worker')).toBe(false);
+    expect((await fresh(renderId)).status).toBe('rendering');
   });
 
   it('has a file of its own in each claim, also of the same worker', async () => {

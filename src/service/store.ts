@@ -1152,13 +1152,22 @@ export class Store {
     });
   }
 
+  /** Not if the same worker has claimed it again since, and is making another video. */
   async finishRender(
     id: string,
     owner: string,
-    video: { now: number; expiresAt: number; bytes: number },
+    {
+      video,
+      now,
+      expiresAt,
+      bytes,
+    }: Record<'now' | 'expiresAt' | 'bytes', number> & {
+      video: string;
+    },
   ): Promise<boolean> {
-    const set = "status = 'done', finished_at = ?, expires_at = ?, bytes = ?";
-    return this.#updateOwned(id, owner, set, video.now, video.expiresAt, video.bytes);
+    const sql = `UPDATE renders SET status = 'done', finished_at = ?, expires_at = ?, bytes = ?
+      WHERE id = ? AND owner = ? AND status = 'rendering' AND video = ?`;
+    return (await this.#run(sql, now, expiresAt, bytes, id, owner, video)) > 0;
   }
 
   /** What the videos that are still there take, of everybody or of one account. */

@@ -194,7 +194,7 @@ export function workerRoutes(
     if (!(await isVideo(storage.path(videoKey(render.video))))) {
       throw new ServiceError('upload_missing', 'PUT the video first');
     }
-    return c.json({ mine: await queue.finish(render.id, owner) });
+    return c.json({ mine: await queue.finish(render.id, owner, render.video) });
   });
   app.post('/worker/renders/:id/requeue', limit, async (c) => {
     const { owner, countAttempt } = await read(c, requeueSchema);

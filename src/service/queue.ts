@@ -235,9 +235,9 @@ export class LocalQueue implements Queue {
     if (video) await this.#storage.store(videoKey(video), path);
   }
 
-  /** The video has to be in its place already. */
-  async finish(id: string, owner: string) {
-    const video = (await this.#store.renderOf(id, owner))?.video;
+  /** The video has to be in its place already. `video` is the name of one that was looked at. */
+  async finish(id: string, owner: string, video?: string) {
+    video ??= (await this.#store.renderOf(id, owner))?.video ?? undefined;
     if (!video) return false;
     const bytes = await this.#storage.size(videoKey(video));
     const now = this.#now();
@@ -245,7 +245,12 @@ export class LocalQueue implements Queue {
       const render = await this.#store.renderOf(id, owner);
       if (!render) return undefined;
       const expiresAt = now + tierFor(render.credits).keepVideoMs;
-      const isFinished = await this.#store.finishRender(id, owner, { now, expiresAt, bytes });
+      const isFinished = await this.#store.finishRender(id, owner, {
+        video,
+        now,
+        expiresAt,
+        bytes,
+      });
       return isFinished ? render : undefined;
     });
     if (!render) return false;
