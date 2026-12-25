@@ -292,9 +292,12 @@ legend {
   gap: 0.5rem;
 }
 
+.choices > * {
+  padding: 0.35rem 0.75rem;
+}
+
 .choices label {
   position: relative;
-  padding: 0.35rem 0.75rem;
   border: 1px solid var(--line);
   cursor: pointer;
 }

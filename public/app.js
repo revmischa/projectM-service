@@ -1371,6 +1371,7 @@ async function showSamples() {
   $('sample-names').replaceChildren(
     ...samples.map((one) => {
       const button = el('button', { type: 'button', value: one.id, textContent: one.title });
+      button.className = 'quiet';
       button.onclick = () => {
         showSample(one);
         playSample();
