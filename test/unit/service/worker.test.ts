@@ -137,6 +137,29 @@ describe('Worker', () => {
     await expect(h.service.frame(h.account, renderId)).rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('always says when all frames are there, and never goes back', async () => {
+    const renderId = await start();
+    const renewLease = h.store.renewLease.bind(h.store);
+    const slow = Promise.withResolvers<void>();
+    h.store.renewLease = async (id, owner, until, options) => {
+      if (options?.progress?.seconds === 80) await slow.promise;
+      return renewLease(id, owner, until, options);
+    };
+    const made = async () => (await h.service.progress(await fresh(renderId)))?.made;
+    const seen: unknown[] = [];
+    h.renderer.during = async ({ onProgress }) => {
+      h.clock.now += 10_000;
+      onProgress?.({ seconds: 80, durationSeconds: 90, framePath: '/nothing' });
+      const end = onProgress?.({ seconds: 90, durationSeconds: 90 });
+      seen.push(await made());
+      slow.resolve();
+      await end;
+      seen.push(await made());
+    };
+    await h.worker.runOnce();
+    expect(seen).toEqual([0, 1]);
+  });
+
   it('starts from zero with other presets', async () => {
     const renderId = await start();
     const made: unknown[] = [];

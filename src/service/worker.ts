@@ -279,19 +279,29 @@ export class Worker {
     }
   }
 
-  /** Passes on how far it is, but not all the time. It's no problem if that fails. */
+  /**
+   * Passes on how far it is, but not all the time, except for the end. It's no problem if that fails.
+   * One at a time, so that an earlier one never replaces a later one. `settled` waits for the last.
+   */
   #reporter(id: string) {
     const { queue, log, reportMs = REPORT_MS } = this.#options;
     let next = Number.NEGATIVE_INFINITY;
-    return async ({ seconds, framePath }: RenderProgress) => {
-      if (this.#now() < next) return;
-      next = this.#now() + reportMs;
+    let last = Promise.resolve();
+    const send = async ({ seconds, framePath }: RenderProgress) => {
       try {
-        await queue.renew(id, this.#owner, { seconds, frame: await readFrame(framePath) });
+        const frame = framePath && (await readFrame(framePath));
+        await queue.renew(id, this.#owner, { seconds, ...(frame ? { frame } : {}) });
       } catch (error) {
         log('could not say how far a render is', { id, ...describe(error) });
       }
     };
+    const report = (progress: RenderProgress): Promise<void> => {
+      if (this.#now() < next && progress.seconds < progress.durationSeconds) return last;
+      next = this.#now() + reportMs;
+      last = last.then(() => send(progress));
+      return last;
+    };
+    return { report, settled: () => last };
   }
 
   async #renderWithRetries(
@@ -301,7 +311,7 @@ export class Worker {
   ): Promise<RenderResult> {
     const { catalog, queue } = this.#options;
     const { spec, selection } = render;
-    const onProgress = this.#reporter(render.id);
+    const { report: onProgress, settled } = this.#reporter(render.id);
     let previous: string[] | null = null;
 
     for (let attempt = 1; ; attempt++) {
@@ -315,6 +325,8 @@ export class Worker {
         const needed = maxVideoBytes(spec, durationSeconds) * 2 + VIDEOS_KEEP_FREE_BYTES;
         if ((await this.#freeBytes()) < needed) throw new NoRoomError('No room to render this');
         const chosen = { presets, durationSeconds };
+        // Or the end of the try before could count for this one.
+        await settled();
         const mine = await this.#record(() => queue.startTry(render.id, this.#owner, chosen)).catch(
           (error: unknown) => {
             // Before the first try it can wait for its turn. After that, this is a failure.
