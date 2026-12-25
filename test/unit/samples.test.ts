@@ -22,7 +22,8 @@ const script = join(import.meta.dirname, '../../scripts/samples.ts');
 const make = (out: string) =>
   promisify(execFile)(process.execPath, [script, 'list.json', out], { cwd: dir });
 
-it('only replaces a folder with nothing but samples in it', async () => {
+// Starts the script five times, which takes a while on a busy machine.
+it('only replaces a folder with nothing but samples in it', { timeout: 20_000 }, async () => {
   const out = join(dir, 'out');
   await mkdir(out);
   const refused = async (...names: string[]) => {

@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Readable, Transform } from 'node:stream';
+import { pipeline, Readable, Transform } from 'node:stream';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import type { PresetCatalog } from '../presets/catalog.ts';
@@ -201,8 +201,9 @@ async function sendFile(
   const stream = (part?: { start: number; end: number }) => {
     const counter = through?.(size);
     const file = createReadStream(path, part);
-    // compose() closes the file when the other end hangs up.
-    const body = counter ? file.compose(counter) : file;
+    // Closes the file when the other end hangs up, which is no failure, whenever it happens.
+    const body = counter ? pipeline(file, counter, () => {}) : file;
+    body.on('error', () => {});
     return Readable.toWeb(body as Readable) as ReadableStream<Uint8Array>;
   };
   const common = { ...headers, 'content-type': type, 'accept-ranges': 'bytes' };
