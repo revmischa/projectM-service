@@ -1,5 +1,7 @@
 /** What `flashingShare` expects: pictures of this size, 3 bytes for each point. */
 export const FLASH_GRID = { width: 64, height: 36 };
+/** The largest `flashingShare` of a loop that plays on the website. */
+export const MAX_FLASHING = 0.1;
 
 const linear = Float64Array.from({ length: 256 }, (_, value) => {
   const part = value / 255;

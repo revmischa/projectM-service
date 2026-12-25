@@ -274,7 +274,8 @@ it('offers songs of ours to those without one', async () => {
 it('writes the page in the code of the preset that is playing', async () => {
   const code = page.locator('#stage-code');
   const name = page.locator('#stage-name');
-  await expect.poll(() => code.textContent()).toMatch(/GetBlur1.*GetBlur1/s);
+  // Any of the loops, and enough of its equations to cover the page.
+  await expect.poll(() => code.textContent()).toMatch(/^[^[]*\w ?= ?[^[]{1000}/);
   const first = await name.textContent();
   await button('Next').click();
   await expect.poll(() => name.textContent()).not.toBe(first);
