@@ -8,7 +8,7 @@ import {
   MAX_UPLOAD_BYTES,
   PAID,
 } from '../service/tiers.ts';
-import { COPIES_PER_DAY } from './files.ts';
+import { COPIES_PER_DAY } from './downloads.ts';
 
 const minutes = (seconds: number) => `${seconds / 60} minutes`;
 const credits = (count: number) => `${count} credit${count === 1 ? '' : 's'}`;
@@ -71,6 +71,7 @@ A preset is one visual style. Results vary a lot, so expect to try a few times.
 - With credits: 720p at 60 fps for ${cost('720p', 60)}, 1080p for ${cost('1080p', 30)}, 4k for ${cost('4k', 30)}, each
   up to ${minutes(PAID.maxDurationSeconds)}. Failed renders are refunded.
 ${creditsForSale ? checkout : notForSale}
-- A video can be downloaded ${COPIES_PER_DAY} times a day.
+- A video can be downloaded ${COPIES_PER_DAY} times a day. All downloads together have a daily limit too, so keep
+  the file instead of fetching it again.
 - Errors look like \`{"error": {"code": "...", "message": "..."}}\`. The message says what to do.
 `;

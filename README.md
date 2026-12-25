@@ -110,8 +110,13 @@ set these as well when it runs on a public address:
   in a calendar month in UTC. Rendering one again because it came out black or frozen counts again. Neither
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
   came out black fails and is refunded.
-- `MAX_DOWNLOAD_GB_PER_DAY` limits everyone's downloads together. A single video can be downloaded 10
-  times a day. The samples get at most a fifth of the total.
+- `MAX_DOWNLOAD_GB_PER_DAY` limits everything that is sent in a day, the website's own files included. The videos
+  of one account get at most a tenth of it, and one address a fifth, unless
+  `MAX_DOWNLOAD_GB_PER_DAY_PER_ACCOUNT` and `MAX_DOWNLOAD_GB_PER_DAY_PER_NETWORK` say otherwise. The first two
+  copies of a video don't count toward those two. A 20 minute video in 4K60 can be 9 GB, so
+  choose a total that is many times that. At 0 the website and the API don't answer either. The count is not
+  exact, so set a spending cap or a limit in the firewall at your provider as well. See
+  [Downloads](docs/OPERATIONS.md#downloads).
 
 Uploads are refused when less than 5 GB of disk is free, on top of what the video that is being made can
 still take. One that no video is made from is deleted after two hours, the others after three days. A video

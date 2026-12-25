@@ -227,6 +227,11 @@ export const MIGRATIONS = [
    CREATE INDEX accounts_by_moved_key ON accounts (moved_key_hash);
    -- Credits to give back if it fails, if that isn't what it cost.
    ALTER TABLE renders ADD COLUMN refundable INTEGER;`,
+  `-- How much was sent to everyone. Days are counted from 1970, in UTC.
+   CREATE TABLE sent (
+     day INTEGER PRIMARY KEY,
+     bytes INTEGER NOT NULL
+   ) STRICT;`,
 ];
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
@@ -774,6 +779,20 @@ export class Store {
       this.#count("renders WHERE id = ? AND (status = 'rendering' OR expires_at IS NOT NULL)", id) >
       0
     );
+  }
+
+  /** The account that a stored video belongs to now. */
+  ownerOf(key: string): string | undefined {
+    const id = key.replace(/^videos\/(.*)\.mp4$/, '$1');
+    const row = this.#get('SELECT account_id FROM renders WHERE id = ?', id);
+    return row && String(row.account_id);
+  }
+
+  /** Returns the day's total with these. */
+  addSent(day: number, bytes: number): number {
+    const sql = `INSERT INTO sent (day, bytes) VALUES (?, ?)
+      ON CONFLICT (day) DO UPDATE SET bytes = bytes + excluded.bytes RETURNING bytes`;
+    return Number(this.#get(sql, day, bytes)?.bytes);
   }
 
   isUploadInUse(id: string): boolean {
