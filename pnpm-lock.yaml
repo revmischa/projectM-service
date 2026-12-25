@@ -188,6 +188,9 @@ importers:
       '@aws-sdk/client-s3':
         specifier: ^3.1197.0
         version: 3.1197.0
+      '@aws-sdk/client-sqs':
+        specifier: ^3.1197.0
+        version: 3.1197.0
       '@aws-sdk/cloudfront-signer':
         specifier: ^3.1193.0
         version: 3.1193.0
@@ -370,6 +373,10 @@ packages:
     resolution: {integrity: sha512-xnWa0OaopKKAbVJ/d8sMuFCbMNhnqq5+IHnDBtUhwLFPg/vc/oFX/ubaVeAyYynQfqwQ24L/Rh+bQzBe96/5Rw==}
     engines: {node: '>=20.0.0'}
 
+  '@aws-sdk/client-sqs@3.1197.0':
+    resolution: {integrity: sha512-rnElMmpUrkV/BKdxTQHNRMTVpVc8M4oMJwJ1OpvvD3lPPLyLNqAqDi4U0hCUoUyTXQOtEmcAQKunQqyeS0i0kQ==}
+    engines: {node: '>=20.0.0'}
+
   '@aws-sdk/cloudfront-signer@3.1193.0':
     resolution: {integrity: sha512-xzsqoLV9qkXat8f27p5y6VNoLYisi0tyG9y1nrrqNriFSW/70/MwbjMd+61COb10XIlKMq+THVsstiYeUZXplg==}
     engines: {node: '>=20.0.0'}
@@ -424,6 +431,10 @@ packages:
 
   '@aws-sdk/middleware-sdk-s3@3.972.99':
     resolution: {integrity: sha512-xUIjA9OzL89D75dYI+Qz/Ctuc1Afw/Kyuev7YY1u9MFe4rdM+rBMGecSVZnSmSgwWDcmypAj2rn5gKy45tcxqg==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/middleware-sdk-sqs@3.972.54':
+    resolution: {integrity: sha512-wv0gHkeZahGTa3dlWYk7Wx0f/POqEhJiBrTmsGz25BHrgZe0psQr7ycevVEr9SX18sHyPjlxtf7cRUr5uzOV4A==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/nested-clients@3.998.10':
@@ -2086,6 +2097,18 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
+  '@aws-sdk/client-sqs@3.1197.0':
+    dependencies:
+      '@aws-sdk/core': 3.982.2
+      '@aws-sdk/credential-provider-node': 3.973.2
+      '@aws-sdk/middleware-sdk-sqs': 3.972.54
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.21.0
+      tslib: 2.9.1
+
   '@aws-sdk/cloudfront-signer@3.1193.0':
     dependencies:
       '@smithy/core': 3.43.3
@@ -2228,6 +2251,13 @@ snapshots:
     dependencies:
       '@aws-sdk/core': 3.982.2
       '@aws-sdk/signature-v4-multi-region': 3.996.53
+      '@aws-sdk/types': 3.975.2
+      '@smithy/core': 3.43.3
+      '@smithy/types': 4.21.0
+      tslib: 2.9.1
+
+  '@aws-sdk/middleware-sdk-sqs@3.972.54':
+    dependencies:
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.43.3
       '@smithy/types': 4.21.0

@@ -4,6 +4,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { type Log, logLineSchema, withoutDetails } from '../log.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
+import type { DoorbellLogin } from '../service/doorbell.ts';
 import { ServiceError } from '../service/errors.ts';
 import { logForWorker, MOST_AT_ONCE } from '../service/log-sender.ts';
 import { MAX_FRAME_CHARS } from '../service/progress.ts';
@@ -80,10 +81,13 @@ export interface WorkerRoutesOptions {
   log: Log;
   /** Where the links to files lead, if that isn't https. */
   publicUrl: string;
+  /** For the worker to listen for new work. */
+  doorbell?: () => Promise<DoorbellLogin>;
   now?: () => number;
 }
 
 const LOG_PATH = '/worker/log';
+const DOORBELL_PATH = '/worker/doorbell';
 /** It may call many times a second. */
 const SAVE_SEEN_MS = 5000;
 const GONE_SECONDS = 120;
@@ -131,14 +135,24 @@ export function workerRoutes(
   options: WorkerRoutesOptions,
   worker = new RemoteWorker(options.store),
 ) {
-  const { queue, store, storage, catalog, token, log, publicUrl, now = Date.now } = options;
+  const {
+    queue,
+    store,
+    storage,
+    catalog,
+    token,
+    log,
+    publicUrl,
+    doorbell,
+    now = Date.now,
+  } = options;
   const isWorker = hasToken(token);
   const app = new Hono();
 
   app.use('/worker/*', async (c, next) => {
     if (!isWorker(c)) throw new ServiceError('unauthorized', 'Wrong worker token');
-    // One that can't render still says so in its log, and that is no sign of life.
-    if (c.req.path !== LOG_PATH) await worker.seen(now());
+    // One that can't render still says so in its log and listens, and that is no sign of life.
+    if (![LOG_PATH, DOORBELL_PATH].includes(c.req.path)) await worker.seen(now());
     await next();
   });
 
@@ -182,11 +196,14 @@ export function workerRoutes(
       throw new ServiceError('conflict', message);
     }
     return inTurn(async () => {
-      if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
+      if ((await queue.activeOwners()).length > 0) {
+        return c.json({ job: null, tookOver: false, isBusy: true });
+      }
       const { job, tookOver = false } = await queue.claim(owner, { alone: true });
       return c.json({ job: job ? toJob(job) : null, tookOver });
     });
   });
+  app.post(DOORBELL_PATH, async (c) => c.json({ login: (await doorbell?.()) ?? null }));
   app.get('/worker/owners', async (c) => c.json({ owners: await queue.activeOwners() }));
   app.post('/worker/renders/:id/renew', limit, async (c) => {
     const { owner, progress } = await read(c, renewSchema);

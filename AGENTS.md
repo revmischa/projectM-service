@@ -8,7 +8,7 @@ After touching:
 - `src/server.ts`, the worker or migrations, run `pnpm test:processes`. It starts, stops and kills the real
   service, without Docker, and takes under two minutes.
 - `public/` or the API, run `pnpm test:web`.
-- `src/storage/s3.ts`, run `pnpm test:s3`. It needs Docker, but no account at AWS.
+- `src/storage/s3.ts` or `src/service/doorbell.ts`, run `pnpm test:aws`. It needs Docker, but no account at AWS.
 - `renderer/` or `src/render/`, run `pnpm test:render` (about 20 seconds once the image is built).
 
 ## Layout
@@ -31,7 +31,7 @@ After touching:
 | `test/processes/`    | Runs the service as its own process: overlap, stop, kill, restart                      |
 | `test/render/`       | Slow tests that render real videos                                                     |
 | `test/web/`          | Browser tests of the website, with a fake renderer                                     |
-| `test/s3/`           | Storage in a bucket, with a stand-in for S3                                            |
+| `test/aws/`          | S3 and SQS, with a stand-in for AWS                                                    |
 | `test/unit/`         | Fast tests, mirroring `src/`                                                           |
 
 ## Conventions

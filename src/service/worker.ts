@@ -109,7 +109,14 @@ export class Worker {
   }
 
   /** Works until the signal fires, and then puts back what it was doing. */
-  async run(stopping: AbortSignal, pollMs = 1000): Promise<void> {
+  async run(
+    stopping: AbortSignal,
+    pollMs = 1000,
+    /** Until it is time to look for work again. */
+    idle = async () => {
+      await sleep(pollMs, undefined, { signal: stopping }).catch(() => {});
+    },
+  ): Promise<void> {
     // Starts with the check, so that a copy without a working Docker never looks healthy.
     let failed = true;
     while (!stopping.aborted) {
@@ -124,7 +131,8 @@ export class Worker {
         this.#options.log('worker failed, trying again', { level: 'error', ...describe(error) });
       }
       if (worked) continue;
-      await sleep(failed ? pollMs * 10 : pollMs, undefined, { signal: stopping }).catch(() => {});
+      if (failed) await sleep(pollMs * 10, undefined, { signal: stopping }).catch(() => {});
+      else await idle();
     }
   }
 

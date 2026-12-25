@@ -333,6 +333,27 @@ describe('Worker', () => {
     stop.abort();
     await running;
   });
+
+  it('looks for work when it is told to', async () => {
+    const stop = new AbortController();
+    let wake = () => {};
+    let idles = 0;
+    const idle = () => {
+      idles++;
+      return new Promise<void>((done) => {
+        wake = done;
+      });
+    };
+    const running = h.worker.run(stop.signal, 5, idle);
+    await expect.poll(() => idles).toBe(1);
+    const renderId = await start();
+    wake();
+    await expect.poll(() => idles).toBe(2);
+    expect((await fresh(renderId)).status).toBe('done');
+    stop.abort();
+    wake();
+    await running;
+  });
 });
 
 describe('a render whose worker died', () => {

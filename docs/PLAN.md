@@ -126,7 +126,9 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   without one. That is about 130,000 requests a month, of a million that are free. The message only says "look now". The
   worker then takes work from the database as before, so messages that come twice, late or never do no harm. In case one is
   lost, it also looks by itself every ten minutes. It gets a login from the back function that lasts an hour and is good for this
-  one queue.
+  one queue. The code for both ends is there. Without a queue, the worker asks every five seconds as before. Still to do: who
+  gives out the login, and the page has to go by the alarm, since a worker that listens now calls the service rarely.
+  And the worker has to stop listening while it can't render, or the alarm stays quiet.
 - **Its sign of life** is that open request, also while it renders. SQS counts them, and an alarm goes off when there are none for
   15 minutes. That works without the functions, for as long as its login lasts. No data counts as
   bad, and the all-clear can come 15 minutes late. The alarm also tells the database, which the page goes by. Each worker has a
@@ -146,7 +148,8 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   it, S3 says 403.
 - **Before the service stores files in S3**: the hourly clean-up asks the database about each file, which has to become one
   question for many. The links to videos need a rule of their own in CloudFront, since only that one checks signatures. And
-  if S3 no longer knows a transfer, the worker should start a new one.
+  if S3 no longer knows a transfer, the worker should start a new one. All five rules are taken, so the files of presets have
+  to move out of `/v1`, where the default one serves them.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
 - **Limits on downloads** need another way before step 4. The server counts what it sends, and it won't see what CloudFront gets from
   S3. Nothing extra is charged, but one person could use up the 100 GB. For example, a link for each download that

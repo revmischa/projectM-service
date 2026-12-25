@@ -32,6 +32,12 @@ let answer: (
   next: () => Promise<unknown>,
 ) => Response | undefined | Promise<Response | undefined>;
 const logged: string[] = [];
+/** To listen for new work. */
+const login = {
+  url: 'https://sqs.us-east-1.amazonaws.com/123456789012/work',
+  credentials: { accessKeyId: 'a', secretAccessKey: 'b', sessionToken: 'c' },
+  expiresAt: 1,
+};
 const atService: unknown[] = [];
 
 async function start(
@@ -74,6 +80,7 @@ async function start(
     log,
     now,
     publicUrl: publicUrl ?? url,
+    doorbell: async () => login,
   };
   service.route('/', workerRoutes(options, remote));
   const { isFileKnown, ownerOf } = store;
@@ -501,7 +508,7 @@ describe('workerRoutes', () => {
         await post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL, service: url })
       ).json();
     expect(await claim('worker-a')).toMatchObject({ job: { attempts: 1 } });
-    expect(await claim('worker-b')).toEqual({ job: null, tookOver: false });
+    expect(await claim('worker-b')).toEqual({ job: null, tookOver: false, isBusy: true });
   });
 
   it('does so when two ask at the same moment, and counts a try that is sent twice once', async () => {
@@ -713,6 +720,30 @@ describe('workerRoutes', () => {
     await expect(store()).rejects.toThrow('do not fit');
     viaHttps.mockRestore();
     bucket.close();
+  });
+
+  it('says when another worker is busy, since nothing tells when that one is gone', async () => {
+    await ask();
+    const queue = new RemoteQueue({ url, token, presets: h.catalog.version });
+    expect((await queue.claim('worker-a')).job).toBeDefined();
+    expect(queue.isBusy).toBe(false);
+    expect((await queue.claim('worker-b')).job).toBeUndefined();
+    expect(queue.isBusy).toBe(true);
+  });
+
+  it('gives a login to listen, and only for a queue', async () => {
+    const queue = new RemoteQueue({ url, token, presets: '' });
+    expect(await queue.doorbell()).toEqual(login);
+    expect((await fetch(`${url}/worker/doorbell`, { method: 'POST' })).status).toBe(401);
+    answer = () => Response.json({ login: null });
+    expect(await queue.doorbell()).toBeNull();
+    for (const elsewhere of [
+      'http://192.0.2.1/1/work',
+      'https://sqs.x.amazonaws.com.example/1/a',
+    ]) {
+      answer = () => Response.json({ login: { ...login, url: elsewhere } });
+      await expect(queue.doorbell()).rejects.toThrow('do not know');
+    }
   });
 
   it('is not misled by a redirect', async () => {
