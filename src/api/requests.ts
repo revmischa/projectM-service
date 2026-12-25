@@ -43,7 +43,7 @@ export function limitRequests(options: RequestLimitOptions): MiddlewareHandler<R
   const countHealthCheck = requestLimit(HEALTH_CHECKS_PER_MINUTE, now);
   return async (c, next) => {
     const isHealthCheck = c.req.path === '/health';
-    const isOurWorker = c.req.path.startsWith('/worker/') && isWorker?.(c);
+    const isOurWorker = /^\/(worker|files)\//.test(c.req.path) && isWorker?.(c);
     if (isHealthCheck || isOurWorker) c.set('isExempt', true);
     if (!isOurWorker) {
       try {

@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { access, copyFile, mkdir, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
+import { access, copyFile, mkdir, open, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -69,7 +69,7 @@ export class LocalStorage implements Storage {
     return join(this.#dir, key);
   }
 
-  uploadUrl(key: string, options: { bytes: number; expiresAt: number }): string {
+  async uploadUrl(key: string, options: { bytes: number; expiresAt: number }): Promise<string> {
     const { bytes, expiresAt } = options;
     return this.#sign({ method: 'PUT', key, expiresAt, extra: String(bytes) });
   }
@@ -77,6 +77,28 @@ export class LocalStorage implements Storage {
   downloadUrl(key: string, options: { filename: string; expiresAt: number }): string {
     const { filename, expiresAt } = options;
     return this.#sign({ method: 'GET', key, expiresAt, extra: filename });
+  }
+
+  async sourceUrl(key: string, { expiresAt }: { expiresAt: number }): Promise<string> {
+    return this.#sign({ method: 'GET', key, expiresAt, extra: '' });
+  }
+
+  async startTransfer(key: string, options: { bytes: number; expiresAt: number }) {
+    return { id: '', partBytes: options.bytes, urls: [await this.uploadUrl(key, options)] };
+  }
+
+  /** It is in its place as soon as all of it has arrived. */
+  async finishTransfer(): Promise<void> {}
+
+  async start(key: string, bytes: number): Promise<Buffer> {
+    const file = await open(this.path(key)).catch(() => null);
+    if (!file) return Buffer.alloc(0);
+    try {
+      const { buffer, bytesRead } = await file.read(Buffer.alloc(bytes), 0, bytes, 0);
+      return buffer.subarray(0, bytesRead);
+    } finally {
+      await file.close();
+    }
   }
 
   #sign(request: SignedRequest): string {

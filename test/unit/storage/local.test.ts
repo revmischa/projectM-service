@@ -20,8 +20,8 @@ afterEach(() => rm(dir, { recursive: true, force: true }));
 const body = (text: string) => new Blob([text]).stream();
 
 describe('LocalStorage', () => {
-  it('accepts its own URLs until they expire', () => {
-    const url = new URL(storage.uploadUrl('uploads/a', { bytes: 5, expiresAt: 100 }));
+  it('accepts its own URLs until they expire', async () => {
+    const url = new URL(await storage.uploadUrl('uploads/a', { bytes: 5, expiresAt: 100 }));
     expect(storage.verify('PUT', url, 99)).toMatchObject({ key: 'uploads/a', extra: '5' });
     expect(storage.verify('PUT', url, 100)).toBeNull();
     expect(storage.verify('GET', url, 99)).toBeNull();
@@ -33,8 +33,8 @@ describe('LocalStorage', () => {
     ['a later expiry', (url: URL) => url.searchParams.set('expires', '1000')],
     ['a short signature', (url: URL) => url.searchParams.set('signature', 'ab')],
     ['no signature', (url: URL) => url.searchParams.delete('signature')],
-  ])('refuses a URL changed to %s', (_name, change) => {
-    const url = new URL(storage.uploadUrl('uploads/a', { bytes: 5, expiresAt: 100 }));
+  ])('refuses a URL changed to %s', async (_name, change) => {
+    const url = new URL(await storage.uploadUrl('uploads/a', { bytes: 5, expiresAt: 100 }));
     change(url);
     expect(storage.verify('PUT', url, 50)).toBeNull();
   });

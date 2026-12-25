@@ -245,7 +245,7 @@ export class RenderService {
       await this.#store.createUpload({ id, accountId: account.id, ip, createdAt: now });
     });
     const expiresAt = now + LINK_MS;
-    const url = this.#storage.uploadUrl(uploadKey(id), { bytes, expiresAt });
+    const url = await this.#storage.uploadUrl(uploadKey(id), { bytes, expiresAt });
     this.#log('upload made', { id, accountId: account.id });
     return { id, url, expiresAt };
   }
