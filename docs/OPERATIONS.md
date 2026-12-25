@@ -86,6 +86,10 @@ The service and the worker write one line of JSON for each thing that happens, t
 Accounts, uploads, sign-ins and keys have lines when they are made or deleted, too. What happens during a request has its
 `requestId`, and the `accountId` if there is one. The answer has the same id as `x-request-id`.
 
+A worker on another machine also sends its lines to the service, which writes them to its own log with `from: "worker"`
+and the time over there as `loggedAt`. If the service can't be reached, up to 2,000 lines wait for it. When an answer gets
+lost, some lines come twice.
+
 Keys, cookies, signed links, addresses, and the names of files and songs are never logged, and a test looks for them. What
 a media tool says about a broken file can still quote a little of it.
 

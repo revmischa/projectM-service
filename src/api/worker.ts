@@ -6,8 +6,10 @@ import type { ReadableStream } from 'node:stream/web';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
+import { type Log, logLineSchema, withoutDetails } from '../log.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { ServiceError } from '../service/errors.ts';
+import { logForWorker, MOST_AT_ONCE } from '../service/log-sender.ts';
 import { MAX_FRAME_CHARS } from '../service/progress.ts';
 import {
   FAILURES,
@@ -55,6 +57,9 @@ export const renewSchema = z.strictObject({
     .optional(),
 });
 
+/** One more for what was lost. */
+export const logSchema = z.strictObject({ lines: z.array(logLineSchema).max(MOST_AT_ONCE + 1) });
+
 export interface WorkerRoutesOptions {
   queue: LocalQueue;
   store: Store;
@@ -62,6 +67,7 @@ export interface WorkerRoutesOptions {
   catalog: PresetCatalog;
   /** Shared with the worker. */
   token: string;
+  log: Log;
   now?: () => number;
 }
 
@@ -112,7 +118,7 @@ export function workerRoutes(
   options: WorkerRoutesOptions,
   worker = new RemoteWorker(options.store),
 ) {
-  const { queue, store, storage, catalog, token, now = Date.now } = options;
+  const { queue, store, storage, catalog, token, log, now = Date.now } = options;
   const isWorker = hasToken(token);
   const app = new Hono();
 
@@ -200,6 +206,12 @@ export function workerRoutes(
   app.post('/worker/renders/:id/fail', limit, async (c) => {
     const { owner, code } = await read(c, failSchema);
     return c.json({ mine: await queue.fail(id(c), owner, code) });
+  });
+  app.post('/worker/log', limit, async (c) => {
+    const { lines } = await read(c, logSchema);
+    // They have nothing to do with this request.
+    withoutDetails(() => logForWorker(log, lines));
+    return c.json({});
   });
   app.get('/worker/renders/:id/upload', async (c) => {
     const path = storage.path(uploadKey((await owned(c)).uploadId));
