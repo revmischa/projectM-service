@@ -81,8 +81,8 @@ for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of
   await ffmpeg('-i', `/from/${audio}`, '-vn', '-b:a', '256k', `/to/${id}.mp3`);
   await ffmpeg(
     ...['-i', `/from/${video}`, '-vf', 'scale=1920:1080:flags=lanczos,format=yuv420p'],
-    // Small enough to start at once on most connections.
-    ...['-c:v', 'libx264', '-preset', 'slow', '-crf', '24', '-maxrate', '9M', '-bufsize', '18M'],
+    // Visuals can change every pixel in every frame, and turn into blocks at the usual rates.
+    ...['-c:v', 'libx264', '-preset', 'slow', '-crf', '23', '-maxrate', '32M', '-bufsize', '64M'],
     ...['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', `/to/${id}.mp4`],
   );
   const still = ['-ss', String(posterSeconds), '-i', `/to/${id}.mp4`, '-frames:v', '1'];
