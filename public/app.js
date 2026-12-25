@@ -1016,7 +1016,15 @@ $('use-google').onclick = () =>
 $('after-key').onclick = () => run($('after-key'), finishDialog);
 $('replace-key').onclick = () =>
   run($('replace-key'), async () => {
-    const { apiKey } = await confirmed((change) => change('POST', '/v1/session/key?replace=true'));
+    const { apiKey } = await confirmed((change) =>
+      change('POST', '/v1/session/key?replace=true').catch((error) => {
+        if (error.refused !== undefined) throw error;
+        // It may have worked, and then nobody has seen the new key.
+        throw new Error(
+          'We got no answer, so the old key may have stopped working. Replace it again to get a new one',
+        );
+      }),
+    );
     $('dialog-key').value = apiKey;
     await showAccount();
   });
@@ -1043,6 +1051,7 @@ for (const button of document.querySelectorAll('.delete-all')) {
     }
     run(button, async () => {
       await confirmed((change) => change('DELETE', '/v1/account'));
+      let message = '';
       // Those from before are part of everything.
       if (!$('earlier').hidden) {
         try {
@@ -1052,6 +1061,8 @@ for (const button of document.querySelectorAll('.delete-all')) {
         } catch (error) {
           // Another tab has opened an account since, which now offers to move them.
           if (error.code !== 'other_account') throw error;
+          message =
+            'The account was deleted, but the older ones were not, since another tab has opened an account';
         }
       } else write('oldKeys', null);
       songNames = {};
@@ -1059,6 +1070,7 @@ for (const button of document.querySelectorAll('.delete-all')) {
       tabs.postMessage('changed');
       await begin();
       $('account-dialog').close();
+      show(message);
     });
   };
 }

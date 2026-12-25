@@ -379,13 +379,14 @@ describe('an account without a sign-in', () => {
     expect(h.signIn.signIns(account)).toHaveLength(1);
   });
 
-  it('is closed to others when its key is revoked', async () => {
+  it.each(['revoked', 'replaced'])('is closed to others when its key is %s', async (how) => {
     const { apiKey } = h.service.createAccount(IP);
     const [owner, other] = [browser(), browser()];
     for (const one of [owner, other]) {
       one.token = h.signIn.exchangeKeys(undefined, [apiKey]).token;
     }
-    h.signIn.revokeKey(owner.token);
+    if (how === 'revoked') h.signIn.revokeKey(owner.token);
+    else h.signIn.createKey(owner.token, { replace: true });
     expect(h.signIn.account(other.token)).toBeUndefined();
     expect(owner.account()).toBeDefined();
   });

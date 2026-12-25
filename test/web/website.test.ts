@@ -627,6 +627,43 @@ it('keeps the old key when someone does not confirm a new one', async () => {
   await button('Replace key').click();
   await page.getByText('No passkey was used').waitFor();
   expect(h.service.authenticate(old).id).toBe(await accountId());
+
+  // The answer gets lost.
+  h.clock.now -= 11 * 60 * 1000;
+  await page.route('**/v1/session/key?replace=true', async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
+  await button('Replace key').click();
+  await page.getByText('the old key may have stopped working').waitFor();
+  expect(() => h.service.authenticate(old)).toThrow('Unknown');
+  await page.unroute('**/v1/session/key?replace=true');
+  await button('Replace key').click();
+  await page.getByText('The old key has stopped working').waitFor();
+  const key = await page.locator('#dialog-key').inputValue();
+  expect(h.service.authenticate(key).id).toBe(await accountId());
+});
+
+it('says that older accounts stay when another tab opens one during the deletion', async () => {
+  const [shown, old, other] = [1, 2, 3].map(() => h.service.createAccount('192.0.2.1'));
+  if (!shown || !old || !other) throw new Error('No accounts');
+  await page.evaluate(`localStorage.setItem('apiKey', '${shown.apiKey}');
+    localStorage.setItem('oldKeys', '["${old.apiKey}"]')`);
+  await page.reload();
+  await page.locator('#earlier').waitFor();
+  await page.route('**/v1/session/exchange', async (route) => {
+    const value = h.signIn.exchangeKeys(undefined, [other.apiKey]).token ?? '';
+    await page.context().addCookies([{ name: 'session', value, url }]);
+    await route.continue({ headers: { ...route.request().headers(), cookie: `session=${value}` } });
+  });
+  await page.getByText('Your data').click();
+  const footer = page.locator('footer');
+  await footer.getByRole('button', { name: 'Delete everything' }).click();
+  await footer.getByRole('button', { name: 'Really delete' }).click();
+  await page.getByText('but the older ones were not').waitFor();
+  const closed = [shown, old, other].map(({ account }) => h.store.isClosed(account.id));
+  expect(closed).toEqual([true, false, false]);
+  expect(await page.locator('#earlier').isVisible()).toBe(true);
 });
 
 it('forgets what someone went to Google for when they come back without it', async () => {
