@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { loadCatalog } from '../src/presets/pack.ts';
 import { DockerSandbox } from '../src/render/sandbox.ts';
+import { mainPlaylist, STREAMS, streamArgs, streamName } from '../src/render/streams.ts';
 
 const [listFile, outDir = 'data/samples'] = process.argv.slice(2);
 if (!listFile) {
@@ -12,7 +13,12 @@ if (!listFile) {
   process.exit(2);
 }
 
-const FILE_TYPES = ['.mp3', '.webm', '.mp4', '.jpg'];
+const FILE_ENDINGS = [
+  ...['.mp3', '.jpg', '.m3u8'],
+  ...STREAMS.flatMap((stream) => ['.m3u8', '.mp4'].map((type) => streamName('', stream) + type)),
+  // From before there were several qualities.
+  ...['.webm', '.mp4'],
+];
 
 const listSchema = z.strictObject({
   by: z.strictObject({ name: z.string(), url: z.url({ protocol: /^https$/ }).optional() }),
@@ -41,12 +47,15 @@ async function checkReplaceable() {
     throw error;
   });
   if (files.length === 0) return;
-  const oldSchema = z.object({ by: z.object({}), samples: z.array(z.object({ id: z.string() })) });
+  const oldSample = z.object({ id: z.string(), video: z.string().optional() });
+  const oldSchema = z.object({ by: z.object({}), samples: z.array(oldSample) });
   const index = await readFile(join(out, 'index.json'), 'utf8').catch(() => 'null');
   const old = oldSchema.safeParse(JSON.parse(index)).data?.samples;
   const ours = new Set([
     'index.json',
-    ...(old ?? []).flatMap(({ id }) => FILE_TYPES.map((t) => id + t)),
+    ...(old ?? []).flatMap(({ id, video = id }) =>
+      FILE_ENDINGS.flatMap((ending) => [id + ending, video + ending]),
+    ),
   ]);
   const other = old ? files.find((file) => !ours.has(file)) : files[0];
   if (other) throw new Error(`${out} has other files in it, such as ${other}. Pick another folder`);
@@ -71,46 +80,29 @@ async function ffmpeg(...args: string[]) {
       { host: from, container: '/from', writable: false },
       { host: work, container: '/to', writable: true },
     ],
-    // AV1 takes a while: many minutes for a long song.
+    // 4K takes a while: many minutes for a long song.
     timeoutMs: 2 * 60 * 60_000,
   });
   if (exitCode !== 0) throw new Error(stderr);
 }
 
+// Browsers keep playlists for a while, and an old one would point to the wrong places in a new video.
+const version = Date.now().toString(36);
 const list = [];
 for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of samples) {
   await ffmpeg('-i', `/from/${audio}`, '-vn', '-b:a', '256k', `/to/${id}.mp3`);
-  const small = [
-    '-threads',
-    '8',
-    '-i',
-    `/from/${video}`,
-    '-vf',
-    'scale=1920:1080:flags=lanczos,format=yuv420p',
-  ];
-  // Smaller than H.264, by about half for most songs. The limit is what level 4.1 allows, which the page
-  // tells browsers to expect.
-  await ffmpeg(
-    ...[...small, '-c:v', 'libsvtav1', '-preset', '8', '-crf', '46', '-g', '300'],
-    ...['-maxrate', '20M', '-bufsize', '40M'],
-    // Or it starts over 500 threads on a large machine, which the sandbox doesn't allow, and hangs.
-    ...['-svtav1-params', 'lp=4'],
-    ...['-c:a', 'libopus', '-b:a', '160k', `/to/${id}.webm`],
-  );
-  // For the others. Visuals can change every pixel in every frame, and turn into blocks at the usual rates.
-  await ffmpeg(
-    ...[...small, '-c:v', 'libx264', '-preset', 'slower', '-crf', '23'],
-    ...['-maxrate', '16M', '-bufsize', '32M'],
-    ...['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', `/to/${id}.mp4`],
-  );
-  const still = ['-ss', String(posterSeconds), '-i', `/to/${id}.mp4`, '-frames:v', '1'];
+  const name = `${id}-${version}`;
+  for (const stream of STREAMS) await ffmpeg(...streamArgs(`/from/${video}`, '/to', name, stream));
+  const playlists = STREAMS.map((s) => readFile(join(work, `${streamName(name, s)}.m3u8`), 'utf8'));
+  await writeFile(join(work, `${name}.m3u8`), mainPlaylist(name, await Promise.all(playlists)));
+  const still = ['-ss', String(posterSeconds), '-i', `/from/${video}`, '-frames:v', '1'];
   await ffmpeg(...still, '-vf', 'scale=1280:-2', '-q:v', '4', `/to/${id}.jpg`);
   const shown = presets.map((preset, i) => {
     const { name } = catalog.get(preset) ?? {};
     if (!name) throw new Error(`${id} shows ${preset}, which isn't in the catalog`);
     return { id: preset, name, startSeconds: i * presetSeconds };
   });
-  list.push({ id, title, presets: shown });
+  list.push({ id, title, video: name, presets: shown });
   console.log(title);
 }
 

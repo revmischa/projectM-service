@@ -1310,24 +1310,27 @@ addEventListener('drop', (event) => {
 
 const samplePresets = [];
 let sample;
+let load;
 
+/** With its picture, and a button in place of the controls until someone plays it. */
 function showSample(chosen) {
   sample = chosen;
   samplePresets.splice(0, Infinity, ...chosen.presets);
-  const video = $('sample');
-  video.poster = `/samples/${chosen.id}.jpg`;
-  // The browser takes the first one it can play.
-  video.replaceChildren(
-    el('source', {
-      src: `/samples/${chosen.id}.webm`,
-      type: 'video/webm; codecs="av01.0.09M.08, opus"',
-    }),
-    el('source', { src: `/samples/${chosen.id}.mp4`, type: 'video/mp4' }),
-  );
-  video.load();
+  $('sample').poster = `/samples/${chosen.id}.jpg`;
   for (const button of $('sample-names').children) {
     button.setAttribute('aria-pressed', button.value === chosen.id);
   }
+}
+
+function canPlaySample(isReady) {
+  $('sample').controls = !isReady;
+  $('play-sample').hidden = !isReady;
+}
+
+function playSample() {
+  $('sample-problem').hidden = true;
+  canPlaySample(false);
+  load(`/samples/${sample.video}.m3u8`);
 }
 
 /** Puts it where a file from the computer goes, so the rest works the same. */
@@ -1342,7 +1345,7 @@ async function useSample({ id, title }) {
 }
 
 async function showSamples() {
-  const response = await fetch('/samples/index.json').catch(() => null);
+  const response = await fetch('/samples/index.json', { cache: 'no-cache' }).catch(() => null);
   if (!response?.ok) return;
   const { by, samples } = await response.json();
   if (samples.length === 0) return;
@@ -1351,17 +1354,24 @@ async function showSamples() {
       const button = el('button', { type: 'button', value: one.id, textContent: one.title });
       button.onclick = () => {
         showSample(one);
-        $('sample')
-          .play()
-          .catch(() => {});
+        playSample();
       };
       return button;
     }),
   );
   const artist = by.url ? el('a', { href: by.url, textContent: by.name }) : by.name;
   $('sample-credit').replaceChildren('Music by ', artist, '. ');
-  const video = el('video', { id: 'sample', controls: true, playsInline: true, preload: 'none' });
-  $('sample-player').replaceChildren(video);
+  const video = el('video', { id: 'sample', playsInline: true });
+  $('play-sample').before(video);
+  const { createPlayer } = await import('/player.js');
+  load = await createPlayer(video, () => {
+    $('sample-problem').hidden = false;
+    canPlaySample(true);
+  });
+  $('play-sample').onclick = () => {
+    playSample();
+    video.focus();
+  };
   showSample(samples[0]);
   follow(video, samplePresets);
   $('samples').hidden = false;

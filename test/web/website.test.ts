@@ -235,7 +235,7 @@ it('shows more presets while scrolling, shuffles them and adds random ones', asy
 it('offers songs of ours to those without one', async () => {
   const dir = join(h.dir, 'samples');
   await mkdir(dir);
-  const sample = (id: string) => ({ id, title: `Song ${id}`, presets: [] });
+  const sample = (id: string) => ({ id, title: `Song ${id}`, video: `${id}-1`, presets: [] });
   const list = {
     by: { name: 'A Band', url: 'https://example.com' },
     samples: ['a', 'b'].map(sample),
@@ -245,15 +245,26 @@ it('offers songs of ours to those without one', async () => {
   await page.reload();
   await page.getByRole('link', { name: 'A Band' }).waitFor();
   await page.getByRole('button', { name: /^No song at hand/ }).waitFor();
-  const paused = () =>
-    page.locator('#sample').evaluate((video) => 'paused' in video && video.paused);
-  expect(await paused()).toBe(true);
+  // The player is given a list of qualities. Nothing is loaded before someone plays it.
+  const main = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.64001f,mp4a.40.2"\n';
+  const one = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI="b-1-720.mp4"\n#EXTINF:4,\n';
+  await writeFile(join(dir, 'b-1.m3u8'), `${main}b-1-720.m3u8\n`);
+  await writeFile(join(dir, 'b-1-720.m3u8'), `${one}b-1-720.mp4\n#EXT-X-ENDLIST\n`);
+  const asked: string[] = [];
+  page.on('request', (request) => asked.push(new URL(request.url()).pathname));
+  await page.reload();
+  const play = page.getByRole('button', { name: 'Play', exact: true });
+  await play.waitFor();
+  const parts = () => asked.filter((path) => /^\/samples\/.*(m3u8|mp4)$/.test(path));
+  expect(parts()).toEqual([]);
   await page.getByRole('button', { name: 'Song b', exact: true }).click();
-  expect(await paused()).toBe(false);
-  const sources = await page
-    .locator('#sample source')
-    .evaluateAll((all) => all.map((one) => one.getAttribute('src')));
-  expect(sources).toEqual(['/samples/b.webm', '/samples/b.mp4']);
+  await play.waitFor({ state: 'hidden' });
+  await expect.poll(parts).toContain('/samples/b-1-720.mp4');
+  // It isn't there, so it says so, and playing tries again.
+  await page.getByText("We can't play this right now").waitFor({ timeout: 15_000 });
+  const tried = parts().length;
+  await play.click();
+  await expect.poll(() => parts().length).toBeGreaterThan(tried);
   const use = async () => {
     await button('Use this song').click();
     await page.locator('#file-name', { hasText: 'Song b.mp3' }).waitFor();
@@ -1388,6 +1399,8 @@ it('keeps the picture behind the page until the next one is there', async () => 
   await expect.poll(() => name.textContent()).not.toBe('');
   const shown = () =>
     page.evaluate("['stage-loop', 'example'].map((id) => document.getElementById(id).src)");
+  // The loop comes after its name.
+  await expect.poll(shown).toEqual([expect.stringMatching(/^blob:/), expect.anything()]);
   const [before, title] = [await shown(), await name.textContent()];
   const refused: string[] = [];
   await page.route('**/backdrop/*', (route) => {
