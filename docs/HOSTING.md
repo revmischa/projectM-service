@@ -145,7 +145,7 @@ rules. So the functions in `infra/edge/` set the headers and the caching.
 
 | Part                                                                                  | Where                                                           | A month              |
 | ------------------------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------- |
-| Behaviors `/v1/*` and `/mcp` to the public Web Function, `/v1/back/*` to a second one | `orderedCacheBehaviors` and a second origin in `infra/stack.ts` | $2.90 to $5.80, idle |
+| Behaviors `/v1/*` and `/mcp` to the public Web Function, `/v1/back/*` to a second one | `orderedCacheBehaviors` and a second origin in `infra/stack.ts` | $0 to $11.60, idle   |
 | A behavior for `/v1/presets/*/source.milk` to S3                                      | before `/v1/*`                                                  | $0.00                |
 | A limit on requests per address                                                       | a rate-based rule in `Firewall`                                 | in the plan          |
 | What turns the public function off                                                    | A small function on a schedule, which looks at its use          | $0.10                |
@@ -155,9 +155,9 @@ An environment with 2 vCPUs and 2 GB that is busy all day costs $5.42 **a day**,
 [Lambda's prices](https://aws.amazon.com/lambda/pricing/): $0.0000276944 per vCPU-second and $0.0000036667 per GB-second. The
 lowest maximum that can be set is two of them. Together they are $10.84 a day, or about $325 a month if nothing stops them.
 
-That is a maximum, and not how many always run. If AWS keeps two up, the function costs about $5.80 a month without any
-traffic, and otherwise $2.90. It costs next to nothing if it can sleep, see the [plan](PLAN.md#hosting). This has to be
-measured on `dev`.
+That is a maximum, and not how many always run. Without any traffic, each environment that stays up costs about $2.90 a
+month. If AWS keeps two up for each of the two functions, that is $11.60. It is next to nothing if they can sleep. This has
+to be measured on `dev`, see the [plan](PLAN.md#hosting) for what follows from it.
 
 **Conditions before the API goes live:**
 

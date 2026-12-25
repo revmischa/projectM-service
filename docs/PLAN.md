@@ -74,7 +74,8 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   counts something and then adds to it has to change a row that both have in common, or lock what it read with
   `SELECT ... FOR UPDATE`. A transaction may run more than once, so nothing in it reaches outside the database. It can
   change 3,000 rows at most, so cleaning up goes in batches.
-- **S3**: a signed URL is only good for one key and one size. Old files go by themselves with lifecycle rules. One request can
+- **S3**: a signed URL is only good for one key and one size. The hourly clean-up deletes files whose time is up. A lifecycle rule is
+  only the safety net, and set longer than any video is kept. One request can
   send 5 GB, and the longest video in 4K may have 9 GB, so videos go up in parts, and parts of an upload that never finished are
   deleted by a rule as well.
 - **Locally** and in tests, [PGlite](https://pglite.dev) stands in for DSQL and a folder for S3, so it still runs without an account.
@@ -107,8 +108,11 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   and free videos stop. At the limit, about $1 at first, the `rateLimit` of the public function goes to 0, and it answers 503.
   It comes back by itself the next day, with the same limit. The page, the samples, webhooks and videos in the making go on
   in the meantime. New links to finished videos have to wait. Both limits go up as sales come in, not before. The back
-  function only answers to the worker's token and Stripe's signature, and has an alarm of its own, which sends an email first.
+  function only answers to the worker's token and Stripe's signature, but others can still wake it. It has a higher limit of its
+  own, $3 a day at first, with an email at half of it. At the limit it goes to 0 too, and finished videos and
+  webhooks wait as in the table below.
 - **A small function looks at the use every five minutes** and does this. It runs on a schedule and needs neither of the other two.
+  An alarm goes off when it fails or doesn't run, since without it there is no limit.
   The numbers are a few minutes old by then, so $1 is where it starts to act and not the most a day can cost.
 - **The worker is told, and doesn't ask.** Today it asks the website for work every 5 seconds. Then the function never
   sleeps, and that would be half of the million requests. Instead, the API puts a message into an SQS queue after a video
@@ -123,6 +127,9 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **What has to be measured** on the first stage: how long the function stays up after the last request, since its memory is
   paid for until then, and how long the first request after that waits. AWS gives no number for either. If ten minutes aren't
   enough for it to stop, looking every ten minutes saves nothing and has to become rarer.
+- **Whether AWS keeps a second environment up** gets measured as well. Its docs name no minimum. With two for each function that never
+  sleep, the functions cost $11.60 a month and everything about $16, which is too much. Then there is one function for both
+  until videos sell, and a rush can turn that off.
 - **A real cluster** before anyone uses it: the tests of races run on it, since conflicts only show at the end of a transaction there
   and nobody waits for a lock. 20 tries may be too few for what all renders share. Backing up and restoring too. What it costs to
   save a picture of each video every five seconds also gets measured. If it's too much, the pictures go to S3.
@@ -155,7 +162,8 @@ copy are there already. The rest is to be built.
 
 - **Each claim has a file of its own**: render, worker and attempt are in its name. Finishing a video saves that name in the same
   change that checks who has the render, and links go by the saved name. So a signed URL that is still good can't replace a
-  finished video, and nothing has to be renamed, which S3 can't do. A rule deletes what nobody finished.
+  finished video, and nothing has to be renamed, which S3 can't do. The hourly
+  clean-up deletes what no render names, once it is older than a claim can last. A lifecycle rule can't tell the two apart.
 - **What notices trouble doesn't depend on what it watches.** Credits back after a day, calling for Fargate and the limits run in the
   small scheduled function, and emails come from AWS's alarms.
 - **Releases** go to the first stage, then to the real one. A migration only adds, and what is no longer used goes one release
