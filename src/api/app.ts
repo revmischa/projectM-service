@@ -10,8 +10,10 @@ import type { RenderService } from '../service/service.ts';
 import type { SignIn } from '../service/sign-in.ts';
 import type { Account } from '../service/store.ts';
 import { requestLimit } from './client.ts';
+import { type DownloadEnv, Downloads } from './downloads.ts';
 import { llmsTxt } from './llms.ts';
 import { handleMcp } from './mcp.ts';
+import { HangUp, hangUp, limitRequests, type RequestLimitOptions } from './requests.ts';
 import {
   accountSchema,
   checkoutSchema,
@@ -38,22 +40,22 @@ import {
   sessionCookie,
 } from './session.ts';
 
-export interface AppOptions {
+export interface AppOptions extends RequestLimitOptions {
   service: RenderService;
   signIn: SignIn;
   /** Left out if nothing is for sale. */
   payments?: Payments;
-  /** Tells callers apart for the limits. */
-  clientIp: (c: Context) => string;
   log: (message: string, details: Record<string, unknown>) => void;
   requestsPerMinute?: number;
+  /** Counts everything that is sent. By default there is only a limit on copies of a video. */
+  downloads?: Downloads;
 }
 
-/** Enough for a page that polls five videos and searches presets at the same time. */
-const REQUESTS_PER_MINUTE = 600;
+/** To the API. Enough for a page that polls five videos and searches presets at the same time. */
+const CALLS_PER_MINUTE = 600;
 
 /** `session` is only there for the website, which has a cookie instead of a key. */
-type Env = { Variables: { account: Account; session?: string | undefined } };
+type Env = DownloadEnv & { Variables: { account: Account; session?: string | undefined } };
 
 const json = <T extends z.ZodType>(schema: T, description: string) => ({
   content: { 'application/json': { schema } },
@@ -194,12 +196,13 @@ const routes = {
 
 export function createApp(options: AppOptions) {
   const { service, signIn, payments, clientIp, log, requestsPerMinute } = options;
-  const countRequest = requestLimit(requestsPerMinute ?? REQUESTS_PER_MINUTE);
+  const countRequest = requestLimit(requestsPerMinute ?? CALLS_PER_MINUTE, options.now);
   const app = new OpenAPIHono<Env>({
     defaultHook: (result) => {
       if (!result.success) throw new ServiceError('invalid_request', z.prettifyError(result.error));
     },
   });
+  app.use(limitRequests(options));
   app.use(
     secureHeaders({
       crossOriginResourcePolicy: 'same-origin',
@@ -212,6 +215,7 @@ export function createApp(options: AppOptions) {
       },
     }),
   );
+  app.use((options.downloads ?? new Downloads()).middleware(clientIp));
   // Hono answers HEAD with the GET handler and forgets the body, which would leave its file open.
   app.use(async (c, next) => {
     await next();
@@ -237,6 +241,7 @@ export function createApp(options: AppOptions) {
   app.use('/mcp', limit);
   app.use('/webhooks/*', limit);
   app.onError((error, c) => {
+    if (error instanceof HangUp) return hangUp(c);
     if (error instanceof ServiceError) {
       const { code, message, details, status } = error;
       return c.json({ error: { code, message, ...(details ? { details } : {}) } }, status);
@@ -359,6 +364,8 @@ export function createApp(options: AppOptions) {
   app.post('/webhooks/payments', async (c) => {
     const signature = c.req.header('stripe-signature') ?? '';
     const event = payments?.readWebhook(await c.req.text(), signature);
+    // It throws if the signature is wrong.
+    if (payments) c.set('isExempt', true);
     if (event) log('payment', { ...event, applied: service.handlePayment(event) });
     return c.body(null, 204);
   });
