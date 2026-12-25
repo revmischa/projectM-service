@@ -8,6 +8,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { ServiceError } from '../service/errors.ts';
+import { MAX_FRAME_CHARS } from '../service/progress.ts';
 import {
   FAILURES,
   type FailureCode,
@@ -44,6 +45,15 @@ export const failSchema = z.strictObject({
   code: z.enum(Object.keys(FAILURES) as [FailureCode, ...FailureCode[]]),
 });
 const onlyOwner = z.strictObject({ owner: ownerSchema });
+export const renewSchema = z.strictObject({
+  owner: ownerSchema,
+  progress: z
+    .strictObject({
+      seconds: z.number().nonnegative(),
+      frame: z.base64().max(MAX_FRAME_CHARS).optional(),
+    })
+    .optional(),
+});
 
 export interface WorkerRoutesOptions {
   queue: LocalQueue;
@@ -146,8 +156,8 @@ export function workerRoutes(
   });
   app.get('/worker/owners', async (c) => c.json({ owners: await queue.activeOwners() }));
   app.post('/worker/renders/:id/renew', limit, async (c) => {
-    const { owner } = await read(c, onlyOwner);
-    return c.json({ mine: await queue.renew(id(c), owner, { maxMs: MAX_RENDER_MS }) });
+    const { owner, progress } = await read(c, renewSchema);
+    return c.json({ mine: await queue.renew(id(c), owner, progress, { maxMs: MAX_RENDER_MS }) });
   });
   app.post('/worker/renders/:id/tries', limit, async (c) => {
     const { owner, tryId, ...chosen } = await read(c, trySchema);

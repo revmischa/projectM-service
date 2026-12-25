@@ -282,6 +282,68 @@ it('offers songs of ours to those without one', async () => {
   problems.splice(0, Infinity, ...problems.filter((problem) => !problem.includes('404')));
 });
 
+it('shows how far a video is, and says when it is done', async () => {
+  await page.addInitScript(`
+    window.told = [];
+    window.Notification = class {
+      static permission = 'default';
+      static async requestPermission() { return (this.permission = 'granted'); }
+      constructor(title, { body }) { window.told.push(title + ': ' + body); }
+    };
+    let isHidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => isHidden });
+    window.look = (away) => {
+      isHidden = away;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+  `);
+  await page.reload();
+  // One pixel.
+  const jpeg = Buffer.from(
+    String(
+      await page.evaluate(`(() => {
+      const canvas = document.createElement('canvas');
+      return canvas.toDataURL('image/jpeg').split(',')[1];
+    })()`),
+    ),
+    'base64',
+  );
+  const steps = [30, 60].map((seconds) => ({ seconds, seen: Promise.withResolvers<void>() }));
+  h.renderer.during = async ({ onProgress }) => {
+    const framePath = join(h.dir, 'frame.jpg');
+    await writeFile(framePath, jpeg);
+    for (const { seconds, seen } of steps) {
+      h.clock.now += 20_000;
+      await onProgress?.({ seconds, durationSeconds: 90, framePath });
+      await seen.promise;
+    }
+  };
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  const card = videos().first();
+  const bar = card.getByRole('progressbar', { name: 'How much of the video is made' });
+  const made = async () => Number(await bar.getAttribute('value'));
+  await expect.poll(made).toBeGreaterThan(0.33);
+  await card.getByText(/^3\d%. About .* left$/).waitFor();
+  await expect.poll(() => page.title()).toMatch(/^3\d% - /);
+  await card.locator('.frame img').waitFor();
+  // It moves on before the server says anything new.
+  const before = await made();
+  await expect.poll(made).toBeGreaterThan(before);
+  await button("Tell me when it's done").click();
+  await card.getByText("We'll tell you").waitFor();
+  steps[0]?.seen.resolve();
+  await expect.poll(made).toBeGreaterThan(0.66);
+  await expect.poll(() => card.locator('.frame img').count()).toBe(1);
+  await page.evaluate('look(true)');
+  steps[1]?.seen.resolve();
+  await card.locator('video').waitFor();
+  await expect.poll(() => page.evaluate('told')).toEqual([`Your video is done: ${song.name}`]);
+  await expect.poll(() => page.title()).toMatch(/^Done - /);
+  await page.evaluate('look(false)');
+  expect(await page.title()).not.toContain('Done');
+});
+
 it('shows samples and nothing to upload before it opens', async () => {
   const dir = join(h.dir, 'samples');
   await mkdir(dir);

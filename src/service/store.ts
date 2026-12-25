@@ -67,6 +67,7 @@ export interface Passkey {
   transports: string[];
 }
 
+import type { Finished, Progress, Unfinished } from './progress.ts';
 /** A way into an account. The id is the passkey's, or the provider's name. */
 export interface SignInMethod {
   id: string;
@@ -1016,6 +1017,80 @@ export class Store {
     return (await this.#run(sql, leaseUntil, id, owner, claimedAfter)) > 0;
   }
 
+  /** Returns whether the owner still has it. A frame stays until there is another one. */
+  async saveProgress(
+    id: string,
+    owner: string,
+    { seconds, frame }: Progress,
+    now: number,
+  ): Promise<boolean> {
+    return this.transaction(async () => {
+      if (!(await this.renderOf(id, owner))) return false;
+      const sql = `INSERT INTO progress (render_id, seconds, said_at, frame) VALUES (?, ?, ?, ?)
+        ON CONFLICT (render_id) DO UPDATE SET seconds = excluded.seconds,
+          said_at = excluded.said_at, frame = coalesce(excluded.frame, progress.frame)`;
+      await this.#run(sql, id, seconds, now, frame ?? null);
+      return true;
+    });
+  }
+
+  /** How far it is, in seconds of the video. Null before the first frame. */
+  async madeSeconds(id: string): Promise<number | null> {
+    const row = await this.#get('SELECT seconds FROM progress WHERE render_id = ?', id);
+    return row ? Number(row.seconds) : null;
+  }
+
+  /** In base64. */
+  async frame(id: string): Promise<string | null> {
+    const row = await this.#get('SELECT frame FROM progress WHERE render_id = ?', id);
+    return row?.frame == null ? null : String(row.frame);
+  }
+
+  async forgetProgress(): Promise<void> {
+    const isOver = "render_id IN (SELECT id FROM renders WHERE status != 'rendering')";
+    await this.#inParts('DELETE FROM progress', 'render_id', isOver);
+  }
+
+  /** For guessing how long the queue takes. */
+  async unfinishedWithProgress(): Promise<Unfinished[]> {
+    const rows = await this.#all(
+      `SELECT renders.id, spec, credits, created_at, duration_seconds, status, seconds, said_at,
+         (SELECT max(started_at) FROM render_tries WHERE render_id = renders.id) AS started_at
+       FROM renders LEFT JOIN progress ON render_id = renders.id
+       WHERE status IN ('queued', 'rendering')`,
+    );
+    const number = (value: Value | undefined) => (value == null ? null : Number(value));
+    return rows.map((row) => ({
+      ...{
+        id: String(row.id),
+        spec: JSON.parse(String(row.spec)),
+        isPaid: Number(row.credits) > 0,
+      },
+      ...{ createdAt: Number(row.created_at), durationSeconds: number(row.duration_seconds) },
+      rendering:
+        row.status === 'rendering'
+          ? {
+              startedAt: number(row.started_at),
+              seconds: Number(row.seconds ?? 0),
+              saidAt: number(row.said_at),
+            }
+          : null,
+    }));
+  }
+
+  /** The latest few that worked. */
+  async latestFinished(): Promise<Finished[]> {
+    const rows = await this.#all(
+      `SELECT spec, duration_seconds, finished_at - claimed_at AS took FROM renders
+       WHERE status = 'done' AND duration_seconds > 0 ORDER BY created_at DESC LIMIT 30`,
+    );
+    return rows.map((row) => ({
+      spec: JSON.parse(String(row.spec)),
+      durationSeconds: Number(row.duration_seconds),
+      tookMs: Number(row.took),
+    }));
+  }
+
   async hasTry(id: string, tryId: string): Promise<boolean> {
     return (await this.#count('render_tries WHERE id = ? AND render_id = ?', tryId, id)) > 0;
   }
@@ -1033,6 +1108,7 @@ export class Store {
       if (!(await this.#updateOwned(id, owner, set, JSON.stringify(presets), durationSeconds))) {
         return false;
       }
+      await this.#run('DELETE FROM progress WHERE render_id = ?', id);
       const sql = 'INSERT INTO render_tries (id, render_id, started_at) VALUES (?, ?, ?)';
       await this.#run(sql, tryId, id, now);
       return true;

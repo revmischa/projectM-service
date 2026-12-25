@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,6 +70,29 @@ describe.concurrent('renderVideo', () => {
       expect(colors).toEqual(['green', 'blue', 'red']);
     },
   );
+
+  it('reports how far it is, with a frame of that part', async () => {
+    const seen: { seconds: number; frame: Buffer }[] = [];
+    await renderVideo(sandbox, {
+      ...{ audioPath: audio, outputPath: join(dir, 'progress.mp4'), maxDurationSeconds: 60 },
+      choosePresets: () => [preset('green'), preset('blue'), preset('red')],
+      // Slow enough to see more than one step.
+      spec: { ...spec, quality: '1080p', fps: 60 },
+      onProgress: ({ seconds, durationSeconds, framePath }) => {
+        expect(durationSeconds).toBeCloseTo(9, 0);
+        seen.push({ seconds, frame: readFileSync(framePath) });
+      },
+    });
+    const seconds = seen.map((one) => one.seconds);
+    expect(seconds.length).toBeGreaterThan(0);
+    expect(seconds).toEqual([...new Set(seconds)].sort((a, b) => a - b));
+    for (const { frame } of seen) {
+      // Whole JPEGs, from the first marker to the last.
+      expect(frame.subarray(0, 2).toString('hex')).toBe('ffd8');
+      expect(frame.subarray(-2).toString('hex')).toBe('ffd9');
+      expect(frame.length).toBeLessThan(200_000);
+    }
+  });
 
   /** How much the brightness changes in a video of this sound, with a preset that shows the bass. */
   async function spreadOf(name: string, sound: string, reaction: 'normal' | 'strong') {

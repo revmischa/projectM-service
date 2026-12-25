@@ -60,6 +60,55 @@ describe('Worker', () => {
     expect(await h.worker.runOnce()).toBe(false);
   });
 
+  it('says how far it is, with a picture', async () => {
+    const renderId = await start();
+    expect(await h.service.progress(await fresh(renderId))).toEqual({ made: 0, secondsLeft: 120 });
+    const jpeg = Buffer.from('ffd8ff00ffd9', 'hex');
+    const framePath = join(h.dir, 'frame.jpg');
+    const seen: unknown[] = [];
+    h.renderer.during = async ({ onProgress }) => {
+      for (const [seconds, frame] of [
+        [30, jpeg],
+        [45, Buffer.from('<svg onload="alert(1)">')],
+        [60, Buffer.concat([jpeg, Buffer.alloc(200_000)])],
+      ] as const) {
+        h.clock.now += 10_000;
+        await writeFile(framePath, frame);
+        await onProgress?.({ seconds, durationSeconds: 90, framePath });
+        // Too soon after the one before.
+        await onProgress?.({ seconds: seconds + 1, durationSeconds: 90, framePath });
+        const progress = await h.service.progress(await fresh(renderId));
+        seen.push([progress, (await h.service.frame(h.account, renderId)).equals(jpeg)]);
+      }
+    };
+    await h.worker.runOnce();
+    const at = (seconds: number, left: number) => [
+      { made: seconds / 90, secondsLeft: left },
+      // What isn't a small JPEG doesn't replace the last one.
+      true,
+    ];
+    expect(seen).toEqual([at(30, 22), at(45, 22), at(60, 17)]);
+    const done = await fresh(renderId);
+    expect(await h.service.progress(done)).toBeNull();
+    await expect(h.service.frame(h.account, renderId)).rejects.toMatchObject({ code: 'not_found' });
+    await h.service.cleanUp();
+    expect(await h.store.frame(renderId)).toBeNull();
+  });
+
+  it('starts from zero with other presets', async () => {
+    const renderId = await start();
+    const made: unknown[] = [];
+    h.renderer.during = async ({ onProgress }) => {
+      made.push((await h.service.progress(await fresh(renderId)))?.made);
+      h.clock.now += 10_000;
+      await onProgress?.({ seconds: 45, durationSeconds: 90, framePath: '/nothing' });
+      made.push((await h.service.progress(await fresh(renderId)))?.made);
+      if (made.length === 2) throw new RenderError('bad_picture', 'mostly black');
+    };
+    await h.worker.runOnce();
+    expect(made).toEqual([0, 0.5, 0, 0.5]);
+  });
+
   it('repeats a short list', async () => {
     const renderId = await start(FREE_SPEC, { mode: 'list', ids: [id(4), id(2)], filter: {} });
     await h.worker.runOnce();

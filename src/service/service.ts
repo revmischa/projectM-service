@@ -6,6 +6,7 @@ import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
 import { ServiceError } from './errors.ts';
 import { isAtStoredLimit, limitsFor } from './network.ts';
+import { secondsLeft } from './progress.ts';
 import { newSeed, type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
 import { type Account, lockOf, type Render, type Store } from './store.ts';
 import {
@@ -389,6 +390,30 @@ export class RenderService {
     return render.status === 'queued' ? await this.#store.queuePosition(render) : null;
   }
 
+  /** How far one is that isn't done, and a guess at when it will be. */
+  async progress(render: Render): Promise<{ made: number; secondsLeft: number } | null> {
+    const { id, status, durationSeconds } = render;
+    if (status !== 'queued' && status !== 'rendering') return null;
+    const [unfinished, finished, seconds] = await Promise.all([
+      this.#store.unfinishedWithProgress(),
+      this.#store.latestFinished(),
+      status === 'rendering' ? this.#store.madeSeconds(id) : 0,
+    ]);
+    const left = secondsLeft(id, { unfinished, finished, now: this.#now() });
+    // It got done in the meantime.
+    if (left === null) return null;
+    const made = durationSeconds && seconds ? Math.min(1, seconds / durationSeconds) : 0;
+    return { made, secondsLeft: left };
+  }
+
+  /** The latest picture of a video that is being made, as a JPEG. */
+  async frame(account: Account, id: string): Promise<Buffer<ArrayBuffer>> {
+    const { status } = await this.getRender(account, id);
+    const frame = status === 'rendering' ? await this.#store.frame(id) : null;
+    if (!frame) throw new ServiceError('not_found', 'There is no picture of it at the moment');
+    return Buffer.from(frame, 'base64');
+  }
+
   /** A temporary link, or null if there is no video. */
   videoUrl({ id, status, expiresAt }: Render): string | null {
     const now = this.#now();
@@ -463,6 +488,7 @@ export class RenderService {
     await this.#store.finishClosing();
     await this.#store.forgetRequests(Math.floor(now / MINUTE_MS));
     await this.#store.forgetSessions(now);
+    await this.#store.forgetProgress();
     await this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS);
     await this.#store.forgetUnknownPayments(now - KEEP_UNKNOWN_PAYMENTS_MS);
     for (const id of await this.#store.expiredRenders(now)) {

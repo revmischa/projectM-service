@@ -5,6 +5,8 @@ type Argv = [string, ...string[]];
 /** Everything the plugin reads is 16-bit stereo at this rate. */
 const SAMPLE_RATE = 44_100;
 const KEYFRAME_SECONDS = 2;
+/** There is a frame to look at for each of these while the video is made. */
+export const FRAME_SECONDS = 2;
 
 /** Decodes the first audio stream of whatever was uploaded to a plain WAV. */
 export function normalizeArgv(input: string, output: string, maxSeconds: number): Argv {
@@ -36,6 +38,8 @@ export interface PipelineOptions {
   audio: string;
   presetDir: string;
   output: string;
+  /** Gets the latest few frames as small pictures, numbered from 0. */
+  frameDir: string;
   format: VideoFormat;
   /** Zero never switches. */
   presetSeconds: number;
@@ -83,9 +87,15 @@ export function renderArgv(options: PipelineOptions): Argv {
     `preset-duration=${options.presetSeconds}`,
     `soft-cut-duration=${softCut}`,
     'mesh-size=64,36',
-    ...`! video/x-raw,width=${width},height=${height},framerate=${fps}/1`.split(' '),
+    ...`! video/x-raw,width=${width},height=${height},framerate=${fps}/1 ! tee name=video`.split(
+      ' ',
+    ),
+    ...`video. ! videorate drop-only=true ! video/x-raw,framerate=1/${FRAME_SECONDS}`.split(' '),
+    ...`! ${smallQueue} ! videoscale ! video/x-raw,width=480,height=270 ! videoconvert`.split(' '),
+    ...`! jpegenc quality=80 ! multifilesink max-files=3 async=false`.split(' '),
+    `location=${options.frameDir}/%05d.jpg`,
     // One thread, the default, can't keep up with the GPU in 4K.
-    ...`! ${smallQueue} ! videoconvert n-threads=4 !`.split(' '),
+    ...`video. ! ${smallQueue} ! videoconvert n-threads=4 !`.split(' '),
     ...encoder(maxKbps, fps, options.gpu),
     ...'! h264parse ! mp4mux name=mux faststart=true'.split(' '),
     // Holds the whole video until the end. The default is in /tmp, which is small.

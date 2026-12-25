@@ -77,12 +77,15 @@ export async function harness(
     beforeDecoding: (): void | Promise<void> => {},
     /** Throw to fail a render. */
     before: (_attempt: number): void => {},
+    /** Can say how far it is. */
+    during: (_input: RenderInput): void | Promise<void> => {},
   };
   const render = async (input: RenderInput): Promise<RenderResult> => {
     const { durationSeconds } = renderer;
     await renderer.beforeDecoding();
     rendered.push({ presets: await input.choosePresets(durationSeconds), input });
     renderer.before(rendered.length);
+    await renderer.during(input);
     await writeFile(input.outputPath, `video of ${await readFile(input.audioPath, 'utf8')}`);
     if (renderer.videoBytes) await truncate(input.outputPath, renderer.videoBytes);
     return { durationSeconds, renderSeconds: 1 };
