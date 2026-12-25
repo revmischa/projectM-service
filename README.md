@@ -127,8 +127,9 @@ MAX_DOWNLOAD_GB_PER_DAY=50
 MAX_STORED_GB=40
 ```
 
-Uploads are refused when less than 5 GB of disk is free. One that no video is made from is deleted after
-two hours, the others after three days.
+Uploads are refused when less than 5 GB of disk is free, on top of what the video that is being made can
+still take. One that no video is made from is deleted after two hours, the others after three days. A video
+that might not fit on the disk is refunded before it is rendered. See [Disk space](docs/OPERATIONS.md#disk-space).
 
 ### Operating it
 

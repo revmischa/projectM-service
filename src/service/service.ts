@@ -19,6 +19,7 @@ import {
   KEEP_UPLOAD_MS,
   MAX_QUEUED,
   MAX_UPLOAD_BYTES,
+  NO_ROOM_PER_DAY,
   tierFor,
   UPLOADS_PER_DAY,
   UPLOADS_PER_DAY_PER_IP,
@@ -285,6 +286,9 @@ export class RenderService {
     }
     const noRoom = this.#budget.accountRefusal(accountId);
     if (noRoom) throw new ServiceError('rate_limited', noRoom);
+    if (this.#store.rendersWithoutRoom(accountId, since) >= NO_ROOM_PER_DAY) {
+      throw new ServiceError('busy', 'We have no room for your videos today. Try again tomorrow');
+    }
     const { maxActive } = tierFor(credits);
     if (this.#store.activeRenders(accountId) >= maxActive) {
       throw new ServiceError(

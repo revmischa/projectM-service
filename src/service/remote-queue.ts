@@ -9,6 +9,7 @@ import {
   type FailureCode,
   type Job,
   LimitReachedError,
+  NoRoomError,
   type Queue,
   RefusedError,
   UnreachableError,
@@ -17,7 +18,9 @@ import { selectionSchema } from './selection.ts';
 import { MAX_UPLOAD_BYTES } from './tiers.ts';
 
 /** Goes up when the two sides of `/worker` stop understanding each other. */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
+/** The status for a video that the service has no room for, "Insufficient Storage". */
+export const NO_ROOM = 507;
 /** For anything but files. */
 const ANSWER_MS = 30_000;
 const MAX_ANSWER_BYTES = 1024 * 1024;
@@ -34,7 +37,11 @@ const jobSchema = z.object({
 });
 const claimedSchema = z.object({ job: jobSchema.nullable(), tookOver: z.boolean() });
 const mineSchema = z.object({ mine: z.boolean() });
-const triedSchema = z.union([mineSchema, z.object({ limit: z.string() })]);
+const triedSchema = z.union([
+  mineSchema,
+  z.object({ limit: z.string() }),
+  z.object({ noRoom: z.literal(true) }),
+]);
 const ownersSchema = z.object({ owners: z.array(z.string()) });
 
 export interface RemoteQueueOptions {
@@ -80,6 +87,7 @@ export class RemoteQueue implements Queue {
     const body = { owner, tryId, ...chosen };
     const answer = await this.#post(`renders/${id}/tries`, body, triedSchema);
     if ('limit' in answer) throw new LimitReachedError(answer.limit);
+    if ('noRoom' in answer) throw new NoRoomError('The service has no room for this video');
     return answer.mine;
   }
 
@@ -154,10 +162,12 @@ export class RemoteQueue implements Queue {
       const stream = body ? Readable.fromWeb(body as ReadableStream) : Readable.from([]);
       if (response.ok) return await read(stream);
       const message = `The service answered ${status}: ${(await textOf(stream)).slice(0, 500)}`;
+      if (status === NO_ROOM) throw new NoRoomError(message);
       const passes = status >= 500 || status === 408 || status === 429;
       throw passes ? new UnreachableError(message) : new RefusedError(message);
     } catch (error) {
       if (error instanceof RefusedError || error instanceof UnreachableError) throw error;
+      if (error instanceof NoRoomError) throw error;
       // Our own disk, not the network.
       if ((error as NodeJS.ErrnoException).code === 'ENOSPC') throw error;
       throw new UnreachableError('Could not reach the service', { cause: error });

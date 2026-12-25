@@ -19,6 +19,8 @@ export const FREE_RENDERS_PER_DAY_PER_IP = 10;
 /** Failed videos cost time on a machine and nothing else, so there is a limit of their own for them. */
 export const FAILED_RENDERS_PER_DAY = 5;
 export const FAILED_RENDERS_PER_DAY_PER_IP = 10;
+/** Videos we had no room for. Nothing was rendered, but looking at the song takes time too. */
+export const NO_ROOM_PER_DAY = 10;
 export const ACCOUNTS_PER_DAY_PER_IP = 20;
 export const MAX_QUEUED = 200;
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
