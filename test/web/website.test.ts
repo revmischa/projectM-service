@@ -582,6 +582,65 @@ it('does not change an account that another tab has opened since', async () => {
   expect([h.store.isClosed(id), h.store.isClosed(saved.account.id)]).toEqual([false, false]);
 });
 
+it('does not move an older account into one that it does not show', async () => {
+  const [shown, old, other] = [1, 2, 3].map(() => h.service.createAccount('192.0.2.1'));
+  if (!shown || !old || !other) throw new Error('No accounts');
+  const open = async (key: string) => {
+    const value = h.signIn.exchangeKeys(undefined, [key]).token ?? '';
+    await page.context().addCookies([{ name: 'session', value, url }]);
+  };
+  await open(shown.apiKey);
+  await page.evaluate(`localStorage.setItem('oldKeys', '["${old.apiKey}"]')`);
+  await page.reload();
+  await page.locator('#earlier').waitFor();
+  await open(other.apiKey);
+  await page.locator('#move-earlier').click();
+  await page.getByText('Another account is open in this browser now').waitFor();
+  expect(h.store.isClosed(old.account.id)).toBe(false);
+  // Now it shows that one, and the key is still there.
+  await page.locator('#move-earlier').click();
+  await expect.poll(() => h.store.currentAccount(old.account.id)).toBe(other.account.id);
+
+  // The same goes for a key that someone enters.
+  const written = h.service.createAccount('192.0.2.1');
+  await open(shown.apiKey);
+  await page.getByText('For scripts and agents').click();
+  await page.getByLabel('A key you saved').fill(written.apiKey);
+  await button('Use it').click();
+  await page.getByText('Another account is open in this browser now').waitFor();
+  expect(h.store.isClosed(written.account.id)).toBe(false);
+});
+
+it('keeps the old key when someone does not confirm a new one', async () => {
+  await make();
+  await page.getByText('For scripts and agents').click();
+  await button('Create a key').click();
+  await page.getByText('Copy it now').waitFor();
+  const old = await page.locator('#key').inputValue();
+  await button('Save this account').click();
+  await button('Save with a passkey').click();
+  await button('Replace key').waitFor();
+  h.clock.now += 11 * 60 * 1000;
+  await page.evaluate(
+    "navigator.credentials.get = () => Promise.reject(new DOMException('', 'NotAllowedError'))",
+  );
+  await button('Replace key').click();
+  await page.getByText('No passkey was used').waitFor();
+  expect(h.service.authenticate(old).id).toBe(await accountId());
+});
+
+it('forgets what someone went to Google for when they come back without it', async () => {
+  const left = "sessionStorage.getItem('left')";
+  const leave = () => page.evaluate("sessionStorage.setItem('left', '{}')");
+  await leave();
+  await page.reload();
+  await expect.poll(() => page.evaluate(left)).toBeNull();
+  await leave();
+  // The browser shows the page as it was, without loading it again.
+  await page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))");
+  expect(await page.evaluate(left)).toBeNull();
+});
+
 it('deletes what older keys lead to as well', async () => {
   const [one, two] = [1, 2].map(() => h.service.createAccount('192.0.2.1'));
   if (!one || !two) throw new Error('No accounts');

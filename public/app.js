@@ -981,6 +981,11 @@ function takeLeft() {
   }
 }
 
+/** Someone who goes back without signing in may do something else now. */
+addEventListener('pageshow', (event) => {
+  if (event.persisted) takeLeft();
+});
+
 async function signInWithPasskey() {
   await provePasskey();
   tabs.postMessage('changed');
@@ -1011,10 +1016,7 @@ $('use-google').onclick = () =>
 $('after-key').onclick = () => run($('after-key'), finishDialog);
 $('replace-key').onclick = () =>
   run($('replace-key'), async () => {
-    const { apiKey } = await confirmed(async (change) => {
-      await change('DELETE', '/v1/session/key');
-      return change('POST', '/v1/session/key');
-    });
+    const { apiKey } = await confirmed((change) => change('POST', '/v1/session/key?replace=true'));
     $('dialog-key').value = apiKey;
     await showAccount();
   });
@@ -1043,13 +1045,17 @@ for (const button of document.querySelectorAll('.delete-all')) {
       await confirmed((change) => change('DELETE', '/v1/account'));
       // Those from before are part of everything.
       if (!$('earlier').hidden) {
-        const opened = await exchangeKeys({ move: true });
-        // If another tab has signed in since, they moved there instead, and that one stays.
-        if (opened) await call('DELETE', '/v1/account', undefined, shown(opened));
-      }
+        try {
+          const opened = await exchangeKeys({ move: true, id: null });
+          if (opened) await call('DELETE', '/v1/account', undefined, shown(opened));
+          write('oldKeys', null);
+        } catch (error) {
+          // Another tab has opened an account since, which now offers to move them.
+          if (error.code !== 'other_account') throw error;
+        }
+      } else write('oldKeys', null);
       songNames = {};
       write('songs', null);
-      write('oldKeys', null);
       tabs.postMessage('changed');
       await begin();
       $('account-dialog').close();
@@ -1091,7 +1097,7 @@ $('key-form').onsubmit = (event) => {
   event.preventDefault();
   run($('use-key'), async () => {
     const body = { keys: [$('other-key').value.trim()], move: true };
-    const answer = await call('POST', '/v1/session/exchange', body);
+    const answer = await call('POST', '/v1/session/exchange', body, shown(session.account?.id));
     const { unknown, needsSignIn, forScripts } = answer;
     if (unknown.length > 0) throw new Error('We do not know this key');
     if (forScripts.length > 0) throw new Error('This key is only for scripts');
@@ -1106,21 +1112,22 @@ $('key-form').onsubmit = (event) => {
 let hasSavedAccount = false;
 
 /**
- * Returns the account that this opened, if any.
+ * Returns the account that this opened, if any. With `move`, `id` is the account that they go to.
  *
  * This page used to keep API keys, the only way to someone's videos and credits. Now the first one
  * becomes a session. The others stay until someone wants to move them, since that has a price. One
  * that nobody knows stays too, since that could be our mistake, and so does one whose account has a
  * sign-in that this browser hasn't used, since the key still works for scripts.
  */
-async function exchangeKeys({ move = false } = {}) {
+async function exchangeKeys({ move = false, id = null } = {}) {
   const kept = () => [read('apiKey'), ...JSON.parse(read('oldKeys') ?? '[]')].filter((key) => key);
   if (kept().length === 0) return null;
   return exclusively(async () => {
     // Another tab may have been faster.
     const keys = kept();
     if (keys.length === 0) return null;
-    const answer = await withinLock('POST', '/v1/session/exchange', { keys, move });
+    const headers = move ? shown(id) : {};
+    const answer = await withinLock('POST', '/v1/session/exchange', { keys, move }, headers);
     const { unknown, others, needsSignIn, opened } = answer;
     const stay = [...unknown, ...others, ...needsSignIn];
     const left = keys.filter((_, i) => stay.includes(i));
@@ -1134,7 +1141,7 @@ async function exchangeKeys({ move = false } = {}) {
 
 $('move-earlier').onclick = () =>
   run($('move-earlier'), async () => {
-    await exchangeKeys({ move: true });
+    await exchangeKeys({ move: true, id: session.account?.id });
     tabs.postMessage('changed');
     await begin();
   });
