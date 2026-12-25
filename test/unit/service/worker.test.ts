@@ -137,6 +137,20 @@ describe('Worker', () => {
     await expect(h.service.frame(h.account, renderId)).rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('leaves what each video took', async () => {
+    h.renderer.videoBytes = 5e6;
+    h.renderer.during = () => {
+      h.clock.now += 30_000;
+    };
+    await start();
+    await h.worker.runOnce();
+    const canceled = await start();
+    await h.service.deleteVideo(h.account, canceled);
+    const made = { durationSeconds: 90, tookMs: 30_000, bytes: 5e6, isDone: true };
+    expect(await h.store.rendered(0)).toEqual([{ ...made, spec: FREE_SPEC }]);
+    expect(await h.store.rendered(h.clock.now + 1)).toEqual([]);
+  });
+
   it('starts from zero with other presets', async () => {
     const renderId = await start();
     const made: unknown[] = [];

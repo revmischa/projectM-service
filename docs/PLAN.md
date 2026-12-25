@@ -122,8 +122,9 @@ The service writes [its log](OPERATIONS.md#logs) already. Sending the worker's a
 - **Alerts** by email: no worker for 15 minutes, renders that keep failing, errors above the usual, a webhook that fails, a
   budget that is half used.
 - **Cost of AWS**: tags on everything, so that spending can be seen by part and by day, and a budget with alerts.
-- **Cost of a video**: each render records the seconds of CPU and GPU, bytes stored and downloads. A report compares that
-  with what its credits were sold for, after Stripe's fee. Prices come from that.
+- **Cost of a video**: `pnpm costs` adds up the time on the machine and the bytes stored for each kind of video, and compares
+  that with what its credits bring in after the card fee. Downloads through CloudFront's free plan cost nothing extra. Prices
+  come from that.
 - **Visits**: the free plan has no access logs. CloudFront's totals of requests, bytes and errors have to do at first.
 
 There are two stages, one to try things on and the real one, and they share nothing. Migrations run on the first one before

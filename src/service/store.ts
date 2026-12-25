@@ -67,6 +67,7 @@ export interface Passkey {
   transports: string[];
 }
 
+import type { Rendered } from './costs.ts';
 import type { Finished, Progress, Unfinished } from './progress.ts';
 /** A way into an account. The id is the passkey's, or the provider's name. */
 export interface SignInMethod {
@@ -1091,6 +1092,22 @@ export class Store {
       spec: JSON.parse(String(row.spec)),
       durationSeconds: Number(row.duration_seconds),
       tookMs: Number(row.took),
+    }));
+  }
+
+  /** What a worker is through with since then, for what it cost. */
+  async rendered(since: number): Promise<Rendered[]> {
+    const rows = await this.#all(
+      `SELECT spec, status, duration_seconds, finished_at - claimed_at AS took, bytes FROM renders
+       WHERE status IN ('done', 'failed') AND created_at >= ? AND claimed_at IS NOT NULL`,
+      since,
+    );
+    return rows.map((row) => ({
+      spec: JSON.parse(String(row.spec)),
+      isDone: row.status === 'done',
+      durationSeconds: Number(row.duration_seconds),
+      tookMs: Number(row.took),
+      bytes: Number(row.bytes),
     }));
   }
 

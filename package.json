@@ -27,6 +27,7 @@
     "backdrop": "node scripts/backdrop.ts",
     "samples": "node scripts/samples.ts",
     "backup": "node scripts/backup.ts",
+    "costs": "node scripts/costs.ts",
     "restore": "node scripts/restore.ts",
     "presets:fetch": "scripts/fetch-presets.sh",
     "presets:screen": "node scripts/screen-presets.ts"
