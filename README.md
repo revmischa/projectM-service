@@ -183,8 +183,9 @@ prove that a loop is safe for everyone. With `--public` it replaces the four, an
 People without a song at hand can try one of ours, and watch what came out of it. `pnpm samples list.json`
 makes those from songs and finished videos and puts them in `data/samples`, which isn't in this repository.
 Each video is there in 4K, 1080p and 720p, and the browser switches between them by how fast the connection is and how
-large the video is shown. Most browsers do that with [hls.js](https://github.com/video-dev/hls.js), which comes from
-`node_modules`. Making them takes several times as long as the video itself, and about 1.5 GB for a song of four minutes.
+large the video is shown. Browsers that play HEVC get that, since H.264 shows blocks when a lot moves. Most browsers do that with [hls.js](https://github.com/video-dev/hls.js), which comes from
+`node_modules`. Making them takes hours for a song of four minutes, or minutes with
+`RENDERER_GPU=true` and an NVIDIA GPU, and about 3 GB.
 Without that folder the page leaves them out. You need the rights to publish and hand out these songs: anyone
 can download them, and make videos from them. The list looks like this:
 
