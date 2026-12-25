@@ -341,13 +341,14 @@ export class SignIn {
     return this.#store.hasKey(account.id);
   }
 
-  createKey(token: string | undefined): string {
+  createKey(token: string | undefined, { replace = false } = {}): string {
     return this.#store.transaction(() => {
       const account = this.#need(token);
-      if (this.hasKey(account)) {
+      if (this.hasKey(account) && !replace) {
         throw new ServiceError('conflict', 'There is a key already. Revoke that one first');
       }
       this.checkConfirmed(token);
+      if (replace) this.revokeKey(token);
       const { apiKey, keyHash } = newApiKey(this.keysOpenAccounts ? undefined : SCRIPT_KEY);
       this.#store.setKey(account.id, keyHash);
       return apiKey;
@@ -387,7 +388,6 @@ export class SignIn {
     throw new ServiceError('sign_in_failed', 'That did not work. Please try again');
   }
 
-  /** After someone has proved whose account it is. What this browser has so far comes along. */
   /**
    * Another tab may have got a new session while an answer was checked. The one from here would
    * replace it in the browser, and that can be the only way into an account.
@@ -396,6 +396,7 @@ export class SignIn {
     if (!this.#store.session(hash(token ?? ''), this.#now())) this.#failed('another session');
   }
 
+  /** After someone has proved whose account it is. What this browser has so far comes along. */
   #enter(token: string | undefined, accountId: string): string {
     if (this.#store.isClosed(accountId)) this.#failed('the account is closed');
     const current = this.account(token);
