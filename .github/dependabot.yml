@@ -11,3 +11,7 @@ updates:
     schedule: { interval: monthly }
     groups:
       all: { patterns: ["*"] }
+    ignore:
+      # The types follow the Node version in .nvmrc.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
