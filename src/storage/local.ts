@@ -36,9 +36,10 @@ export interface SignedRequest {
 const otherSize = (size: number) =>
   new ServiceError('invalid_request', `The file has to have ${size} bytes, as you said before`);
 
-/** Files in a directory, behind signed URLs that work like a bucket's. */
+/** How many the clean-up asks about in one question. */
 const FILES_AT_ONCE = 1000;
 
+/** Files in a directory, behind signed URLs that work like a bucket's. */
 export class LocalStorage implements Storage {
   readonly #dir: string;
   readonly #baseUrl: string;
