@@ -44,15 +44,31 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
 ```
 
 - **CloudFront** on the free flat-rate plan: 100 GB and a million requests a month. There are no overage charges. Someone who
-  goes far over it for months gets slower delivery. It includes the DNS zone, a firewall and the certificate.
+  goes far over it may get slower delivery, sometimes after a single month. 100 GB is about 80 views of a four-minute
+  sample in 4K. It includes the DNS zone, a firewall and the certificate, and leaves out access logs and response headers
+  of our own, so a CloudFront Function adds the content security policy. AWS accounts on the Free Tier can't have this
+  plan.
+- **Paths**: the plan allows five rules for paths, and five for the firewall. The function gets everything by default, so new
+  routes need no rule. S3 gets `/samples/*`, `/backdrop/*`, `/assets/*` with the page's own files, `/v1/presets/*/*` with
+  thumbnails and sources, and `/videos/*`. The function hands out the page itself. In step 1, without a function, S3 is
+  the default.
 - **Lambda Web Function**: runs our Node server as it is, with many requests in one environment. CloudFront signs its
   requests to it, so nobody can go around the firewall.
 - **Aurora DSQL**: Postgres that costs nothing while idle, with 100,000 units of work and 1 GB free each month. The credits
   and the queue need transactions, and what we have is SQL already, so it fits better than DynamoDB. It has no locks:
   when two transactions change the same row, the second one fails at the end and has to run again. So whatever
-  counts something and then adds to it has to change a row that both have in common.
+  counts something and then adds to it has to change a row that both have in common, or lock what it read with
+  `SELECT ... FOR UPDATE`. A transaction may run more than once, so nothing in it reaches outside the database. It can
+  change 3,000 rows at most, so cleaning up goes in batches.
 - **S3**: a signed URL is only good for one key and one size. Old files go by themselves with lifecycle rules.
 - **Locally** and in tests, [PGlite](https://pglite.dev) stands in for DSQL and a folder for S3, so it still runs without an account.
+  PGlite has one connection and never shows a conflict, so the tests of races also have to pass on a real DSQL cluster
+  before step 4.
+- **What the server keeps in memory** today is lost when an environment stops, and each one has its own. Sign-in tries and the
+  last sign of life from the worker move to the database. The firewall limits requests per address. The limit per account in
+  memory stays as a rough one, at most twice as high with two environments.
+- **Timers** don't run when no environment does. Cleaning up becomes a scheduled call every hour that does no harm when two run at once.
+  An environment gets about a second to stop, so nothing may depend on finishing then.
 
 | A month                                                               | About     |
 | --------------------------------------------------------------------- | --------- |
@@ -68,10 +84,17 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **What it can cost at worst.** The function is the only part that grows with traffic and has no ceiling of its own. One
   environment that is busy all day costs about $5.40, so there are at most two. The firewall limits requests per address,
   and an alarm turns the function off when it has used too much in a day. The page and the samples go on without it.
-  That sets its concurrency limit to 0, so turning it on again is one command.
+  That sets its `rateLimit` to 0, so turning it on again is one command. On normal days `rateLimit` is a ceiling too, and
+  `maxEnvironments` is 2.
+- **The worker** asks for work every 5 seconds today, which alone is half of the million requests, and a transaction each time.
+  With nothing to do it will ask every 30 seconds, about 86,000 times a month. What that costs in DSQL has to be measured
+  before relying on the free part.
 - **Logs** are kept for two weeks, without a line for each request, since they cost by size.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
-- **Downloads** go through CloudFront, never straight from S3, where a GB costs $0.09.
+- **Downloads** go through CloudFront, never straight from S3, where a GB costs $0.09 after the first 100 GB a
+  month. Only the worker reads songs there directly, a few MB each.
+- **To try early**: a Stripe webhook and an MCP call through CloudFront with signed requests. Function URLs needed a hash of
+  the body from the caller for that. Web Functions shouldn't, but the docs don't show it.
 
 There are two stages, one to try things on and the real one, and they share nothing. Migrations run on the first one before
 the other. What Alchemy knows about them is kept in AWS, not here or on one computer, and holds no readable secrets.
