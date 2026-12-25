@@ -60,17 +60,17 @@ describe('the log of requests', () => {
     await app.request('/wp-admin/secret');
     lines.length = 0;
     h.clock.now += 60_000;
-    await app.request('/llms.txt');
-    expect(logged()).toMatchObject([
+    await app.request('/v1/renders', { headers });
+    // Not whose request happened to be the last.
+    expect(logged()).toEqual([
       {
-        message: 'requests',
-        seconds: 60,
+        ...{ time: expect.any(String), level: 'info', message: 'requests', seconds: 60 },
         counts: {
           'POST /v1/accounts 201': 1,
           'GET /v1/renders/:id 404 not_found': 2,
           'GET /v1/account 401 unauthorized': 1,
           'other 404': 1,
-          'GET /llms.txt 200': 1,
+          'GET /v1/renders 200': 1,
         },
       },
     ]);
@@ -105,6 +105,47 @@ describe('the log of requests', () => {
       },
     ]);
     expect(slow.headers.get('x-request-id')).not.toBe(broken.headers.get('x-request-id'));
+  });
+
+  it('has our mistakes in tools for agents, which are only an answer to them', async () => {
+    const headers = {
+      ...withKey(await newKey()),
+      accept: 'application/json, text/event-stream',
+    };
+    lines.length = 0;
+    h.service.createUpload = async () => {
+      throw new Error('broken');
+    };
+    const call = (name: string, args = {}) =>
+      app.request('/mcp', {
+        ...{ method: 'POST', headers },
+        body: JSON.stringify({
+          ...{ jsonrpc: '2.0', id: 1, method: 'tools/call' },
+          params: { name, arguments: args },
+        }),
+      });
+    const broken = await call('create_upload');
+    expect(await broken.text()).toContain('Something went wrong on our side');
+    await call('get_render', { id: 'missing' });
+    expect(logged()).toMatchObject([
+      {
+        ...{ level: 'error', message: 'request failed', route: 'POST /mcp', tool: 'create_upload' },
+        ...{ requestId: broken.headers.get('x-request-id') },
+        error: expect.stringContaining('Error: broken'),
+      },
+    ]);
+  });
+
+  it('only has accounts that were really made', async () => {
+    const addSession = h.store.addSession.bind(h.store);
+    h.store.addSession = async () => {
+      throw new Error('broken');
+    };
+    await expect(h.signIn.start(undefined, IP)).rejects.toThrow('broken');
+    expect(messages()).toEqual([]);
+    h.store.addSession = addSession;
+    await h.signIn.start(undefined, IP);
+    expect(messages()).toEqual(['account made']);
   });
 
   it('says what happens, but no secrets, addresses or names', async () => {
@@ -160,6 +201,16 @@ describe('the log of requests', () => {
     await visit('POST', '/v1/session/passkeys', device.create(options));
     const { apiKey } = await read(visit('POST', '/v1/session/key'));
     secrets.set('second key', apiKey);
+    const replaced = await read(visit('POST', '/v1/session/key?replace=true'));
+    secrets.set('third key', replaced.apiKey);
+    await visit('DELETE', '/v1/session/key');
+    // An answer to another challenge.
+    const signIn = await read(visit('POST', '/v1/session/sign-in/options'));
+    secrets.set('expected challenge', signIn.challenge);
+    const chosen = 'anything-that-someone-sent';
+    secrets.set('sent challenge', chosen);
+    const wrong = await visit('POST', '/v1/session/sign-in', device.get({ challenge: chosen }));
+    expect(wrong.status).toBe(401);
     expect((await visit('DELETE', '/v1/account')).status).toBe(204);
     // The second one is refused.
     provider.subject = 'someone-at-google';
@@ -187,6 +238,9 @@ describe('the log of requests', () => {
       'account made',
       'sign-in added',
       'key made',
+      'key made',
+      'key deleted',
+      'sign-in failed',
       'account deleted',
       'account made',
       'sign-in added',

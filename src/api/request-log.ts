@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Context, MiddlewareHandler } from 'hono';
 import { matchedRoutes } from 'hono/route';
-import { type Log, withDetails } from '../log.ts';
+import { type Log, withDetails, withoutDetails } from '../log.ts';
 import { ServiceError } from '../service/errors.ts';
 import { HangUp } from './requests.ts';
 
@@ -58,7 +58,9 @@ export class RequestLog {
     const counts = Object.fromEntries([...this.#counts].sort(([a], [b]) => a.localeCompare(b)));
     this.#counts = new Map();
     this.#since = now;
-    if (Object.keys(counts).length > 0) this.#log('requests', { seconds, counts });
+    if (Object.keys(counts).length === 0) return;
+    // One of these requests may be what called this.
+    withoutDetails(() => this.#log('requests', { seconds, counts }));
   }
 }
 

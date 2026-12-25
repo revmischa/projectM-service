@@ -120,13 +120,18 @@ export class RenderService {
 
   async createAccount(ip: string): Promise<{ account: Account; apiKey: string }> {
     const { apiKey, keyHash } = newApiKey();
-    return { account: await this.createWebAccount(ip, keyHash), apiKey };
+    const account = await this.createWebAccount(ip, keyHash);
+    this.logNewAccount(account);
+    return { account, apiKey };
   }
 
-  /** For someone on the website, who has a session instead of a key. */
+  /**
+   * For someone on the website, who has a session instead of a key. Call `logNewAccount` once the
+   * transaction around this is done.
+   */
   async createWebAccount(ip: string, keyHash: string | null = null): Promise<Account> {
     const id = newId('acc');
-    const account = await this.#store.transaction(async () => {
+    return this.#store.transaction(async () => {
       await this.#store.lock(networkLocks(ip), this.#now());
       if (await this.#hasMadeAccounts(ip, ACCOUNTS_PER_DAY_PER_IP)) {
         throw new ServiceError('rate_limited', 'Too many new accounts from this address today');
@@ -138,8 +143,10 @@ export class RenderService {
       }
       return { id, credits, creditsOwed: 0 };
     });
-    this.#log('account made', { accountId: id, credits: account.credits });
-    return account;
+  }
+
+  logNewAccount({ id, credits }: Account): void {
+    this.#log('account made', { accountId: id, credits });
   }
 
   async authenticate(apiKey: string): Promise<Account> {

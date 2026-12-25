@@ -98,10 +98,13 @@ export class SignIn {
 
   /** Makes an account that only this browser can use, unless it has one already. */
   async start(token: string | undefined, ip: string): Promise<string | undefined> {
-    return this.#store.transaction(async () => {
+    const started = await this.#store.transaction(async () => {
       if (await this.account(token)) return undefined;
-      return this.#open(token, (await this.#service.createWebAccount(ip)).id);
+      const account = await this.#service.createWebAccount(ip);
+      return { account, token: await this.#open(token, account.id) };
     });
+    if (started) this.#service.logNewAccount(started.account);
+    return started?.token;
   }
 
   /** Whether this browser is in the account that gets what someone bought, which may have moved. */
@@ -365,13 +368,16 @@ export class SignIn {
         }
         await this.checkConfirmed(token);
       }
-      const id = current?.id ?? (await this.#service.createWebAccount(ip)).id;
+      const account = current ?? (await this.#service.createWebAccount(ip));
+      const { id } = account;
       await this.#lock(id);
       await this.#endOthersOnFirstSave(id);
       await this.#store.addIdentity(google.name, subject, id, this.#now());
       const opened = await this.#open(token, id, { signedIn: true });
-      return { event: 'sign-in added', accountId: id, token: opened };
+      const made = current ? undefined : account;
+      return { event: 'sign-in added', accountId: id, token: opened, made };
     });
+    if (done.made) this.#service.logNewAccount(done.made);
     this.#log(done.event, { accountId: done.accountId, provider: google.name });
     return done.token;
   }
@@ -390,7 +396,7 @@ export class SignIn {
         throw new ServiceError('conflict', 'There is a key already. Revoke that one first');
       }
       await this.checkConfirmed(token);
-      if (replace) await this.revokeKey(token);
+      if (replace) await this.#deleteKey(token);
       const { apiKey, keyHash } = newApiKey(this.keysOpenAccounts ? undefined : SCRIPT_KEY);
       await this.#store.setKey(account.id, keyHash);
       return { accountId: account.id, apiKey };
@@ -401,13 +407,18 @@ export class SignIn {
 
   /** A key opens accounts without a sign-in, so what it opened ends too. */
   async revokeKey(token: string | undefined): Promise<void> {
-    await this.#store.transaction(async () => {
+    this.#log('key deleted', { accountId: await this.#deleteKey(token) });
+  }
+
+  async #deleteKey(token: string | undefined): Promise<string> {
+    return this.#store.transaction(async () => {
       const account = await this.#need(token);
       await this.#lock(account.id);
       await this.#store.setKey(account.id, null);
       if ((await this.signIns(account)).length === 0) {
         await this.#store.deleteSessions(account.id, { except: hash(token ?? '') });
       }
+      return account.id;
     });
   }
 
@@ -435,7 +446,9 @@ export class SignIn {
 
   /** What went wrong is only for the log. */
   #failed(reason: unknown): never {
-    this.#log('sign-in failed', { reason: String(reason) });
+    // Libraries quote what they got, which can be a challenge or anything that someone sent.
+    const text = String(reason).replace(/".*"/s, '…').slice(0, 200);
+    this.#log('sign-in failed', { reason: text });
     throw new ServiceError('sign_in_failed', 'That did not work. Please try again');
   }
 

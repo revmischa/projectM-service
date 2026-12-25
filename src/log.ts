@@ -10,6 +10,11 @@ export function withDetails<T>(details: Record<string, unknown>, run: () => T): 
   return context.run({ ...details }, run);
 }
 
+/** For what belongs to all of them, like a sum. */
+export function withoutDetails<T>(run: () => T): T {
+  return context.exit(run);
+}
+
 /** Adds to those, for the rest of it. Does nothing outside. */
 export function addDetails(details: Record<string, unknown>): void {
   Object.assign(context.getStore() ?? {}, details);

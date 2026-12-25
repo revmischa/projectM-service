@@ -68,11 +68,6 @@ class DiskFullError extends Error {
   override name = 'DiskFullError';
 }
 
-/**
- * Takes renders off the queue one at a time. While it has one, it keeps renewing a
- * lease on it. Another worker takes over once the lease has run out, and from then
- * on this one can't change the render anymore.
- */
 interface StepTimes {
   fetchSeconds: number;
   workSeconds: number;
@@ -80,6 +75,11 @@ interface StepTimes {
 }
 const seconds = (from: number, to: number) => Math.round((to - from) / 100) / 10;
 
+/**
+ * Takes renders off the queue one at a time. While it has one, it keeps renewing a
+ * lease on it. Another worker takes over once the lease has run out, and from then
+ * on this one can't change the render anymore.
+ */
 export class Worker {
   readonly #owner = randomUUID();
   readonly #options: WorkerOptions;

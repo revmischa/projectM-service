@@ -413,7 +413,7 @@ export function createApp(options: AppOptions) {
     scheme: 'bearer',
   });
   app.post('/mcp', async (c) =>
-    handleMcp(c.req.raw, { service, caller: caller(c), ...(payments ? { payments } : {}) }),
+    handleMcp(c.req.raw, { service, log, caller: caller(c), ...(payments ? { payments } : {}) }),
   );
   // There are no sessions, so there is nothing to listen to or to end.
   app.all('/mcp', (c) => {
