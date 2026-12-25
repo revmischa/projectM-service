@@ -388,6 +388,12 @@ describe('a full disk', () => {
       'while rendering',
       new RenderError('render_failed', 'Exited', { cause: 'No space left on device' }),
     ],
+    [
+      'while the renderer writes the file again',
+      new RenderError('render_failed', 'Exited', {
+        cause: 'ERROR: from element /GstFileSink:filesink0: No space left on the resource.',
+      }),
+    ],
     ['while saving', noSpace()],
   ])(
     'gives up a video when the disk fills up %s, and returns the credits',

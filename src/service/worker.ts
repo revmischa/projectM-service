@@ -326,7 +326,8 @@ function describe(error: unknown): Record<string, unknown> {
  * to tell someone, since a tool's messages can come from the file it reads.
  */
 function saysDiskIsFull(error: unknown): boolean {
-  return /no space left on device/i.test(String((error as Error).cause ?? ''));
+  // GStreamer has words of its own for it.
+  return /no space left on (the )?(device|resource)/i.test(String((error as Error).cause ?? ''));
 }
 
 function failureCode(error: unknown): FailureCode {
