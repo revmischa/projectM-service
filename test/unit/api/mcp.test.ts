@@ -21,7 +21,7 @@ beforeEach(async () => {
     clientIp: () => '192.0.2.1',
     log: () => {},
   });
-  const { apiKey } = h.service.createAccount('192.0.2.1');
+  const { apiKey } = await h.service.createAccount('192.0.2.1');
   client = new Client({ name: 'test', version: '1' });
   const transport = new StreamableHTTPClientTransport(new URL('http://x/mcp'), {
     requestInit: { headers: { authorization: `Bearer ${apiKey}` } },
@@ -106,7 +106,7 @@ it('deletes an upload, then the account', async () => {
 });
 
 it('only answers POST', async () => {
-  const { apiKey } = h.service.createAccount('192.0.2.1');
+  const { apiKey } = await h.service.createAccount('192.0.2.1');
   for (const method of ['GET', 'DELETE']) {
     const headers = { authorization: `Bearer ${apiKey}`, accept: 'text/event-stream' };
     const response = await app.request('/mcp', { method, headers });
@@ -132,7 +132,7 @@ it('hides unexpected errors', async () => {
 });
 
 it('refuses a long list of calls, and bodies that are not JSON', async () => {
-  const { apiKey } = h.service.createAccount('192.0.2.1');
+  const { apiKey } = await h.service.createAccount('192.0.2.1');
   const send = async (body: string) => {
     const headers = { authorization: `Bearer ${apiKey}` };
     const response = await app.request('/mcp', { method: 'POST', headers, body });
@@ -150,8 +150,8 @@ it('needs a key', async () => {
 
 it('does not delete an account that has a sign-in', async () => {
   const { id } = await call('get_account');
-  h.store.addIdentity('google', 'someone', id, 1);
+  await h.store.addIdentity('google', 'someone', id, 1);
   expect(await call('delete_account')).toMatchObject({ error: { code: 'website_only' } });
-  h.store.removeSignIn(id, { provider: 'google', id: 'google' });
+  await h.store.removeSignIn(id, { provider: 'google', id: 'google' });
   expect(await call('delete_account')).toMatchObject({ deleted: id });
 });

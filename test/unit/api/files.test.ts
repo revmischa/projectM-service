@@ -14,7 +14,10 @@ it('does not mind when a download is given up', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'files-test-'));
   const storage = new LocalStorage({ dir, baseUrl: 'http://x', secret: 'secret' });
   const app = new Hono<DownloadEnv>().use(new Downloads().middleware(() => 'ip'));
-  app.route('/', fileRoutes(storage, { isKnown: () => true, ownerOf: () => 'a', samples: dir }));
+  app.route(
+    '/',
+    fileRoutes(storage, { isKnown: async () => true, ownerOf: async () => 'a', samples: dir }),
+  );
   // At the first two sizes the file has been read to the end before anyone takes the last of it.
   for (const [kilobytes, reads] of [
     [200, 0],

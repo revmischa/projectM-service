@@ -87,7 +87,7 @@ function workerWith(
   });
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   logged.length = 0;
   return start();
 });
@@ -102,7 +102,7 @@ async function ask(spec = FREE_SPEC) {
   const uploadId = await h.upload();
   return (await h.service.createRender(h.caller, { uploadId, spec, selection })).id;
 }
-const status = (id: string) => h.service.getRender(h.account, id);
+const status = async (id: string) => h.service.getRender(h.account, id);
 const send = (path: string, init: RequestInit = {}) =>
   fetch(`${url}/worker/${path}`, {
     ...init,
@@ -119,10 +119,10 @@ describe('a worker on another machine', () => {
   it('renders like one next to the database', async () => {
     const id = await ask();
     expect(await worker.runOnce()).toBe(true);
-    expect(status(id)).toMatchObject({ status: 'done', durationSeconds: 90 });
-    expect(status(id).presets).toHaveLength(3);
+    expect(await status(id)).toMatchObject({ status: 'done', durationSeconds: 90 });
+    expect((await status(id)).presets).toHaveLength(3);
     expect(await h.storage.exists(videoKey(id))).toBe(true);
-    expect(h.store.storedBytes()).toBe(MP4.length);
+    expect(await h.store.storedBytes()).toBe(MP4.length);
     expect(await worker.runOnce()).toBe(false);
     expect(remote.silentSeconds(h.clock.now + 5000)).toBe(5);
   });
@@ -133,8 +133,8 @@ describe('a worker on another machine', () => {
       throw new RenderError('bad_audio', 'no audio');
     };
     await worker.runOnce();
-    expect(status(id)).toMatchObject({ status: 'failed', error: { code: 'bad_audio' } });
-    expect(h.store.account(h.account.id)?.credits).toBe(100);
+    expect(await status(id)).toMatchObject({ status: 'failed', error: { code: 'bad_audio' } });
+    expect((await h.store.account(h.account.id))?.credits).toBe(100);
   });
 
   it('puts back what it was doing when it is stopped', async () => {
@@ -145,7 +145,7 @@ describe('a worker on another machine', () => {
       throw new Error('stopped');
     };
     await worker.runOnce(stopping.signal);
-    expect(status(id)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(await status(id)).toMatchObject({ status: 'queued', attempts: 0 });
   });
 
   it('keeps to the limits of the service', async () => {
@@ -158,7 +158,7 @@ describe('a worker on another machine', () => {
     };
     await worker.runOnce();
     expect(h.rendered).toHaveLength(1);
-    expect(status(id)).toMatchObject({ status: 'failed', error: { code: 'busy' } });
+    expect(await status(id)).toMatchObject({ status: 'failed', error: { code: 'busy' } });
   });
 
   it('takes over from a worker that is gone', async () => {
@@ -167,7 +167,7 @@ describe('a worker on another machine', () => {
     expect(await worker.runOnce()).toBe(false);
     h.clock.now += DAY;
     expect(await worker.runOnce()).toBe(true);
-    expect(status(id)).toMatchObject({ status: 'done', attempts: 2 });
+    expect(await status(id)).toMatchObject({ status: 'done', attempts: 2 });
   });
 
   it('tries a transfer again, and puts the render back if that never works', async () => {
@@ -182,22 +182,22 @@ describe('a worker on another machine', () => {
     };
     worker = workerWith({ url, token, presets: h.catalog.version }, 3);
     await worker.runOnce();
-    expect(status(id).status).toBe('done');
+    expect((await status(id)).status).toBe('done');
     expect(h.rendered).toHaveLength(1);
 
     const second = await ask();
     broken.put = 100;
     await worker.runOnce();
-    expect(status(second)).toMatchObject({ status: 'queued', attempts: 1 });
+    expect(await status(second)).toMatchObject({ status: 'queued', attempts: 1 });
     await worker.runOnce();
-    expect(status(second)).toMatchObject({ status: 'failed', error: { code: 'internal' } });
+    expect(await status(second)).toMatchObject({ status: 'failed', error: { code: 'internal' } });
   }, 20_000);
 
   describe('when the disk of the service has little room', () => {
     const needed = maxVideoBytes(PAID_SPEC, 90) + 1e9;
     const refunded = async (id: string) => {
-      expect(status(id)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
-      expect(h.store.account(h.account.id)?.credits).toBe(100);
+      expect(await status(id)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
+      expect((await h.store.account(h.account.id))?.credits).toBe(100);
       expect(await worker.runOnce()).toBe(false);
     };
 
@@ -213,7 +213,7 @@ describe('a worker on another machine', () => {
       const fits = await ask(PAID_SPEC);
       h.disk.free = needed;
       await worker.runOnce();
-      expect(status(fits).status).toBe('done');
+      expect((await status(fits)).status).toBe('done');
     });
 
     it('keeps the room for the video while it is made', async () => {
@@ -285,11 +285,11 @@ describe('a worker on another machine', () => {
         return undefined;
       };
       await worker.runOnce();
-      expect(status(id).status).toBe('done');
+      expect((await status(id)).status).toBe('done');
 
       answer = () => undefined;
       const second = await ask(PAID_SPEC);
-      h.store.addCredits(h.account.id, 3, 'the first', 1);
+      await h.store.addCredits(h.account.id, 3, 'the first', 1);
       await worker.runOnce();
       expect(h.rendered).toHaveLength(2);
       await refunded(second);
@@ -299,10 +299,10 @@ describe('a worker on another machine', () => {
       const id = await ask();
       h.disk.free = 0.9e9;
       expect(await worker.runOnce()).toBe(false);
-      expect(status(id)).toMatchObject({ status: 'queued', attempts: 0 });
+      expect(await status(id)).toMatchObject({ status: 'queued', attempts: 0 });
       h.disk.free = 1e12;
       await worker.runOnce();
-      expect(status(id).status).toBe('done');
+      expect((await status(id)).status).toBe('done');
     });
   });
 
@@ -316,7 +316,7 @@ describe('a worker on another machine', () => {
     };
     worker = workerWith({ url, token, presets: h.catalog.version }, 3);
     await worker.runOnce();
-    expect(h.store.triesSince(0)).toBe(1);
+    expect(await h.store.triesSince(0)).toBe(1);
   });
 
   it('needs the token, and the same presets', async () => {
@@ -395,7 +395,7 @@ describe('workerRoutes', () => {
       for (const { owner, id } of jobs) {
         const chosen = { owner, tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
         await Promise.all([1, 2].map(() => post(`renders/${id}/tries`, chosen)));
-        expect(h.store.triesSince(0)).toBe(round);
+        expect(await h.store.triesSince(0)).toBe(round);
         await post(`renders/${id}/requeue`, { owner, countAttempt: false });
       }
     }
@@ -417,13 +417,13 @@ describe('workerRoutes', () => {
       ),
     );
     expect(claims.map(({ status }) => status).sort()).toEqual([200, 500]);
-    const owners = h.store.activeOwners(h.clock.now);
+    const owners = await h.store.activeOwners(h.clock.now);
     expect(owners).toHaveLength(1);
     await ask(PAID_SPEC);
     answerLate(true);
     await post('claim', { owner: 'worker-c', presets: h.catalog.version, protocol: PROTOCOL });
-    expect(h.store.activeOwners(h.clock.now)).toEqual(owners);
-    expect(h.store.queuedRenders()).toBe(1);
+    expect(await h.store.activeOwners(h.clock.now)).toEqual(owners);
+    expect(await h.store.queuedRenders()).toBe(1);
   });
 
   it('keeps the video of a worker that still has the render', async () => {
@@ -456,7 +456,7 @@ describe('workerRoutes', () => {
     const job = { id: 'ren_1' } as Job;
     const path = join(h.dir, 'song');
     const { signal } = new AbortController();
-    const fetching = () => queue.fetchUpload(job, 'worker-a', path, signal);
+    const fetching = async () => queue.fetchUpload(job, 'worker-a', path, signal);
     answer = () => new Response('12345');
     await fetching();
     answer = () => new Response('123456');
@@ -495,8 +495,8 @@ describe('workerRoutes', () => {
     const transaction = h.store.transaction.bind(h.store);
     // Everything in it works, and then saving it doesn't, as on a full disk.
     h.store.transaction = (work) =>
-      transaction(() => {
-        work();
+      transaction(async () => {
+        await work();
         throw new Error('database or disk is full');
       });
     const finish = () => post(`renders/${id}/finish`, { owner: 'worker-a' });

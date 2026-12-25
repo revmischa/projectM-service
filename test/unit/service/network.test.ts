@@ -53,46 +53,46 @@ describe('limits per address', () => {
   beforeEach(async () => {
     h = await harness({ startingCredits: 5 });
   });
-  afterEach(() => h.close());
+  afterEach(async () => h.close());
 
   /** Home number `n`, among others that belong to the same /48. */
   const home = (n: number, site = 1) =>
     joinNetworks(networksOf(`2001:db8:${site}:${(n * 256).toString(16)}::1`));
   const limited = expect.objectContaining({ code: 'rate_limited' });
-  it('count new accounts and their credits by home, and by the network around it', () => {
-    const credits = (ip: string) => h.service.createAccount(ip).account.credits;
-    expect([credits(home(1)), credits(home(1))]).toEqual([5, 0]);
-    expect(h.service.startingCredits(home(2))).toBe(5);
-    expect(credits(home(2))).toBe(5);
+  it('count new accounts and their credits by home, and by the network around it', async () => {
+    const credits = async (ip: string) => (await h.service.createAccount(ip)).account.credits;
+    expect([await credits(home(1)), await credits(home(1))]).toEqual([5, 0]);
+    expect(await h.service.startingCredits(home(2))).toBe(5);
+    expect(await credits(home(2))).toBe(5);
     // Three homes are around it by now, or one that made three accounts.
-    expect(credits(home(3))).toBe(0);
-    expect(h.service.startingCredits(home(4))).toBe(0);
-    expect(credits(home(4, 2))).toBe(5);
+    expect(await credits(home(3))).toBe(0);
+    expect(await h.service.startingCredits(home(4))).toBe(0);
+    expect(await credits(home(4, 2))).toBe(5);
 
-    const make = (count: number, ip: (n: number) => string) =>
-      h.store.transaction(() => {
-        for (let n = 0; n < count; n++) h.service.createAccount(ip(n));
+    const make = async (count: number, ip: (n: number) => string) =>
+      h.store.transaction(async () => {
+        for (let n = 0; n < count; n++) await h.service.createAccount(ip(n));
       });
-    make(18, () => home(1));
-    expect(() => h.service.createAccount(home(1))).toThrow(limited);
-    make(38, (n) => home(10 + (n % 5)));
-    expect(() => h.service.createAccount(home(20))).toThrow(limited);
-    h.service.createAccount(home(20, 2));
+    await make(18, () => home(1));
+    await expect(h.service.createAccount(home(1))).rejects.toThrow(limited);
+    await make(38, (n) => home(10 + (n % 5)));
+    await expect(h.service.createAccount(home(20))).rejects.toThrow(limited);
+    await h.service.createAccount(home(20, 2));
     h.clock.now += DAY + 1;
-    expect(credits(home(20))).toBe(5);
+    expect(await credits(home(20))).toBe(5);
   });
 
-  it('count uploads', () => {
+  it('count uploads', async () => {
     const { account, clock, service, store } = h;
-    store.transaction(() => {
+    await store.transaction(async () => {
       for (let n = 0; n < 180; n++) {
         const upload = { id: `u${n}`, accountId: account.id, ip: home(n % 6) };
-        store.createUpload({ ...upload, createdAt: clock.now });
+        await store.createUpload({ ...upload, createdAt: clock.now });
       }
     });
-    const other = service.createAccount('192.0.2.7').account;
-    expect(() => service.createUpload({ account: other, ip: home(7) })).toThrow(limited);
-    service.createUpload({ account: other, ip: home(7, 2) });
+    const other = (await service.createAccount('192.0.2.7')).account;
+    await expect(service.createUpload({ account: other, ip: home(7) })).rejects.toThrow(limited);
+    await service.createUpload({ account: other, ip: home(7, 2) });
   });
 
   it.each(['free', 'failed'])('count %s videos', async (kind) => {
@@ -101,17 +101,18 @@ describe('limits per address', () => {
     const selection = { mode: 'random' as const, filter: {} };
     const request = { uploadId, spec: FREE_SPEC, selection };
     const videos = { ...request, accountId: account.id, credits: 0, idempotencyKey: null };
-    store.transaction(() => {
+    await store.transaction(async () => {
       for (let n = 0; n < 30; n++) {
         const render = { ...videos, id: `r${n}`, ip: home(n % 3), requestHash: '' };
-        store.createRender({ ...render, createdAt: clock.now });
-        const claimed = kind === 'failed' && store.claimRender('w', clock.now);
-        if (claimed) store.failRender(claimed, 'w', { code: 'timeout', message: '' }, clock.now);
+        await store.createRender({ ...render, createdAt: clock.now });
+        const claimed = kind === 'failed' && (await store.claimRender('w', clock.now));
+        if (claimed)
+          await store.failRender(claimed, 'w', { code: 'timeout', message: '' }, clock.now);
       }
     });
-    const other = service.createAccount('192.0.2.7').account;
+    const other = (await service.createAccount('192.0.2.7')).account;
     const theirs = { ...request, uploadId: await h.upload(other) };
-    const make = (ip: string) => service.createRender({ account: other, ip }, theirs);
+    const make = async (ip: string) => service.createRender({ account: other, ip }, theirs);
     await expect(make(home(8))).rejects.toThrow(limited);
     expect((await make(home(8, 2))).status).toBe('queued');
   });

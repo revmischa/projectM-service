@@ -5,6 +5,7 @@ import { type Preset, PresetCatalog } from '../../../src/presets/catalog.ts';
 import type { RenderInput, RenderResult } from '../../../src/render/render.ts';
 import type { RenderSpec } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
+import { openDatabase } from '../../../src/service/database.ts';
 import type { OpenIdProvider } from '../../../src/service/openid.ts';
 import { LocalQueue, reservedBytes, writtenIn } from '../../../src/service/queue.ts';
 import { RenderService, type RenderServiceOptions } from '../../../src/service/service.ts';
@@ -25,6 +26,13 @@ const presets = Array.from({ length: 20 }, (_, n): Preset => {
   return { id: id(n), name: `p${n}`, category, path: `${category}/p${n}.milk` };
 });
 
+/** Like `map`, one after the other. */
+export async function inOrder<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (const item of items) results.push(await work(item));
+  return results;
+}
+
 /** The whole service in a temporary directory, with a renderer that only pretends. */
 export async function harness(
   options: {
@@ -41,7 +49,7 @@ export async function harness(
   const { baseUrl = 'http://x', limits, google, realDisk, remote, ...serviceOptions } = options;
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
-  const store = new Store(join(dir, 'db.sqlite'));
+  const store = new Store(await openDatabase(join(dir, 'db.sqlite')));
   /** Room on the disk that has everything. */
   const disk = { free: 1e12 };
   const freeBytes = async () => disk.free;
@@ -65,13 +73,13 @@ export async function harness(
     durationSeconds: 90,
     /** Makes videos this large, without taking the room. As short as their text if not set. */
     videoBytes: 0,
-    beforeDecoding: (): void => {},
+    beforeDecoding: (): void | Promise<void> => {},
     /** Throw to fail a render. */
     before: (_attempt: number): void => {},
   };
   const render = async (input: RenderInput): Promise<RenderResult> => {
     const { durationSeconds } = renderer;
-    renderer.beforeDecoding();
+    await renderer.beforeDecoding();
     rendered.push({ presets: await input.choosePresets(durationSeconds), input });
     renderer.before(rendered.length);
     await writeFile(input.outputPath, `video of ${await readFile(input.audioPath, 'utf8')}`);
@@ -86,16 +94,16 @@ export async function harness(
     log: () => {},
   });
 
-  const { account } = service.createAccount('192.0.2.1');
+  const { account } = await service.createAccount('192.0.2.1');
   const upload = async (owner = account) => {
-    const created = service.createUpload({ account: owner, ip: '192.0.2.1' });
+    const created = await service.createUpload({ account: owner, ip: '192.0.2.1' });
     const body = new Blob(['song']).stream();
     await storage.receive(uploadKey(created.id), body, created.maxBytes);
     return created.id;
   };
   const caller = { account, ip: '192.0.2.1' };
   const close = async () => {
-    store.close();
+    await store.close();
     await rm(dir, { recursive: true, force: true });
   };
   return {

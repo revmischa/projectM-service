@@ -29,6 +29,7 @@ import {
   toOffer,
   toPresetView,
   toRenderView,
+  toRenderViews,
   toUploadView,
   uploadSchema,
 } from './schemas.ts';
@@ -265,7 +266,7 @@ export function createApp(options: AppOptions) {
     const key = /^Bearer (\S+)$/i.exec(authorization ?? '')?.[1];
     // The website has a cookie instead. Agents use /mcp, and they have a key.
     const token = authorization || c.req.path === '/mcp' ? undefined : cookie.get(c);
-    const visitor = signIn.account(token);
+    const visitor = await signIn.account(token);
     if (visitor) {
       checkOrigin(c, signIn);
       c.set('account', visitor);
@@ -277,7 +278,7 @@ export function createApp(options: AppOptions) {
       const message = 'Send your API key as "Authorization: Bearer <key>"';
       throw new ServiceError('unauthorized', message);
     }
-    c.set('account', service.authenticate(key));
+    c.set('account', await service.authenticate(key));
     await next();
   });
   for (const path of [
@@ -309,18 +310,20 @@ export function createApp(options: AppOptions) {
   });
 
   addSessionRoutes(app, { service, signIn, clientIp });
-  app.openapi(routes.offer, (c) => c.json(toOffer(service, clientIp(c)), 200));
-  app.openapi(routes.createAccount, (c) => {
+  app.openapi(routes.offer, async (c) => c.json(await toOffer(service, clientIp(c)), 200));
+  app.openapi(routes.createAccount, async (c) => {
     checkForeignOrigin(c, signIn);
-    const { account, apiKey } = service.createAccount(clientIp(c));
-    return c.json({ account: toAccountView(service, account), apiKey }, 201);
+    const { account, apiKey } = await service.createAccount(clientIp(c));
+    return c.json({ account: await toAccountView(service, account), apiKey }, 201);
   });
-  app.openapi(routes.account, (c) => c.json(toAccountView(service, c.get('account')), 200));
+  app.openapi(routes.account, async (c) =>
+    c.json(await toAccountView(service, c.get('account')), 200),
+  );
   app.openapi(routes.deleteAccount, async (c) => {
     const token = c.get('session');
     if (token) {
       checkShown(c, c.get('account'));
-      signIn.checkConfirmed(token);
+      await signIn.checkConfirmed(token);
     }
     await service.deleteAccount(c.get('account'), { confirmed: token !== undefined });
     return c.body(null, 204);
@@ -329,26 +332,26 @@ export function createApp(options: AppOptions) {
     await service.deleteUpload(c.get('account'), c.req.valid('param').id);
     return c.body(null, 204);
   });
-  app.openapi(routes.createUpload, (c) =>
-    c.json(toUploadView(service.createUpload(caller(c))), 201),
+  app.openapi(routes.createUpload, async (c) =>
+    c.json(toUploadView(await service.createUpload(caller(c))), 201),
   );
   app.openapi(routes.createRender, async (c) => {
     const { uploadId, presets: selection, ...spec } = c.req.valid('json');
     const render = await service.createRender(caller(c), { uploadId, spec, selection });
-    return c.json(toRenderView(service, render), 202);
+    return c.json(await toRenderView(service, render), 202);
   });
-  app.openapi(routes.listRenders, (c) => {
-    const renders = service.listRenders(c.get('account'), 50);
-    return c.json({ renders: renders.map((render) => toRenderView(service, render)) }, 200);
+  app.openapi(routes.listRenders, async (c) => {
+    const renders = await service.listRenders(c.get('account'), 50);
+    return c.json({ renders: await toRenderViews(service, renders) }, 200);
   });
-  app.openapi(routes.getRender, (c) => {
-    const render = service.getRender(c.get('account'), c.req.valid('param').id);
-    return c.json(toRenderView(service, render), 200);
+  app.openapi(routes.getRender, async (c) => {
+    const render = await service.getRender(c.get('account'), c.req.valid('param').id);
+    return c.json(await toRenderView(service, render), 200);
   });
   app.openapi(routes.retryRender, async (c) => {
     const { id } = c.req.valid('param');
     const render = await service.retryRender(caller(c), id, c.req.valid('json'));
-    return c.json(toRenderView(service, render), 202);
+    return c.json(await toRenderView(service, render), 202);
   });
   app.openapi(routes.deleteVideo, async (c) => {
     await service.deleteVideo(c.get('account'), c.req.valid('param').id);
@@ -366,7 +369,7 @@ export function createApp(options: AppOptions) {
     const event = payments?.readWebhook(await c.req.text(), signature);
     // It throws if the signature is wrong.
     if (payments) c.set('isExempt', true);
-    if (event) log('payment', { ...event, applied: service.handlePayment(event) });
+    if (event) log('payment', { ...event, applied: await service.handlePayment(event) });
     return c.body(null, 204);
   });
   app.openapi(routes.presets, (c) => {
@@ -381,7 +384,7 @@ export function createApp(options: AppOptions) {
     type: 'http',
     scheme: 'bearer',
   });
-  app.post('/mcp', (c) =>
+  app.post('/mcp', async (c) =>
     handleMcp(c.req.raw, { service, caller: caller(c), ...(payments ? { payments } : {}) }),
   );
   // There are no sessions, so there is nothing to listen to or to end.

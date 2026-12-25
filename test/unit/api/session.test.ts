@@ -23,7 +23,7 @@ async function stop() {
   await h.close();
   await provider.close();
 }
-beforeEach(() => start(HTTPS));
+beforeEach(async () => start(HTTPS));
 afterEach(stop);
 
 /** As a page of this site would, unless told otherwise. */
@@ -33,7 +33,7 @@ async function call(method: string, path: string, body?: unknown, headers = {}) 
     headers: {
       ...{ cookie, origin: h.signIn.origin, 'content-type': 'application/json' },
       // The page says which account it shows.
-      'x-account': h.signIn.account(cookie.split('=')[1])?.id ?? '',
+      'x-account': (await h.signIn.account(cookie.split('=')[1]))?.id ?? '',
       ...headers,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -121,7 +121,7 @@ describe('the session cookie', () => {
   });
 
   it('is not needed with an API key, from anywhere, and is no key itself', async () => {
-    const { apiKey, account } = h.service.createAccount('192.0.2.7');
+    const { apiKey, account } = await h.service.createAccount('192.0.2.7');
     await call('POST', '/v1/session');
     const withKey = { authorization: `Bearer ${apiKey}`, origin: 'https://example.com' };
     expect((await call('GET', '/v1/account', undefined, withKey)).body.id).toBe(account.id);
@@ -219,7 +219,7 @@ it('deletes an account without a sign-in with the cookie or the key', async () =
   await call('POST', '/v1/session');
   h.clock.now += DAY;
   expect((await call('DELETE', '/v1/account')).status).toBe(204);
-  const { apiKey } = h.service.createAccount('192.0.2.7');
+  const { apiKey } = await h.service.createAccount('192.0.2.7');
   const withKey = { authorization: `Bearer ${apiKey}` };
   expect((await call('DELETE', '/v1/account', undefined, withKey)).status).toBe(204);
 });
@@ -246,8 +246,8 @@ it('signs out everywhere', async () => {
 });
 
 it('only moves accounts into the one that the page shows', async () => {
-  const old = h.service.createAccount('192.0.2.7');
-  const move = (id: string) =>
+  const old = await h.service.createAccount('192.0.2.7');
+  const move = async (id: string) =>
     call('POST', '/v1/session/exchange', { keys: [old.apiKey], move: true }, { 'x-account': id });
   // The page shows an account, but none is open.
   expect(await move('acc_other')).toMatchObject(refused(409, 'other_account'));
@@ -257,13 +257,13 @@ it('only moves accounts into the one that the page shows', async () => {
   for (const shown of ['acc_other', '']) {
     expect(await move(shown)).toMatchObject(refused(409, 'other_account'));
   }
-  expect(h.store.isClosed(old.account.id)).toBe(false);
+  expect(await h.store.isClosed(old.account.id)).toBe(false);
   // Without moving anything, nobody has to say so.
   const look = { keys: [old.apiKey] };
   const asked = await call('POST', '/v1/session/exchange', look, { 'x-account': '' });
   expect(asked.body.others).toEqual([0]);
   expect((await move(id)).status).toBe(200);
-  expect(h.store.currentAccount(old.account.id)).toBe(id);
+  expect(await h.store.currentAccount(old.account.id)).toBe(id);
 });
 
 it('replaces a key at once, or leaves the old one', async () => {
@@ -275,12 +275,12 @@ it('replaces a key at once, or leaves the old one', async () => {
   const late = await call('POST', '/v1/session/key?replace=true');
   expect(late).toMatchObject(refused(403, 'confirm_first'));
   const { id } = (await session()).account;
-  expect(h.service.authenticate(old).id).toBe(id);
+  expect((await h.service.authenticate(old)).id).toBe(id);
   h.clock.now -= 11 * 60 * 1000;
   const { status, body } = await call('POST', '/v1/session/key?replace=true');
   expect(status).toBe(201);
-  expect(h.service.authenticate(body.apiKey).id).toBe(id);
-  expect(() => h.service.authenticate(old)).toThrow('Unknown');
+  expect((await h.service.authenticate(body.apiKey)).id).toBe(id);
+  await expect(h.service.authenticate(old)).rejects.toThrow('Unknown');
 });
 
 it('says whether what someone paid for is in this account', async () => {
@@ -316,7 +316,7 @@ it('lets one address try to sign in only so often', async () => {
 });
 
 it('exchanges keys, and makes and revokes one', async () => {
-  const { apiKey, account } = h.service.createAccount('192.0.2.7');
+  const { apiKey, account } = await h.service.createAccount('192.0.2.7');
   const keys = [apiKey, 'pm_unknown'];
   const answer = await call('POST', '/v1/session/exchange', { keys });
   expect(answer.body).toEqual({
@@ -326,9 +326,9 @@ it('exchanges keys, and makes and revokes one', async () => {
   expect(answer.headers.get('cache-control')).toBe('no-store');
   expect(await session()).toMatchObject({ account: { id: account.id }, hasKey: true });
   expect((await call('DELETE', '/v1/session/key')).status).toBe(204);
-  expect(() => h.service.authenticate(apiKey)).toThrow();
+  await expect(h.service.authenticate(apiKey)).rejects.toThrow();
   const { body } = await call('POST', '/v1/session/key');
-  expect(h.service.authenticate(body.apiKey).id).toBe(account.id);
+  expect((await h.service.authenticate(body.apiKey)).id).toBe(account.id);
 });
 
 describe('Google', () => {

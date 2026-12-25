@@ -59,3 +59,15 @@ export function limitsFor(caller: string, limit: number): { network: string; lim
 /** Whether a caller did something as often as it may, or everyone around it more than that. */
 export const isAtLimit = (caller: string, limit: number, count: (network: string) => number) =>
   limitsFor(caller, limit).some((each) => count(each.network) >= each.limit);
+
+/** The same for what has to be looked up. */
+export async function isAtStoredLimit(
+  caller: string,
+  limit: number,
+  count: (network: string) => Promise<number>,
+): Promise<boolean> {
+  for (const each of limitsFor(caller, limit)) {
+    if ((await count(each.network)) >= each.limit) return true;
+  }
+  return false;
+}
