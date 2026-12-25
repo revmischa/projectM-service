@@ -12,7 +12,7 @@ const code = $('stage-code');
 
 const EACH_MS = 30_000;
 /** An open page goes through this many by itself, then repeats them. Each takes a few megabytes. */
-const BY_ITSELF = 4;
+const BY_ITSELF = 12;
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 let backdrops = [];
