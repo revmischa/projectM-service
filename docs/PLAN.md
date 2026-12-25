@@ -67,7 +67,9 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   | `/v1/*` and `/mcp` | the public function | Everything else. These are two rules                                      |
 
   Once `/v1/*` goes to the function, don't roll the page back to a release that asks for the code of presets under
-  `/v1/presets/`. It wouldn't get it anymore.
+  `/v1/presets/`. It wouldn't get it anymore. By then, the pictures of all presets have to be in the bucket, not only the
+  code of those in the samples. The function at CloudFront is too small to list them all, so S3 answers for those that
+  don't exist, and a removed preset has to go from the bucket too.
 - **Lambda Web Function**: runs our Node server as it is, with many requests in one environment. CloudFront signs its
   requests to it (`IamAuth`), so nobody gets around the firewall. The
   signature has a header of its own and leaves our `Authorization` alone, and requests with a body need no hash. The free
