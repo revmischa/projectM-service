@@ -76,7 +76,7 @@ async function until(limit: string, get: () => Promise<number | string>) {
 describe('download limits', () => {
   it('count the files of the website and the answers of the API', async () => {
     const get = start({ total: 10 * MB });
-    const bytes = await until('all we can today', () => get(LOOP));
+    const bytes = await until('all we can today', () => get('/app.js'));
     expect(bytes).toBeGreaterThan(9 * MB);
     expect(bytes).toBeLessThan(10.1 * MB);
     expect(await get('/v1/something')).toContain('all we can today');

@@ -129,7 +129,7 @@ export async function startServer(
     '/',
     healthRoutes({ commit, store, ...(remoteWorker ? { remoteWorker } : { worker }) }),
   );
-  app.route('/', pageRoutes());
+  app.route('/', pageRoutes({ catalog, dataDir: config.dataDir }));
 
   const saveSent = () => {
     try {
