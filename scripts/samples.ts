@@ -81,7 +81,7 @@ const list = [];
 for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of samples) {
   await ffmpeg('-i', `/from/${audio}`, '-vn', '-b:a', '256k', `/to/${id}.mp3`);
   const small = ['-i', `/from/${video}`, '-vf', 'scale=1920:1080:flags=lanczos,format=yuv420p'];
-  // About half the size of H.264 for the same picture. Most browsers play it.
+  // About a third smaller than H.264 for the same picture. Most browsers play it.
   await ffmpeg(
     ...[...small, '-c:v', 'libsvtav1', '-preset', '8', '-crf', '46', '-g', '300'],
     ...['-c:a', 'libopus', '-b:a', '160k', `/to/${id}.webm`],
