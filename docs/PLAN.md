@@ -361,8 +361,12 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
    - A test of signing in with real passkeys and Google.
 8. **Selling credits**:
    - Prices, from what renders cost and how long they take. The benchmark has short clips, so whole songs in each quality first.
-   - A Stripe account. First its test mode against the real thing: a purchase, a refund, a dispute and a webhook that comes twice.
-   - Terms, refund rules, a privacy page, a takedown address, and sales tax.
+   - One simple way to pay at first: Stripe's own checkout page, since the code for it is there. PayPal would need code of
+     its own for payments, refunds and disputes. First Stripe's test mode: a purchase, a refund, a dispute and a webhook that comes twice.
+   - Before any money is taken: terms that make uploaders responsible for their music, refund rules, a privacy page, a
+     takedown address with a registered agent, sales tax, and the checks and the warning for flashes.
+   - A lawyer's look at the terms, the presets and the patents on H.264 and HEVC. Until then, consider offering only presets
+     whose authors agreed.
    - A daily limit on spending, and a restored backup.
 
 ## Decisions
@@ -379,3 +383,4 @@ Open:
 
 1. Prices, after the benchmark.
 2. A Stripe account, or another seller that handles sales tax. Needed before selling, not for the preview.
+3. Whether paid videos use all presets, or only those with permission.
