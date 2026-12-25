@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { ServiceError } from '../service/errors.ts';
+import { isAtLimit, limitsFor } from '../service/network.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How often a video can be downloaded in full each day. Playing parts of it counts as parts. */
@@ -21,7 +22,7 @@ export interface DownloadLimits {
   total: number;
   /** The videos of one account, whoever downloads them. */
   perAccount: number;
-  /** What goes to one address. */
+  /** What goes to one address. The network around it may have more, see `limitsFor`. */
   perNetwork: number;
 }
 
@@ -89,7 +90,8 @@ export class Downloads {
       const message = 'Your videos were downloaded as often as we can today. Try again tomorrow';
       throw new ServiceError('rate_limited', message);
     }
-    if (this.#today(`network ${network}`) >= perNetwork * share) {
+    const sentTo = (each: string) => this.#today(`network ${each}`);
+    if (isAtLimit(network, perNetwork * share, sentTo)) {
       const message = 'Too many downloads from this address today. Try again tomorrow';
       throw new ServiceError('rate_limited', message);
     }
@@ -101,7 +103,7 @@ export class Downloads {
     if (file && this.#isFirstCopy(file)) {
       this.#first.set(file.key, (this.#first.get(file.key) ?? 0) + bytes);
     } else {
-      names.push(`network ${network}`);
+      for (const each of limitsFor(network, 0)) names.push(`network ${each.network}`);
       if (file?.account) names.push(`account ${file.account}`);
     }
     for (const name of names) this.#sent.set(name, this.#today(name) + bytes);

@@ -7,6 +7,7 @@ import { type DownloadEnv, type DownloadLimits, Downloads } from '../../../src/a
 import { fileRoutes, pageRoutes } from '../../../src/api/files.ts';
 import { loadConfig } from '../../../src/config.ts';
 import { ServiceError } from '../../../src/service/errors.ts';
+import { joinNetworks, networksOf } from '../../../src/service/network.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
 import { DAY } from '../service/harness.ts';
@@ -119,6 +120,18 @@ describe('download limits', () => {
     const bytes = await until('from this address', () => get(LOOP, 'first'));
     expect(bytes).toBeLessThan(5.1 * MB);
     expect(await get(LOOP, 'second')).toBeGreaterThan(MB / 10);
+  });
+
+  it('give the network around some homes three times the share of one', async () => {
+    const get = start({ total: 1000 * MB, perNetwork: 5 * MB });
+    const from = (address: string) =>
+      until('from this address', () => get(LOOP, joinNetworks(networksOf(address))));
+    for (const home of ['100', '200', '300']) {
+      expect(await from(`2001:db8:1:${home}::1`)).toBeGreaterThan(4 * MB);
+    }
+    expect(await from('2001:db8:1:400::1')).toBeLessThan(0.5 * MB);
+    expect(await from('2001:db8:2:100::1')).toBeGreaterThan(4 * MB);
+    expect(await from('192.0.2.1')).toBeGreaterThan(4 * MB);
   });
 
   it('give one account its share, wherever its videos go', async () => {

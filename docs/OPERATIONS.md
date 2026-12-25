@@ -136,8 +136,9 @@ who only connected Google can't get in from a new browser.
 
 ## Limits per address
 
-New accounts, their free credits, uploads, free videos, failed videos and requests a minute are limited per address.
-For that, an address is what one home or office gets from its provider: a single one with IPv4, and a /56 with IPv6.
+New accounts, their free credits, uploads, free videos, failed videos, downloads and requests a minute are limited per
+address. For that, an address is what one home or office gets from its provider: a single one with IPv4, and a /56 with
+IPv6.
 
 Some get a /48 instead, which is 256 times as large. Others share one with their provider's other customers, such as
 people on their phones. So a whole /48 may do three times what a single home may. `networksOf` and `limitsFor` in
