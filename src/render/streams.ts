@@ -67,15 +67,17 @@ export function streamArgs({ input, folder, id, codec, stream, gpu = false }: St
   ];
 }
 
-/** One second at the highest rate, the most that HEVC allows for 4K. */
-const limits = ({ mbit }: Stream) => ['-maxrate', `${mbit}M`, '-bufsize', `${mbit}M`];
+/** HEVC allows no more than one second at the highest rate for 4K. */
+const limits = (codec: Codec, { mbit }: Stream) => [
+  ...['-maxrate', `${mbit}M`, '-bufsize', `${codec === 'avc' ? 2 * mbit : mbit}M`],
+];
 
 function cpuEncoder(codec: Codec, stream: Stream): string[] {
   const [level] = stream[codec];
   return codec === 'avc'
     ? [
         ...['-c:v', 'libx264', '-preset', 'medium', '-crf', '23', '-sc_threshold', '0'],
-        ...['-profile:v', 'high', '-level', level, ...limits(stream)],
+        ...['-profile:v', 'high', '-level', level, ...limits(codec, stream)],
       ]
     : [
         ...[
@@ -87,7 +89,7 @@ function cpuEncoder(codec: Codec, stream: Stream): string[] {
           '24',
           '-tag:v',
           'hvc1',
-          ...limits(stream),
+          ...limits(codec, stream),
         ],
         ...['-x265-params', `level-idc=${level}:high-tier=0:scenecut=0:open-gop=0:log-level=error`],
       ];
@@ -97,7 +99,7 @@ function gpuEncoder(codec: Codec, stream: Stream): string[] {
   const [level] = stream[codec];
   return [
     ...['-c:v', codec === 'avc' ? 'h264_nvenc' : 'hevc_nvenc', '-preset', 'p6', '-tune', 'hq'],
-    ...['-rc', 'vbr', '-cq', '26', '-b:v', `${stream.mbit * 0.7}M`, ...limits(stream)],
+    ...['-rc', 'vbr', '-cq', '26', '-b:v', `${stream.mbit * 0.7}M`, ...limits(codec, stream)],
     ...['-spatial-aq', '1', '-temporal-aq', '1', '-rc-lookahead', '32'],
     ...['-g', String(stream.fps * SEGMENT_SECONDS), '-forced-idr', '1', '-no-scenecut', '1'],
     ...['-profile:v', codec === 'avc' ? 'high' : 'main', '-level', level],
