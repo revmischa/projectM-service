@@ -9,6 +9,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const COPIES_PER_DAY = 10;
 /** One to watch and one to keep. They only count in total, so a new video always fits in the shares. */
 const FIRST_COPIES = 2;
+/** What the first copies of one account or address may take of the total, or a few long videos could use up a day. */
+const FIRST_SHARE = 0.4;
 /** Samples need no account, so without a limit of their own they could use up everyone's downloads. */
 const SAMPLES_SHARE = 0.2;
 /** What is left of each limit is for the page and the API, so that those go on without videos. */
@@ -103,7 +105,10 @@ export class Downloads {
       const message = `A video can be downloaded ${COPIES_PER_DAY} times a day. Try again tomorrow`;
       throw new ServiceError('rate_limited', message);
     }
-    if (file && this.#isFirstCopy(file)) return;
+    if (file && this.#isFirstCopy(file)) {
+      this.#checkFirst(network, file, 0);
+      return;
+    }
     if (file?.account && this.#today(`account ${file.account}`) >= perAccount) {
       const message = 'Your videos were downloaded as often as we can today. Try again tomorrow';
       throw new ServiceError('rate_limited', message);
@@ -111,6 +116,25 @@ export class Downloads {
     const sentTo = (each: string) => this.#today(`network ${each}`);
     if (isAtLimit(network, perNetwork * share, sentTo)) {
       const message = 'Too many downloads from this address today. Try again tomorrow';
+      throw new ServiceError('rate_limited', message);
+    }
+  }
+
+  /** Throws if this account or network has had its share of new videos, or would with this many bytes more. */
+  #checkFirst(network: string, { account }: SentFile, bytes: number): void {
+    const { total } = this.#limits;
+    const isOver = (name: string, most: number) => {
+      const had = this.#today(`first ${name}`);
+      // The first one always goes, or a small total would never send a long video.
+      return had >= most || (had > 0 && had + bytes > most);
+    };
+    const networks = limitsFor(network, total * FIRST_SHARE);
+    if (
+      isOver(`of ${account}`, total * FIRST_SHARE) ||
+      networks.some((each) => isOver(each.network, each.limit))
+    ) {
+      const message =
+        'You have downloaded as many new videos as we can send today. Try again tomorrow';
       throw new ServiceError('rate_limited', message);
     }
   }
@@ -137,10 +161,12 @@ export class Downloads {
     this.#sent.set('total', this.#today('total') + bytes);
     this.#sent.set('samples', this.#today('samples') + (isSample ? bytes : 0));
     const names = file && !isSample ? [`video ${file.key}`] : [];
+    const networks = limitsFor(network, 0).map((each) => each.network);
     if (file && this.#isFirstCopy(file)) {
       this.#first.set(file.key, (this.#first.get(file.key) ?? 0) + bytes);
+      names.push(`first of ${file.account}`, ...networks.map((each) => `first ${each}`));
     } else {
-      for (const each of limitsFor(network, 0)) names.push(`network ${each.network}`);
+      names.push(...networks.map((each) => `network ${each}`));
       if (file?.account) names.push(`account ${file.account}`);
     }
     for (const name of names) this.#sent.set(name, this.#today(name) + bytes);
@@ -153,6 +179,14 @@ export class Downloads {
     const until = this.#going.get(name) ?? 0;
     if (until - now >= LEAST_LEFT_MS) return until;
     this.check(network, file);
+    // It can't be cut off later, when a limit is reached.
+    if (this.#isFirstCopy(file)) this.#checkFirst(network, file, file.size);
+    if (this.#today('total') + file.size > this.#limits.total * FILES_SHARE) {
+      throw new ServiceError(
+        'busy',
+        'We have no room to send a video this large today. Try again tomorrow',
+      );
+    }
     this.add(file.size, network, file);
     this.#going.set(name, now + ONE_DOWNLOAD_MS);
     return now + ONE_DOWNLOAD_MS;
