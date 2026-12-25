@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { awsEnvironment, Bucket } from '../../../infra/aws.ts';
 import { AwsSite } from '../../../infra/cloud.ts';
+import { foldersOf } from '../../../infra/release.ts';
+import type { Stage } from '../../../infra/stage.ts';
 import { smallSite } from './cloudfront.ts';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
@@ -46,20 +48,25 @@ afterEach(async () => {
   await rm(dir, { recursive: true });
 });
 
-const key = (KeyState: string) => JSON.stringify({ KeyMetadata: { KeyId: 'key-1', KeyState } });
+const key = JSON.stringify({ KeyMetadata: { KeyId: 'key-1' } });
 const credentials = (id: string) =>
   JSON.stringify({ AccessKeyId: id, SecretAccessKey: 'secret', SessionToken: `token-${id}` });
 const asAccount = (): typeof answers => [
   ['get-caller-identity', () => ACCOUNT],
   ['export-credentials', () => credentials('ID')],
-  ['describe-key', () => key('Enabled')],
+  ['describe-key', () => key],
 ];
-const stage = (env: Env = {}) =>
+const stage = (env: Env = {}, name: Stage = 'dev') =>
   new AwsSite(
-    'dev',
-    { AWS_ACCOUNT_ID: ACCOUNT, AWS_REGION: 'us-west-2', ...env },
+    name,
+    { AWS_ACCOUNT_ID: ACCOUNT, AWS_REGION: 'us-west-2', SITE_STATE_DIR: dir, ...env },
     join(dir, 'out'),
   );
+/** What Alchemy leaves of `dev` on this computer. */
+const writeState = async (outputs: object) => {
+  await mkdir(join(dir, 'state/trackmelt/dev'), { recursive: true });
+  await writeFile(join(dir, 'state/trackmelt/dev/__stack_output__.json'), JSON.stringify(outputs));
+};
 
 it('names the files of a folder as they are in the bucket', async () => {
   await mkdir(join(dir, 'presets/1/a'), { recursive: true });
@@ -81,7 +88,7 @@ describe('the credentials', () => {
   it('are renewed by the AWS CLI, and are new each time Alchemy starts', async () => {
     let count = 0;
     answers = [['export-credentials', () => credentials(`ID${++count}`)], ...asAccount()];
-    const site = new AwsSite('dev', await awsEnvironment(), join(dir, 'out'));
+    const site = new AwsSite('prod', await awsEnvironment(), join(dir, 'out'));
     await site.deploy(null);
     await site.deploy(smallSite().release);
     const alchemy = linesWith('alchemy deploy').map(({ env }) => env);
@@ -95,7 +102,7 @@ describe('the credentials', () => {
 
   it('have to stay those of the same account', async () => {
     answers = asAccount();
-    const site = new AwsSite('dev', await awsEnvironment(), join(dir, 'out'));
+    const site = new AwsSite('prod', await awsEnvironment(), join(dir, 'out'));
     answers = [['get-caller-identity', () => '444455556666'], ...asAccount()];
     await expect(site.deploy(null)).rejects.toThrow('another account');
     expect(linesWith('alchemy deploy')).toEqual([]);
@@ -112,36 +119,77 @@ it('takes the release and the state from nowhere else', async () => {
   expect(inherited.map((env) => env.SITE_RELEASE)).toEqual([undefined, join(dir, 'release.json')]);
 });
 
-describe('destroy', () => {
-  it('can be repeated until the key is scheduled for deletion', async () => {
-    const isDeleted = () => linesWith('delete-bucket').length > 0;
-    answers = [
-      ['head-bucket', () => (isDeleted() ? new Error('404') : '')],
-      ['schedule-key-deletion', () => new Error('denied')],
-      ...asAccount(),
-    ];
-    await expect(stage().destroy()).rejects.toThrow('denied');
-    answers.splice(1, 1);
-    await stage().destroy();
-    expect(linesWith('schedule-key-deletion')).toHaveLength(2);
-    expect(isDeleted()).toBe(true);
+describe('the state', () => {
+  it('of dev is in the folder that is named, with no bucket or key', async () => {
+    answers = asAccount();
+    expect(() => stage({ SITE_STATE_DIR: undefined })).toThrow('SITE_STATE_DIR');
+    expect(await stage().hasState()).toBe(false);
+    await stage().deploy(smallSite().release);
+    expect(linesWith('alchemy deploy')[0]?.env.ALCHEMY_DIR).toBe(dir);
+    expect(ran.filter(({ line }) => /kms|alchemy-state/.test(line))).toEqual([]);
   });
 
-  it('goes on when the key is scheduled already', async () => {
-    answers = [['describe-key', () => key('PendingDeletion')], ...asAccount()];
+  it('of dev is gone after a destroy, which can be repeated until then', async () => {
+    await expect(stage().destroy()).rejects.toThrow('not been deployed');
+    await writeState({});
+    answers = [['alchemy destroy', () => new Error('denied')], ...asAccount()];
+    await expect(stage().destroy()).rejects.toThrow('denied');
+    expect(await stage().hasState()).toBe(true);
+    answers = asAccount();
     await stage().destroy();
-    expect(linesWith('schedule-key-deletion')).toEqual([]);
-    expect(linesWith('delete-bucket')).toHaveLength(1);
+    expect(await stage().hasState()).toBe(false);
+  });
+
+  it('of prod is in a bucket, and never deleted', async () => {
+    answers = asAccount();
+    expect(await stage({}, 'prod').hasState()).toBe(true);
+    expect(linesWith('head-bucket')[0]?.line).toContain(`alchemy-state-trackmelt-prod-${ACCOUNT}`);
+    await expect(stage({}, 'prod').destroy()).rejects.toThrow('not on this computer');
+    expect(linesWith('alchemy destroy')).toEqual([]);
+  });
+});
+
+describe('the bucket with the files', () => {
+  const release = smallSite().release;
+  const bucketOf = async (site: AwsSite) => {
+    answers = asAccount();
+    ran = [];
+    await (await site.files())?.list();
+    return /--bucket (\S+)/.exec(linesWith('list-objects-v2')[0]?.line ?? '')?.[1];
+  };
+
+  it('is the one of prod for both stages', async () => {
+    const prod = stage({}, 'prod');
+    expect(await bucketOf(prod)).toBe(`trackmelt-files-${ACCOUNT}-us-west-2`);
+    expect(await bucketOf(stage())).toBe(`trackmelt-files-${ACCOUNT}-us-west-2`);
+    const elsewhere = stage({ SITE_PROD_ACCOUNT_ID: '444455556666' });
+    expect(await bucketOf(elsewhere)).toBe('trackmelt-files-444455556666-us-west-2');
+    expect([prod.ownsFiles, stage().ownsFiles]).toEqual([true, false]);
+  });
+
+  it('is only missing when S3 says so', async () => {
+    answers = [['head-bucket', () => new Error('(404) Not Found')]];
+    expect(await stage().files()).toBeNull();
+    answers = [['head-bucket', () => new Error('(403) Forbidden')]];
+    await expect(stage().files()).rejects.toThrow('403');
+  });
+
+  it('gets files that are not there yet, and none is replaced', async () => {
+    const folder = foldersOf(release)[0] ?? '';
+    await mkdir(join(dir, folder), { recursive: true });
+    await writeFile(join(dir, folder, 'index.html'), '');
+    await new Bucket('files', {}, dir).send(folder);
+    expect(linesWith('s3 cp').map(({ line }) => line.includes('--no-overwrite'))).toEqual([true]);
   });
 });
 
 describe('the status', () => {
   it('says what is missing before a deploy is complete', async () => {
-    answers = [['__stack_output__', () => '{"bucket":"files"}']];
+    await writeState({});
     const missing = 'no address, distributionId, functions yet';
     await expect(stage().report()).rejects.toThrow(missing);
     await expect(stage().inspect(smallSite().release)).rejects.toThrow(missing);
-    answers = [['head-bucket', () => new Error('404')]];
+    await rm(join(dir, 'state'), { recursive: true });
     await expect(stage().report()).rejects.toThrow('not been deployed yet');
   });
 });

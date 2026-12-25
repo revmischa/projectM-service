@@ -1,16 +1,20 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { commands, type Files, type Site } from '../../../infra/commands.ts';
-import type { Release } from '../../../infra/release.ts';
+import { foldersOf, type Release } from '../../../infra/release.ts';
+import type { Stage } from '../../../infra/stage.ts';
 import { LOOP, serve, smallSite } from './cloudfront.ts';
 
 const WITHDRAWN = '000000000001';
 
 /** A stage in memory. What is live answers through our functions, as at CloudFront. */
 class FakeSite implements Site {
-  readonly stage = 'dev';
+  readonly stage: Stage;
   isProtected = false;
-  bucket: Map<string, string> | null = null;
+  readonly ownsFiles: boolean;
+  /** The same one for both stages. */
+  readonly store: { bucket: Map<string, string> | null };
   live: Release | null = null;
+  isStateLost = false;
   domainProblem = '';
   checkProblem = '';
   /** Stops at this step, as if the program had been interrupted there. */
@@ -18,8 +22,19 @@ class FakeSite implements Site {
   steps: string[] = [];
   readonly #built: () => ReadonlyMap<string, string>;
 
-  constructor(built: () => ReadonlyMap<string, string>) {
+  constructor(built: () => ReadonlyMap<string, string>, stage: Stage = 'prod', shared?: FakeSite) {
     this.#built = built;
+    this.stage = stage;
+    this.ownsFiles = stage === 'prod';
+    this.store = shared?.store ?? { bucket: null };
+  }
+
+  get bucket() {
+    return this.store.bucket;
+  }
+
+  set bucket(bucket) {
+    this.store.bucket = bucket;
   }
 
   #step(name: string) {
@@ -45,7 +60,7 @@ class FakeSite implements Site {
         for (const [name, content] of this.#built()) {
           if (!name.startsWith(`${folder}/`)) continue;
           this.#step(`send ${name}`);
-          bucket.set(name, content);
+          if (!bucket.has(name)) bucket.set(name, content);
         }
       },
       names: async (folder) =>
@@ -54,9 +69,15 @@ class FakeSite implements Site {
           .map((name) => name.slice(folder.length + 1)),
       list: async () => [...bucket.keys()],
       removeFolder: async (folder) => {
+        if (!this.ownsFiles) throw new Error('Access denied');
+        this.#step(`remove ${folder}`);
         for (const key of bucket.keys()) if (key.startsWith(`${folder}/`)) bucket.delete(key);
       },
     };
+  }
+
+  async hasState() {
+    return !this.isStateLost;
   }
 
   async deploy(release: Release | null) {
@@ -77,7 +98,8 @@ class FakeSite implements Site {
   }
 
   async destroy() {
-    this.bucket = this.live = null;
+    this.#step('destroy');
+    this.live = null;
   }
 
   async status(path: string): Promise<number> {
@@ -262,6 +284,14 @@ it('changes nothing when the domain leads somewhere else', async () => {
   expect(site.steps).toEqual([]);
 });
 
+it('does not make a second site when the state is lost', async () => {
+  site.isStateLost = true;
+  await run('deploy');
+  const { live, steps } = site;
+  await expect(run('deploy')).rejects.toThrow('state is not here');
+  expect([site.live, site.steps]).toEqual([live, steps]);
+});
+
 it('needs a deploy before anything else, and shows what a preview finds', async () => {
   for (const name of ['check', 'rollback'] as const) {
     await expect(run(name)).rejects.toThrow('not been deployed');
@@ -277,10 +307,154 @@ it('reports, and only deletes what is not protected', async () => {
   await run('status');
   expect(said).toEqual(['all quiet']);
   await run('deploy');
+  await expect(run('destroy')).rejects.toThrow("can't be deleted");
   site.isProtected = true;
   await expect(run('destroy')).rejects.toThrow("can't be deleted");
   expect(site.live).not.toBeNull();
-  site.isProtected = false;
-  await run('destroy');
-  expect(site.live).toBeNull();
+});
+
+describe('two stages with one bucket', () => {
+  let prod: FakeSite;
+  let dev: FakeSite;
+  const runOn = (target: FakeSite, name: keyof typeof commands, allowFewer = true) => {
+    site = target;
+    return run(name, allowFewer);
+  };
+  const stored = (song: string) =>
+    [...(prod.bucket?.keys() ?? [])].some((key) => key.startsWith(`samples/${song}/`));
+  const isWhole = ({ live, bucket }: FakeSite) =>
+    live !== null &&
+    foldersOf(live).every((folder) =>
+      [...(bucket?.keys() ?? [])].some((key) => key.startsWith(`${folder}/`)),
+    );
+
+  beforeEach(async () => {
+    prod = new FakeSite(() => built.files, 'prod');
+    dev = new FakeSite(() => built.files, 'dev', prod);
+    built = smallSite({ songs: ['a', 'b'] });
+    await runOn(prod, 'deploy');
+  });
+
+  it('need prod first, which has the bucket', async () => {
+    prod.bucket = null;
+    await expect(runOn(dev, 'deploy')).rejects.toThrow('Deploy prod first');
+    expect([dev.steps, prod.bucket]).toEqual([[], null]);
+  });
+
+  it('send what both show only once', async () => {
+    await runOn(dev, 'deploy');
+    expect(dev.steps).toEqual(['deploy']);
+    expect([await dev.status('/samples/b.mp3'), await prod.status('/samples/b.mp3')]).toEqual([
+      200, 200,
+    ]);
+  });
+
+  it('dev never deletes a file, whatever it does', async () => {
+    const before = [...(prod.bucket ?? [])].filter(([key]) => !key.startsWith('stages/'));
+    for (const songs of [['c'], ['a'], []]) {
+      built = smallSite({ songs, text: songs.join() });
+      await runOn(dev, 'deploy');
+    }
+    await runOn(dev, 'rollback');
+    await runOn(dev, 'destroy');
+    for (const [key, content] of before) expect(prod.bucket?.get(key)).toBe(content);
+    expect(isWhole(prod)).toBe(true);
+    expect(dev.live).toBeNull();
+    await runOn(prod, 'check');
+  });
+
+  it('prod keeps what dev shows, and removes it once dev has stopped', async () => {
+    built = smallSite({ songs: ['a', 'b', 'c'] });
+    await runOn(dev, 'deploy');
+    built = smallSite({ songs: ['a'] });
+    await runOn(prod, 'deploy');
+    expect([stored('b'), stored('c'), isWhole(dev)]).toEqual([true, true, true]);
+    expect(await prod.status('/samples/b.mp3')).toBe(404);
+    expect(said.join('\n')).toMatch(/Keeping samples\/b\/\w+, which the other stage shows/);
+    await runOn(dev, 'deploy');
+    expect(stored('b')).toBe(true);
+    await runOn(prod, 'deploy');
+    expect([stored('a'), stored('b'), stored('c')]).toEqual([true, false, false]);
+    expect([isWhole(prod), isWhole(dev)]).toEqual([true, true]);
+  });
+
+  it('prod removes what only a deleted dev had shown', async () => {
+    built = smallSite({ songs: ['a', 'c'] });
+    await runOn(dev, 'deploy');
+    dev.stopAt = 'destroy';
+    await expect(runOn(dev, 'destroy')).rejects.toThrow('Stopped');
+    dev.stopAt = '';
+    await runOn(dev, 'destroy');
+    built = smallSite({ songs: ['a', 'b'] });
+    await runOn(prod, 'deploy');
+    expect([stored('a'), stored('b'), stored('c')]).toEqual([true, true, false]);
+    built = smallSite({ songs: ['a', 'c'] });
+    await runOn(dev, 'deploy');
+    expect(isWhole(dev)).toBe(true);
+  });
+
+  it('prod keeps what dev is just sending, and what it had sent before a stop', async () => {
+    built = smallSite({ songs: ['a', 'c', 'd'] });
+    dev.stopAt = 'send samples/d';
+    await expect(runOn(dev, 'deploy')).rejects.toThrow('Stopped');
+    built = smallSite({ songs: ['a', 'b'] });
+    await runOn(prod, 'deploy');
+    expect([stored('b'), stored('c')]).toEqual([true, true]);
+    dev.stopAt = '';
+    built = smallSite({ songs: ['a'] });
+    await runOn(dev, 'deploy');
+    await runOn(prod, 'deploy');
+    expect([stored('b'), stored('c')]).toEqual([false, false]);
+  });
+
+  it('prod keeps what dev still shows when a deploy of dev stops', async () => {
+    built = smallSite({ songs: ['a', 'c'] });
+    await runOn(dev, 'deploy');
+    for (const step of ['send samples/d', 'deploy']) {
+      built = smallSite({ songs: ['a', 'd'] });
+      dev.stopAt = step;
+      await expect(runOn(dev, 'deploy')).rejects.toThrow('Stopped');
+      built = smallSite({ songs: ['a'] });
+      await runOn(prod, 'deploy');
+      expect([step, stored('b'), stored('c'), isWhole(dev)]).toEqual([step, false, true, true]);
+    }
+    dev.stopAt = '';
+    built = smallSite({ songs: ['a', 'd'] });
+    await runOn(dev, 'deploy');
+    built = smallSite({ songs: ['a'] });
+    await runOn(prod, 'deploy');
+    expect([stored('c'), stored('d'), isWhole(dev)]).toEqual([false, true, true]);
+  });
+
+  it('removes nothing when it is not clear what the other stage shows', async () => {
+    built = smallSite({ songs: ['a', 'c'] });
+    await runOn(dev, 'deploy');
+    for (const [note, text] of [
+      ['stages/dev/live.json', 'half'],
+      ['stages/dev/live.json', '"000000000000"'],
+      ['stages/dev/next.json', '{}'],
+    ] as const) {
+      const good = prod.bucket?.get(note) ?? '';
+      prod.bucket?.set(note, text);
+      prod.steps = [];
+      built = smallSite({ songs: ['a'] });
+      await expect(runOn(prod, 'deploy')).rejects.toThrow();
+      expect(prod.steps.filter((step) => step.startsWith('remove'))).toEqual([]);
+      prod.bucket?.set(note, good);
+    }
+    await runOn(prod, 'deploy');
+    expect([stored('b'), stored('c'), isWhole(dev)]).toEqual([false, true, true]);
+  });
+
+  it('go back each by themselves', async () => {
+    built = smallSite({ songs: ['a', 'b'], text: 'second' });
+    await runOn(prod, 'deploy');
+    built = smallSite({ songs: ['a'], text: 'on dev' });
+    await runOn(dev, 'deploy');
+    await expect(runOn(dev, 'rollback')).rejects.toThrow('no page before');
+    await runOn(prod, 'rollback');
+    expect(prod.live?.page).toBe(smallSite({ songs: ['a', 'b'] }).release.page);
+    expect(dev.live?.page).toBe(built.release.page);
+    expect([isWhole(prod), isWhole(dev)]).toEqual([true, true]);
+  });
 });

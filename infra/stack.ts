@@ -1,14 +1,23 @@
 import { readFileSync } from 'node:fs';
 import * as AWS from '@alchemy.run/aws';
 import * as Alchemy from 'alchemy';
-import * as Output from 'alchemy/Output';
 import * as RemovalPolicy from 'alchemy/RemovalPolicy';
 import { inMemoryState } from 'alchemy/State/InMemoryState';
+import { localState } from 'alchemy/State/LocalState';
 import * as Effect from 'effect/Effect';
 import { requestFunction, responseFunction } from './edge.ts';
+import { filesPolicy } from './policy.ts';
 import { releaseSchema } from './release.ts';
 import { readSettings } from './settings.ts';
-import { APP, type Part, STAGES, stageSchema, stateStoreName, tagsFor } from './stage.ts';
+import {
+  APP,
+  filesBucketName,
+  type Part,
+  STAGES,
+  stageSchema,
+  stateStoreName,
+  tagsFor,
+} from './stage.ts';
 
 // Set by `infra/site.ts`, which starts Alchemy.
 const stage = stageSchema.parse(process.env.ALCHEMY_STAGE);
@@ -16,7 +25,17 @@ const releaseFile = process.env.SITE_RELEASE;
 const release = releaseFile
   ? releaseSchema.parse(JSON.parse(readFileSync(releaseFile, 'utf8')))
   : undefined;
-const { domain, isProtected } = STAGES[stage];
+const { domain, isProtected, ownsFiles, hasLocalState } = STAGES[stage];
+const settings = readSettings(process.env);
+const accounts = {
+  prod: ownsFiles
+    ? settings.SITE_AWS_ACCOUNT_ID
+    : (settings.SITE_PROD_ACCOUNT_ID ?? settings.SITE_AWS_ACCOUNT_ID),
+  dev: ownsFiles
+    ? (settings.SITE_DEV_ACCOUNT_ID ?? settings.SITE_AWS_ACCOUNT_ID)
+    : settings.SITE_AWS_ACCOUNT_ID,
+};
+const filesBucket = filesBucketName({ account: accounts.prod, region: settings.SITE_AWS_REGION });
 
 /** Policies of AWS's own. The free plan of CloudFront allows no others. */
 const CACHE_BY_ADDRESS = '658327ea-f89d-4fab-a63d-7e88639e58f6';
@@ -59,36 +78,37 @@ const createBudget = () =>
       comparisonOperator: 'GREATER_THAN',
       threshold,
       thresholdType: 'ABSOLUTE_VALUE',
-      subscribers: [
-        { subscriptionType: 'EMAIL', address: readSettings(process.env).SITE_ALERT_EMAIL },
-      ],
+      subscribers: [{ subscriptionType: 'EMAIL', address: settings.SITE_ALERT_EMAIL }],
     })),
     tags: tags('budget'),
   });
 
-const site = Effect.gen(function* () {
-  const bucket = yield* AWS.S3.Bucket('Files', {
-    objectOwnership: 'BucketOwnerEnforced',
-    // `alchemy destroy` takes the files along, but only where it may run at all.
-    forceDestroy: !isProtected,
-    tags: tags('media'),
-    publicAccessBlock: {
-      blockPublicAcls: true,
-      ignorePublicAcls: true,
-      blockPublicPolicy: true,
-      restrictPublicBuckets: true,
+/** The files of both stages. */
+const createFilesBucket = AWS.S3.Bucket('Files', {
+  bucketName: filesBucket,
+  objectOwnership: 'BucketOwnerEnforced',
+  policy: filesPolicy({ bucket: filesBucket, ...accounts }),
+  tags: tags('media'),
+  publicAccessBlock: {
+    blockPublicAcls: true,
+    ignorePublicAcls: true,
+    blockPublicPolicy: true,
+    restrictPublicBuckets: true,
+  },
+  lifecycleRules: [
+    {
+      ID: 'unfinished-uploads',
+      Status: 'Enabled',
+      Filter: { Prefix: '' },
+      AbortIncompleteMultipartUpload: { DaysAfterInitiation: DAY },
     },
-    lifecycleRules: [
-      {
-        ID: 'unfinished-uploads',
-        Status: 'Enabled',
-        Filter: { Prefix: '' },
-        AbortIncompleteMultipartUpload: { DaysAfterInitiation: DAY },
-      },
-    ],
-  });
+  ],
+});
+
+const site = Effect.gen(function* () {
+  if (ownsFiles) yield* createFilesBucket;
   // The first deploy starts with this alone, and sends the files before anything shows them.
-  if (!release) return { bucket: bucket.bucketName };
+  if (!release) return {};
   yield* createBudget();
   const access = yield* AWS.CloudFront.OriginAccessControl('FilesAccess', { originType: 's3' });
   const request = yield* AWS.CloudFront.Function('Request', { code: requestFunction(release) });
@@ -103,7 +123,7 @@ const site = Effect.gen(function* () {
     origins: [
       {
         id: 'files',
-        domainName: bucket.bucketRegionalDomainName,
+        domainName: `${filesBucket}.s3.${settings.SITE_AWS_REGION}.amazonaws.com`,
         s3Origin: true,
         originAccessControlId: access.originAccessControlId,
       },
@@ -132,22 +152,6 @@ const site = Effect.gen(function* () {
         }
       : { cloudFrontDefaultCertificate: true },
   });
-  const onlyTheSite = {
-    Effect: 'Allow' as const,
-    Principal: { Service: 'cloudfront.amazonaws.com' },
-    Condition: { StringEquals: { 'AWS:SourceArn': distribution.distributionArn } },
-  };
-  yield* bucket.bind`OnlyTheSite`({
-    policyStatements: [
-      {
-        ...onlyTheSite,
-        Action: ['s3:GetObject'],
-        Resource: [Output.interpolate`${bucket.bucketArn}/*`],
-      },
-      // Without this, S3 answers 403 for what isn't there. No address leads to the list itself.
-      { ...onlyTheSite, Action: ['s3:ListBucket'], Resource: [bucket.bucketArn] },
-    ],
-  });
   for (const name of domain ? [domain, `www.${domain}`] : []) {
     for (const type of ['A', 'AAAA'] as const) {
       yield* AWS.Route53.Record(`${name === domain ? 'Site' : 'Www'}${type}`, {
@@ -161,7 +165,6 @@ const site = Effect.gen(function* () {
     }
   }
   return {
-    bucket: bucket.bucketName,
     address: distribution.domainName,
     distributionId: distribution.distributionId,
     functions: [request.functionName, response.functionName],
@@ -171,10 +174,12 @@ const site = Effect.gen(function* () {
   };
 });
 
-/** In a bucket of its own, whose secrets are encrypted. Before the first deploy, a preview has none. */
+/** For `prod` in a bucket, encrypted. Before the first deploy, a preview has none. */
 const state = process.env.SITE_WITHOUT_STATE
   ? inMemoryState()
-  : AWS.state({ backend: 's3', name: stateStoreName(stage) });
+  : hasLocalState
+    ? localState()
+    : AWS.state({ backend: 's3', name: stateStoreName(stage) });
 
 export default Alchemy.Stack(
   'trackmelt',

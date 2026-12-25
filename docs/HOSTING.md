@@ -9,17 +9,21 @@ comes after.
 They come from the environment, and nothing in the repository says where the site is. Everything except `build` stops before
 it does anything if one is missing, or if the AWS CLI is set up for another account or region.
 
-| Variable              | What it is                                               |
-| --------------------- | -------------------------------------------------------- |
-| `SITE_AWS_ACCOUNT_ID` | The account that the site belongs in, 12 digits          |
-| `SITE_AWS_REGION`     | The region of the buckets, for example `us-west-2`       |
-| `SITE_ALERT_EMAIL`    | Who gets the emails about spending                       |
-| `AWS_PROFILE`         | What the AWS CLI uses, or any other way of signing it in |
-| `DATA_DIR`            | The presets, loops and samples, as for the service       |
+| Variable               | What it is                                                   |
+| ---------------------- | ------------------------------------------------------------ |
+| `SITE_AWS_ACCOUNT_ID`  | The account that the site belongs in, 12 digits              |
+| `SITE_AWS_REGION`      | The region of the buckets, for example `us-west-2`           |
+| `SITE_PROD_ACCOUNT_ID` | For `dev`, if `prod` is in another account                   |
+| `SITE_DEV_ACCOUNT_ID`  | For `prod`, if `dev` is in another account                   |
+| `SITE_STATE_DIR`       | For `dev`, a folder to keep [its state](#what-alchemy-knows) |
+| `SITE_ALERT_EMAIL`     | Who gets the emails about spending                           |
+| `AWS_PROFILE`          | What the AWS CLI uses, or any other way of signing it in     |
+| `DATA_DIR`             | The presets, loops and samples, as for the service           |
 
 ## Commands
 
-`dev` gets an address of CloudFront's, and `prod` is trackmelt.com.
+`dev` gets an address of CloudFront's, and `prod` is trackmelt.com. Both show files from [one bucket](#one-bucket-for-both),
+so `prod` has to be deployed first.
 
 | Command                  | What it does                                                                               |
 | ------------------------ | ------------------------------------------------------------------------------------------ |
@@ -29,7 +33,7 @@ it does anything if one is missing, or if the AWS CLI is set up for another acco
 | `pnpm site check dev`    | Looks at the live site: every file of the page, every loop and sample, headers, size, 404s |
 | `pnpm site rollback dev` | Shows the page before this one, with the loops and samples of now                          |
 | `pnpm site status dev`   | This month's requests, bytes, errors, and spending by part. Costs $0.01 each time          |
-| `pnpm site destroy dev`  | Deletes everything, also Alchemy's state and its key. Refused for `prod`                   |
+| `pnpm site destroy dev`  | Deletes everything but the files. Refused for `prod`                                       |
 
 A release names a folder for each part of the site, by a hash of its files. A function at CloudFront knows every address
 of the current release and finds the file for it. It answers everything else with 404 itself, so S3 isn't asked. A
@@ -45,10 +49,37 @@ outlasts credentials that the AWS CLI can renew, which those in `AWS_SESSION_TOK
 everything stops if trackmelt.com or its www has an A, AAAA or CNAME record that doesn't lead to this site. `prod` can't be
 deleted: Alchemy refuses any plan that would delete or replace a part of it.
 
+## One bucket for both
+
+The songs are large, so both stages read them from one bucket, and each file is stored and sent once. It belongs to `prod`.
+Folders are named by a hash of their files, so releases of both can be in it side by side.
+
+- **`dev` only adds.** It never replaces or deletes a file, and `pnpm site destroy dev` leaves them all. Bringing `dev` back
+  only sends what is new.
+- **`prod` cleans up** after each deploy. It removes the loops and samples that neither stage shows or is about to show. The
+  stages note that in `stages/dev/` and `stages/prod/`. If the notes of `dev` can't be read, the deploy stops and nothing is
+  removed.
+- **With two accounts**, set `SITE_DEV_ACCOUNT_ID` for `prod` and `SITE_PROD_ACCOUNT_ID` for `dev`. The policy of the bucket
+  then lets the other account read, and add files under names that aren't taken. S3 refuses it everything else, except to
+  change its own notes. In one account the policy only has CloudFront, and what `dev` may do is up to these commands.
+
+Don't deploy both at the same moment. If `prod` cleans up just as `dev` begins to send, the check of `dev` can find files
+missing. Deploy `dev` again then.
+
+## What Alchemy knows
+
+Alchemy notes what it has made, and changes or deletes only that. For `prod` this is in a bucket of its own, encrypted with a
+key for $1 a month, since the API will bring secrets.
+
+For `dev` it is in `SITE_STATE_DIR`, on the computer that deploys it. It has no secrets now, so there is no key. Keep the
+folder, and out of the repository. Without it, `pnpm site deploy dev` stops instead of making a second site, and the first
+one has to be deleted by hand in the AWS console. Before `dev` gets secrets, it needs an encrypted state again.
+
 ## Withdrawing a loop or a sample
 
 Take it out of its `index.json` and deploy with `--allow-fewer`. What isn't in the lists is never sent. The address answers 404 as soon as the
-new release is live, and once the release has passed its check, the files are deleted from the bucket. A rollback only
+new release is live, and once the release has passed its check, the files are deleted from the bucket. If the other stage
+still shows them, they stay for it: deploy `dev` without them first, and then `prod`. A rollback only
 changes the page, so it never brings them back. If only loops and samples have changed since the last release that passed,
 there is nothing to go back to: fix them and deploy again.
 
@@ -82,13 +113,13 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
 | Firewall                                  | $0.00             | $5.00, and requests | none             |
 | Hosted zone, which is there already       | $0.00             | $0.50, and requests | none             |
 | Certificate, budget, CloudFront's metrics | $0.00             | $0.00               | $0.00            |
-| Files in S3, $0.023 per GB                | 5 GB for free     | $0.023 per GB       | $0.023 per GB    |
+| Files in S3, $0.023 per GB                | 5 GB for free     | $0.023 per GB       | in prod's bucket |
 | Requests to S3, $0.0004 per 1,000         | cents             | cents               | cents            |
-| The key that encrypts Alchemy's state     | $1.00             | $1.00               | $1.00            |
+| The key that encrypts Alchemy's state     | $1.00             | $1.00               | none             |
 | `pnpm site status`, each time             | $0.01             | $0.01               | $0.01            |
 
 - **Files.** A song of four minutes has about 3 GB, in all its sizes together. Ten of them come to 30 GB, or $0.69, and $0.58
-  on the plan.
+  on the plan. `dev` adds only what `prod` doesn't have.
 - **The key** gets new material each year. That adds $1 a month after the first year, and $1 after the second, up to $3.
 - **Before the plan**, the firewall also costs $0.60 per million requests.
 - **Without the plan**, as `dev` always is, CloudFront has 1 TB, 10 million requests and 2 million runs of functions a month
@@ -96,8 +127,8 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
   million requests and $0.10 per million runs, and **nothing stops it**. So the address of `dev` isn't for the public.
 - **Requests to S3** come from CloudFront, once for each file and place that asks, and never for an address that the release
   doesn't have.
-- **After `pnpm site destroy dev`** nothing costs anything. The key can still be brought back for 7 days, which is free, and
-  the next deploy does that. `alchemy destroy` by itself leaves the key, for $1 a month.
+- **After `pnpm site destroy dev`** nothing of `dev` costs anything. What only `dev` showed goes with the next
+  deploy of `prod`.
 
 The plan has 100 GB and a million requests a month. AWS sends an email at 50, 80 and 100 GB. More never costs anything.
 A first peak of up to three times as much changes nothing that month. Lasting excess is judged over two to three months, and
@@ -107,12 +138,12 @@ can make delivery slower.
 
 Everything that can have tags has `app` (`trackmelt`), `stage`, and `part`:
 
-| Part     | What                                                           |
-| -------- | -------------------------------------------------------------- |
-| `page`   | CloudFront, the certificate and the firewall                   |
-| `media`  | The bucket with the files. The page is in it too, but is small |
-| `state`  | Alchemy's bucket and its key                                   |
-| `budget` | The budget                                                     |
+| Part     | What                                                    |
+| -------- | ------------------------------------------------------- |
+| `page`   | CloudFront, the certificate and the firewall            |
+| `media`  | The bucket with the files, for both stages under `prod` |
+| `state`  | Alchemy's bucket and its key, only for `prod`           |
+| `budget` | The budget                                              |
 
 CloudFront's functions and access controls can't have tags, and the hosted zone isn't made here.
 
