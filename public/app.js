@@ -1310,17 +1310,27 @@ addEventListener('drop', (event) => {
 
 const samplePresets = [];
 let sample;
-let playSample;
+let load;
 
-function showSample(chosen, plays = false) {
+/** With its picture, and a button in place of the controls until someone plays it. */
+function showSample(chosen) {
   sample = chosen;
   samplePresets.splice(0, Infinity, ...chosen.presets);
-  const video = $('sample');
-  video.poster = `/samples/${chosen.id}.jpg`;
-  playSample(`/samples/${chosen.video}.m3u8`, plays);
+  $('sample').poster = `/samples/${chosen.id}.jpg`;
   for (const button of $('sample-names').children) {
     button.setAttribute('aria-pressed', button.value === chosen.id);
   }
+}
+
+function canPlaySample(isReady) {
+  $('sample').controls = !isReady;
+  $('play-sample').hidden = !isReady;
+}
+
+function playSample() {
+  $('sample-problem').hidden = true;
+  canPlaySample(false);
+  load(`/samples/${sample.video}.m3u8`);
 }
 
 /** Puts it where a file from the computer goes, so the rest works the same. */
@@ -1342,18 +1352,26 @@ async function showSamples() {
   $('sample-names').replaceChildren(
     ...samples.map((one) => {
       const button = el('button', { type: 'button', value: one.id, textContent: one.title });
-      button.onclick = () => showSample(one, true);
+      button.onclick = () => {
+        showSample(one);
+        playSample();
+      };
       return button;
     }),
   );
   const artist = by.url ? el('a', { href: by.url, textContent: by.name }) : by.name;
   $('sample-credit').replaceChildren('Music by ', artist, '. ');
-  const video = el('video', { id: 'sample', controls: true, playsInline: true, preload: 'none' });
-  $('sample-player').replaceChildren(video);
+  const video = el('video', { id: 'sample', playsInline: true });
+  $('play-sample').before(video);
   const { createPlayer } = await import('/player.js');
-  playSample = await createPlayer(video, (isProblem) => {
-    $('sample-problem').hidden = !isProblem;
+  load = await createPlayer(video, () => {
+    $('sample-problem').hidden = false;
+    canPlaySample(true);
   });
+  $('play-sample').onclick = () => {
+    playSample();
+    video.focus();
+  };
   showSample(samples[0]);
   follow(video, samplePresets);
   $('samples').hidden = false;

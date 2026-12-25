@@ -245,7 +245,7 @@ it('offers songs of ours to those without one', async () => {
   await page.reload();
   await page.getByRole('link', { name: 'A Band' }).waitFor();
   await page.getByRole('button', { name: /^No song at hand/ }).waitFor();
-  // The player is given a list of qualities, and gets a part of one only once someone plays it.
+  // The player is given a list of qualities. Nothing is loaded before someone plays it.
   const main = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.64001f,mp4a.40.2"\n';
   const one = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI="b-1-720.mp4"\n#EXTINF:4,\n';
   await writeFile(join(dir, 'b-1.m3u8'), `${main}b-1-720.m3u8\n`);
@@ -253,19 +253,17 @@ it('offers songs of ours to those without one', async () => {
   const asked: string[] = [];
   page.on('request', (request) => asked.push(new URL(request.url()).pathname));
   await page.reload();
-  await expect.poll(() => asked).toContain('/samples/a-1.m3u8');
-  await page.waitForTimeout(300);
-  const parts = () => asked.filter((path) => /^\/samples\/.*mp4$/.test(path));
+  const play = page.getByRole('button', { name: 'Play', exact: true });
+  await play.waitFor();
+  const parts = () => asked.filter((path) => /^\/samples\/.*(m3u8|mp4)$/.test(path));
   expect(parts()).toEqual([]);
   await page.getByRole('button', { name: 'Song b', exact: true }).click();
+  await play.waitFor({ state: 'hidden' });
   await expect.poll(parts).toContain('/samples/b-1-720.mp4');
   // It isn't there, so it says so, and playing tries again.
-  const problem = page.getByText("We can't play this right now");
-  await problem.waitFor({ timeout: 15_000 });
-  const paused = () => page.evaluate("document.getElementById('sample').paused");
-  expect(await paused()).toBe(true);
+  await page.getByText("We can't play this right now").waitFor({ timeout: 15_000 });
   const tried = parts().length;
-  await page.evaluate("void document.getElementById('sample').play().catch(() => {})");
+  await play.click();
   await expect.poll(() => parts().length).toBeGreaterThan(tried);
   const use = async () => {
     await button('Use this song').click();
