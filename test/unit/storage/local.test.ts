@@ -75,6 +75,59 @@ describe('LocalStorage', () => {
     await storage.receive('uploads/a', body('1'), 5);
   });
 
+  describe('with little room', () => {
+    const GB = 1e9;
+    const disk = { free: 0, reserved: 0 };
+    beforeEach(() => {
+      Object.assign(disk, { free: 6 * GB, reserved: 0 });
+      storage = new LocalStorage({
+        ...{ dir, baseUrl: 'http://x', secret: 's' },
+        freeBytes: async () => disk.free,
+        reservedBytes: async () => disk.reserved,
+      });
+    });
+    const refused = expect.objectContaining({ code: 'busy' });
+
+    it('leaves what the videos that are being made need', async () => {
+      await storage.receive('uploads/a', body('1'), 5);
+      disk.reserved = 1.5 * GB;
+      await expect(storage.receive('uploads/b', body('1'), 5)).rejects.toThrow(refused);
+      await storage.receive('videos/b.mp4', body('1'), 5);
+    });
+
+    it('takes a video only if all of it fits', async () => {
+      await expect(storage.receive('videos/a.mp4', body('1'), 5 * GB + 1)).rejects.toThrow(refused);
+      await storage.receive('videos/a.mp4', body('1'), 5 * GB);
+      expect(await storage.hasRoom(5 * GB)).toBe(true);
+      expect(await storage.hasRoom(5 * GB + 1)).toBe(false);
+    });
+
+    it('counts what has arrived of a file only once', async () => {
+      const MiB = 1024 ** 2;
+      let more: ReadableStreamDefaultController | undefined;
+      const slow = new ReadableStream({
+        start: (controller) => {
+          more = controller;
+        },
+      });
+      const receiving = storage.receive('uploads/a', slow, 3 * MiB);
+      expect(await storage.hasRoom(5 * GB - MiB)).toBe(false);
+      more?.enqueue(Buffer.alloc(2 * MiB));
+      await expect.poll(() => storage.hasRoom(5 * GB - MiB)).toBe(true);
+      expect(await storage.hasRoom(5 * GB - MiB + 1)).toBe(false);
+      more?.close();
+      await receiving;
+      expect(await storage.hasRoom(5 * GB)).toBe(true);
+    });
+
+    it('says so when the disk fills up on the way, and leaves nothing behind', async () => {
+      const full = Object.assign(new Error('write failed'), { code: 'ENOSPC' });
+      const breaks = new ReadableStream({ pull: (controller) => controller.error(full) });
+      await expect(storage.receive('videos/a.mp4', breaks, 5)).rejects.toThrow(refused);
+      expect(await readdir(join(dir, 'videos'))).toEqual([]);
+    });
+  });
+
   it.each(['../etc/passwd', 'uploads/../../x', 'other/a', 'uploads/a/b'])(
     'refuses the key %s',
     (key) => {

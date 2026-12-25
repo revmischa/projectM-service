@@ -142,6 +142,7 @@ For that, an address is what one home or office gets from its provider: a single
 Some get a /48 instead, which is 256 times as large. Others share one with their provider's other customers, such as
 people on their phones. So a whole /48 may do three times what a single home may. `networksOf` and `limitsFor` in
 `src/service/network.ts` decide this for all limits. Only scrambled forms of these networks are stored, for a day.
+The first start with this version counts IPv6 addresses anew, so their limits for that day start over once.
 
 ## Limits on media tools
 
@@ -162,8 +163,17 @@ is stopped when a file gets over 12 GB, or all its files together over 24 GB. Th
 deleted files that are still open, so only a disk of a fixed size is a real limit. Use a disk of its own for
 `DATA_DIR`, so that a full one doesn't stop the machine, and set an alert on the free space.
 
-Uploads are refused below 5 GB. Below 1 GB nothing is rendered: videos stay in the queue without losing an
-attempt, and go on by themselves once there is room. After two minutes of that `/health` fails.
+Once the length of a song is known, and before anything is rendered, the most that its video can take has to be
+free: twice where it is made, once in `DATA_DIR/files`, and 1 GB to spare on both. What uploads on their way may still
+take isn't free. If there is too little, the video fails with `no_room` and is refunded, so a disk that can't take the
+longest videos still makes the others. The longest one needs 20 GB. The same happens to a video if the disk fills up
+while it is made, and it isn't rendered again. An account can have 10 of these a day.
+
+Uploads are refused below 5 GB, plus what the video that is being made can still take. That shrinks as it is written,
+and ends a minute after its worker was last heard of. Below 1 GB nothing is rendered: videos stay in the queue without
+losing an attempt, and go on by themselves once there is room. After two minutes of that `/health` fails, unless it is
+the service's disk and the worker is on another machine. `waitingSeconds` grows in both cases. A worker elsewhere waits
+about ten minutes with a finished video for room at the service.
 
 ## Payments that need a refund
 

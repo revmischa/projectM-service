@@ -1,8 +1,7 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstat, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { folderSize } from './size.ts';
 
 export interface Mount {
   host: string;
@@ -296,25 +295,12 @@ function mountArg({ host, container, writable }: Mount): string {
 async function writtenTooMuch(mounts: Mount[], maxBytes: number): Promise<boolean> {
   let bytes = 0;
   let files = 0;
-  const count = async (dir: string): Promise<void> => {
-    const entries = await readdir(dir, { withFileTypes: true }).catch((error) => {
-      // It may just be gone again. Otherwise something is being hidden from us.
-      if (error.code !== 'ENOENT') files = Number.POSITIVE_INFINITY;
-      return [];
-    });
-    files += entries.length;
-    if (files > MAX_FILES) return;
-    for (const entry of entries) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) await count(path);
-      else
-        bytes += await lstat(path).then(
-          ({ blocks }) => blocks * 512,
-          () => 0,
-        );
-    }
-  };
-  for (const { host, writable } of mounts) if (writable) await count(host);
+  for (const { host, writable } of mounts) {
+    if (!writable) continue;
+    const size = await folderSize(host, MAX_FILES);
+    bytes += size.bytes;
+    files += size.files;
+  }
   return files > MAX_FILES || bytes > maxBytes;
 }
 

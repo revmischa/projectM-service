@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { presetCount, renderSpecSchema, videoFormat } from '../../../src/render/spec.ts';
+import {
+  maxVideoBytes,
+  presetCount,
+  renderSpecSchema,
+  videoFormat,
+} from '../../../src/render/spec.ts';
 
 describe('renderSpecSchema', () => {
   const valid = { quality: '1080p', fps: 30, presetSeconds: 15 };
@@ -27,6 +32,13 @@ describe('videoFormat', () => {
       maxKbps: 45_000,
     });
     expect(videoFormat({ quality: '4k', fps: 60 }).maxKbps).toBe(60_000);
+  });
+});
+
+describe('maxVideoBytes', () => {
+  it('leaves room for the sound and the container', () => {
+    expect(maxVideoBytes({ quality: '4k', fps: 60 }, 1200) / 1e9).toBeCloseTo(9.2, 1);
+    expect(maxVideoBytes({ quality: '720p', fps: 30 }, 0)).toBe(0);
   });
 });
 
