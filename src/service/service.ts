@@ -271,7 +271,7 @@ export class RenderService {
 
   #checkLimits(accountId: string, ip: string, credits: number): void {
     const since = this.#now() - DAY_MS;
-    const refusal = this.#budget.refusal(this.#now(), this.#store.rendersBeforeTry());
+    const refusal = this.#budget.refusal(this.#now(), { isNew: true });
     if (refusal) throw new ServiceError('busy', refusal);
     if (
       this.#store.failedRendersSince({ accountId }, since) >= FAILED_RENDERS_PER_DAY ||
@@ -284,6 +284,8 @@ export class RenderService {
         'Too many of your videos failed today. Try again tomorrow, with another song or other presets',
       );
     }
+    const noRoom = this.#budget.accountRefusal(accountId);
+    if (noRoom) throw new ServiceError('rate_limited', noRoom);
     if (this.#store.rendersWithoutRoom(accountId, since) >= NO_ROOM_PER_DAY) {
       throw new ServiceError('busy', 'We have no room for your videos today. Try again tomorrow');
     }

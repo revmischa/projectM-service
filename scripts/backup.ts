@@ -1,5 +1,5 @@
 import { parseArgs } from 'node:util';
-import { loadConfig } from '../src/config.ts';
+import { dataDirOf } from '../src/config.ts';
 import { backUp } from '../src/service/backup.ts';
 
 const { values, positionals } = parseArgs({
@@ -13,6 +13,6 @@ if (!target) {
 Copies DATA_DIR. The service can keep running.`);
   process.exit(2);
 }
-const { dataDir } = loadConfig(process.env);
+const dataDir = dataDirOf(process.env);
 await backUp(dataDir, target, { databaseOnly: values['database-only'] });
 console.log(`${dataDir} is backed up in ${target}`);

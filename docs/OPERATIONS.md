@@ -40,7 +40,8 @@ twice. During a deploy two videos can be rendering at once, one per copy.
   allowed its own time limit on top, so a long video is not a failure. The log has the reason.
 - `waitingSeconds` is how long the oldest video has been in the queue. It never makes the check fail, since a
   restart doesn't help. Set an alert on it. It also grows when `MAX_RENDERS_PER_DAY` or
-  `MAX_RENDERS_PER_MONTH` is reached, since videos in the queue then wait for the next day or month.
+  `MAX_RENDERS_PER_MONTH` is reached, since videos in the queue then wait for the next day or month, and at
+  `MAX_STORED_GB`, until older videos expire. That is rare, since new ones are refused before it gets there.
 - `commit` comes from the `COMMIT` setting, or from git when running from a checkout.
 
 Restart the service when `/health` fails or doesn't answer for a few minutes. The process also exits if it can't
@@ -176,6 +177,9 @@ is stopped when a file gets over 12 GB, or all its files together over 24 GB. Th
 deleted files that are still open, so only a disk of a fixed size is a real limit. Use a disk of its own for
 `DATA_DIR`, so that a full one doesn't stop the machine, and set an alert on the free space.
 
+`MAX_STORED_GB` keeps finished videos from filling the disk. Leave 30 GB of it for making the longest video, uploads
+and the database. Videos from before this setting existed aren't counted.
+
 Once the length of a song is known, and before anything is rendered, the most that its video can take has to be
 free: twice where it is made, once in `DATA_DIR/files`, and 1 GB to spare on both. What uploads on their way may still
 take isn't free. If there is too little, the video fails with `no_room` and is refunded, so a disk that can't take the
@@ -257,6 +261,8 @@ Credits that were bought before there was a `purchases` table don't move with an
 pnpm backup /backups/$(date +%F)                    # everything in DATA_DIR, except work in progress
 pnpm backup /backups/db-$(date +%FT%H%M) --database-only
 ```
+
+It needs `DATA_DIR` and none of the other settings, and so does `pnpm restore`.
 
 The service can keep running. The folder only gets its final name once the backup is complete and its database
 has been checked. Don't copy `service.sqlite` yourself while the service runs: recent changes are in
