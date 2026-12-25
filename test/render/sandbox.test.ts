@@ -62,9 +62,10 @@ it("doesn't look at all of GStreamer's plugins for each job", async () => {
     timeoutMs: 30_000,
   });
   expect(exitCode, stderr).toBe(0);
-  const loaded = [...stderr.matchAll(/attempt to load plugin "?([^"\s]+)/g)];
+  const loaded = [...stderr.matchAll(/attempt to load plugin "?([^"\s]+)/g)]
+    .map(([, path = '']) => basename(path))
+    // Depends on when a folder of the image was unpacked, so it's looked at again after a pull.
+    .filter((name) => name !== 'libgstgio.so');
   // NVIDIA's can't be on the saved list, see the Dockerfile. The other one is what we asked for.
-  expect(new Set(loaded.map(([, path = '']) => basename(path)))).toEqual(
-    new Set(['libgstnvcodec.so', 'libgstprojectm.so']),
-  );
+  expect(new Set(loaded)).toEqual(new Set(['libgstnvcodec.so', 'libgstprojectm.so']));
 });
