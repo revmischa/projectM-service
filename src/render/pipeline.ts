@@ -84,6 +84,8 @@ function encoder(maxKbps: number, fps: number, gpu: boolean): string[] {
     ? [
         ...['nvh264enc', 'preset=hq', 'rc-mode=vbr', 'const-quality=23', `gop-size=${gop}`],
         ...[`bitrate=${Math.round((maxKbps * 2) / 3)}`, `max-bitrate=${maxKbps}`],
+        // Without these, dark and strongly colored areas turn into blocks.
+        ...['spatial-aq=true', 'temporal-aq=true', 'rc-lookahead=20', 'bframes=2'],
         ...['!', 'video/x-h264,profile=high'],
       ]
     : [
