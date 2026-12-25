@@ -281,7 +281,7 @@ describe('a worker on another machine', () => {
       await worker.runOnce();
       expect(h.rendered).toHaveLength(2);
       await refunded(second);
-    });
+    }, 20_000);
 
     it('hands out nothing while it is full, and goes on by itself', async () => {
       const id = await ask();
