@@ -5,6 +5,7 @@ import { maxVideoBytes } from '../render/spec.ts';
 import type { Storage } from '../storage/storage.ts';
 import { uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
+import type { Progress } from './progress.ts';
 import { lockOf, type Render, type RenderFailure, type Store } from './store.ts';
 import { tierFor } from './tiers.ts';
 
@@ -29,8 +30,8 @@ export interface Queue {
    * have left files and containers. Then there is no job yet, so that those can go first.
    */
   claim(owner: string): Promise<{ job?: Job | undefined; tookOver?: boolean }>;
-  /** Has to be called more often than once per lease. */
-  renew(id: string, owner: string): Promise<boolean>;
+  /** Has to be called more often than once per lease. Can say how far it is. */
+  renew(id: string, owner: string, progress?: Progress): Promise<boolean>;
   /** Copies the song to a local file. */
   fetchUpload(job: Job, owner: string, path: string, signal: AbortSignal): Promise<void>;
   /**
@@ -180,10 +181,18 @@ export class LocalQueue implements Queue {
   }
 
   /** With `maxMs`, not for longer than that. */
-  async renew(id: string, owner: string, { maxMs = Number.POSITIVE_INFINITY } = {}) {
+  async renew(
+    id: string,
+    owner: string,
+    progress?: Progress,
+    { maxMs = Number.POSITIVE_INFINITY } = {},
+  ) {
     const now = this.#now();
     const claimedAfter = Math.max(0, now - maxMs);
-    return this.#store.renewLease(id, owner, now + this.#leaseMs, { claimedAfter });
+    return this.#store.renewLease(id, owner, now + this.#leaseMs, {
+      claimedAfter,
+      progress: progress && { ...progress, saidAt: now },
+    });
   }
 
   async fetchUpload({ uploadId }: Job, _owner: string, path: string) {

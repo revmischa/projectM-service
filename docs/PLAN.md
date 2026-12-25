@@ -96,7 +96,8 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   With nothing to do it will ask every 30 seconds, about 86,000 times a month. What that costs in DSQL has to be measured
   before relying on the free part.
 - **A real cluster** before anyone uses it: the tests of races run on it, since conflicts only show at the end of a transaction there
-  and nobody waits for a lock. 20 tries may be too few for what all renders share. Backing up and restoring too.
+  and nobody waits for a lock. 20 tries may be too few for what all renders share. Backing up and restoring too. What it costs to
+  save a picture of each video every five seconds also gets measured. If it's too much, the pictures go to S3.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
 - **Limits on downloads** need another way before step 4. The server counts what it sends, and it won't see what CloudFront gets from
   S3. Nothing extra is charged, but one person could use up the 100 GB. For example, a link for each download that

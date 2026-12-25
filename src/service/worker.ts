@@ -1,13 +1,19 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, statfs } from 'node:fs/promises';
+import { constants, mkdir, open, readdir, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { removeTree } from '../render/remove.ts';
-import { RenderError, type RenderInput, type RenderResult } from '../render/render.ts';
+import {
+  RenderError,
+  type RenderInput,
+  type RenderProgress,
+  type RenderResult,
+} from '../render/render.ts';
 import { SandboxBrokenError, type SandboxJob } from '../render/sandbox.ts';
 import { maxVideoBytes, presetCount } from '../render/spec.ts';
 import { VIDEOS_KEEP_FREE_BYTES } from '../storage/storage.ts';
+import { MAX_FRAME_CHARS } from './progress.ts';
 import {
   type FailureCode,
   type Job,
@@ -28,6 +34,8 @@ const PICTURE_TRIES = 3;
 const SLACK_MS = 2 * 60_000;
 /** How often to try writing something down while the queue doesn't answer, waiting longer each time. */
 const RECORD_TRIES = 5;
+/** How often to say how far it is. */
+const REPORT_MS = 5000;
 
 export interface WorkerOptions {
   queue: Queue;
@@ -44,6 +52,7 @@ export interface WorkerOptions {
   freeBytes?: () => Promise<number>;
   leaseMs?: number;
   slackMs?: number;
+  reportMs?: number;
   recordTries?: number;
   log: (message: string, details: Record<string, unknown>) => void;
   now?: () => number;
@@ -270,6 +279,21 @@ export class Worker {
     }
   }
 
+  /** Passes on how far it is, but not all the time. It's no problem if that fails. */
+  #reporter(id: string) {
+    const { queue, log, reportMs = REPORT_MS } = this.#options;
+    let next = Number.NEGATIVE_INFINITY;
+    return async ({ seconds, framePath }: RenderProgress) => {
+      if (this.#now() < next) return;
+      next = this.#now() + reportMs;
+      try {
+        await queue.renew(id, this.#owner, { seconds, frame: await readFrame(framePath) });
+      } catch (error) {
+        log('could not say how far a render is', { id, ...describe(error) });
+      }
+    };
+  }
+
   async #renderWithRetries(
     render: Job,
     files: { audioPath: string; outputPath: string },
@@ -277,6 +301,7 @@ export class Worker {
   ): Promise<RenderResult> {
     const { catalog, queue } = this.#options;
     const { spec, selection } = render;
+    const onProgress = this.#reporter(render.id);
     let previous: string[] | null = null;
 
     for (let attempt = 1; ; attempt++) {
@@ -304,7 +329,7 @@ export class Worker {
       try {
         const { maxDurationSeconds } = tierFor(render.credits);
         return await this.#options.render(
-          { ...files, spec, choosePresets, maxDurationSeconds },
+          { ...files, spec, choosePresets, maxDurationSeconds, onProgress },
           job,
         );
       } catch (error) {
@@ -314,6 +339,23 @@ export class Worker {
         this.#options.log('retrying with other presets', { id: render.id, reason: error.message });
       }
     }
+  }
+}
+
+/** The picture for people to look at, unless it is gone already or isn't one. */
+async function readFrame(path: string): Promise<string | undefined> {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+  // The renderer can still change what is there, so everything goes by what was opened.
+  const file = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK).catch(() => undefined);
+  if (!file) return undefined;
+  try {
+    const stats = await file.stat();
+    if (!stats.isFile() || stats.size > MAX_FRAME_CHARS * 0.75) return undefined;
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(stats.size), 0, stats.size, 0);
+    const bytes = buffer.subarray(0, bytesRead);
+    return bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? bytes.toString('base64') : undefined;
+  } finally {
+    await file.close();
   }
 }
 

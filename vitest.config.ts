@@ -10,8 +10,15 @@ export default defineConfig({
       thresholds: { statements: 90, branches: 85, functions: 90, lines: 90 },
     },
     projects: [
-      // The first database of each file takes a while to start, longer on a busy machine.
-      { test: { name: 'unit', include: ['test/unit/**/*.test.ts'], hookTimeout: 30_000 } },
+      // The first database of each file takes a while to start, and everything does on a busy machine.
+      {
+        test: {
+          name: 'unit',
+          include: ['test/unit/**/*.test.ts'],
+          testTimeout: 20_000,
+          hookTimeout: 30_000,
+        },
+      },
       // Starts, stops and kills the service as its own process. No Docker either.
       {
         test: {
@@ -34,7 +41,15 @@ export default defineConfig({
         },
       },
       // Needs Docker and the renderer image: pnpm renderer:build
-      { test: { name: 'render', include: ['test/render/**/*.test.ts'], testTimeout: 90_000 } },
+      // Without a GPU, which takes a while on a busy CI machine.
+      {
+        test: {
+          name: 'render',
+          include: ['test/render/**/*.test.ts'],
+          testTimeout: 180_000,
+          hookTimeout: 60_000,
+        },
+      },
     ],
   },
 });

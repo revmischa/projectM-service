@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { z } from 'zod';
 import { renderSpecSchema } from '../render/spec.ts';
+import type { Progress } from './progress.ts';
 import {
   type FailureCode,
   type Job,
@@ -18,7 +19,7 @@ import { selectionSchema } from './selection.ts';
 import { MAX_UPLOAD_BYTES } from './tiers.ts';
 
 /** Goes up when the two sides of `/worker` stop understanding each other. */
-export const PROTOCOL = 3;
+export const PROTOCOL = 4;
 /** The status for a video that the service has no room for, "Insufficient Storage". */
 export const NO_ROOM = 507;
 /** For anything but files. */
@@ -73,8 +74,8 @@ export class RemoteQueue implements Queue {
     return { job: job ?? undefined, tookOver };
   }
 
-  async renew(id: string, owner: string) {
-    return (await this.#post(`renders/${id}/renew`, { owner }, mineSchema)).mine;
+  async renew(id: string, owner: string, progress?: Progress) {
+    return (await this.#post(`renders/${id}/renew`, { owner, progress }, mineSchema)).mine;
   }
 
   async startTry(

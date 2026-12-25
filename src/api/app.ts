@@ -145,6 +145,20 @@ const routes = {
     request: idParam,
     responses: { 200: json(renderSchema, 'The render'), ...errors },
   }),
+  frame: createRoute({
+    method: 'get',
+    path: '/v1/renders/{id}/frame.jpg',
+    summary: 'See the part of a video that is being made',
+    security,
+    request: idParam,
+    responses: {
+      200: {
+        content: { 'image/jpeg': { schema: z.string().openapi({ format: 'binary' }) } },
+        description: 'A small picture',
+      },
+      ...errors,
+    },
+  }),
   retryRender: createRoute({
     method: 'post',
     path: '/v1/renders/{id}/retry',
@@ -347,6 +361,11 @@ export function createApp(options: AppOptions) {
   app.openapi(routes.getRender, async (c) => {
     const render = await service.getRender(c.get('account'), c.req.valid('param').id);
     return c.json(await toRenderView(service, render), 200);
+  });
+  app.openapi(routes.frame, async (c) => {
+    const frame = await service.frame(c.get('account'), c.req.valid('param').id);
+    const headers = { 'content-type': 'image/jpeg', 'x-content-type-options': 'nosniff' };
+    return c.body(frame, 200, { ...headers, 'cache-control': 'no-store' });
   });
   app.openapi(routes.retryRender, async (c) => {
     const { id } = c.req.valid('param');

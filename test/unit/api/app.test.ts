@@ -95,6 +95,36 @@ describe('API', () => {
     expect((await app.request(done.videoUrl)).status).toBe(404);
   });
 
+  it('shows the part of a video that is being made, but only to its owner', async () => {
+    const created = await call('POST', '/v1/renders', { uploadId: await upload() });
+    const path = `/v1/renders/${created.body.id}`;
+    expect(created.body).toMatchObject({ progress: 0, frameUrl: null });
+    expect(created.body.secondsLeft).toBeGreaterThan(0);
+    expect((await call('GET', `${path}/frame.jpg`)).status).toBe(404);
+
+    const jpeg = Buffer.from('ffd8ff00ffd9', 'hex');
+    const { apiKey } = await h.service.createAccount('192.0.2.2');
+    h.renderer.during = async ({ onProgress }) => {
+      const framePath = join(h.dir, 'frame.jpg');
+      await writeFile(framePath, jpeg);
+      await onProgress?.({ seconds: 45, durationSeconds: 90, framePath });
+      const { body } = await call('GET', path);
+      expect(body).toMatchObject({ progress: 0.5, frameUrl: `${path}/frame.jpg?at=500` });
+      const frame = await app.request(body.frameUrl, {
+        headers: { authorization: `Bearer ${key}` },
+      });
+      expect(frame.headers.get('content-type')).toBe('image/jpeg');
+      expect(Buffer.from(await frame.arrayBuffer())).toEqual(jpeg);
+      const others = { authorization: `Bearer ${apiKey}` };
+      expect((await app.request(body.frameUrl, { headers: others })).status).toBe(404);
+      expect((await app.request(body.frameUrl)).status).toBe(401);
+    };
+    await h.worker.runOnce();
+    const { body: done } = await call('GET', path);
+    expect(done).toMatchObject({ status: 'done', progress: null, secondsLeft: null });
+    expect(done.frameUrl).toBeNull();
+  });
+
   it('charges once per idempotency key', async () => {
     const request = { uploadId: await upload(), quality: '1080p' };
     const headers = { 'idempotency-key': 'k' };
@@ -421,6 +451,7 @@ describe('API', () => {
       'get /v1/presets',
       'get /v1/renders',
       'get /v1/renders/{id}',
+      'get /v1/renders/{id}/frame.jpg',
       'post /v1/accounts',
       'post /v1/checkout',
       'post /v1/renders',

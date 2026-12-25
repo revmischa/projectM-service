@@ -282,6 +282,68 @@ it('offers songs of ours to those without one', async () => {
   problems.splice(0, Infinity, ...problems.filter((problem) => !problem.includes('404')));
 });
 
+it('shows how far a video is, and says when it is done', async () => {
+  await page.addInitScript(`
+    window.told = [];
+    window.Notification = class {
+      static permission = 'default';
+      static async requestPermission() { return (this.permission = 'granted'); }
+      constructor(title, { body }) { window.told.push(title + ': ' + body); }
+    };
+    let isHidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => isHidden });
+    window.look = (away) => {
+      isHidden = away;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+  `);
+  await page.reload();
+  // One pixel.
+  const jpeg = Buffer.from(
+    String(
+      await page.evaluate(`(() => {
+      const canvas = document.createElement('canvas');
+      return canvas.toDataURL('image/jpeg').split(',')[1];
+    })()`),
+    ),
+    'base64',
+  );
+  const steps = [30, 60].map((seconds) => ({ seconds, seen: Promise.withResolvers<void>() }));
+  h.renderer.during = async ({ onProgress }) => {
+    const framePath = join(h.dir, 'frame.jpg');
+    await writeFile(framePath, jpeg);
+    for (const { seconds, seen } of steps) {
+      h.clock.now += 20_000;
+      await onProgress?.({ seconds, durationSeconds: 90, framePath });
+      await seen.promise;
+    }
+  };
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  const card = videos().first();
+  const bar = card.getByRole('progressbar', { name: 'How much of the video is made' });
+  const made = async () => Number(await bar.getAttribute('value'));
+  await expect.poll(made).toBeGreaterThan(0.33);
+  await card.getByText(/^3\d%. About .* left$/).waitFor();
+  await expect.poll(() => page.title()).toMatch(/^3\d% - /);
+  await card.locator('.frame img').waitFor();
+  // It moves on before the server says anything new.
+  const before = await made();
+  await expect.poll(made).toBeGreaterThan(before);
+  await button("Tell me when it's done").click();
+  await card.getByText("We'll tell you").waitFor();
+  steps[0]?.seen.resolve();
+  await expect.poll(made).toBeGreaterThan(0.66);
+  await expect.poll(() => card.locator('.frame img').count()).toBe(1);
+  await page.evaluate('look(true)');
+  steps[1]?.seen.resolve();
+  await card.locator('video').waitFor();
+  await expect.poll(() => page.evaluate('told')).toEqual([`Your video is done: ${song.name}`]);
+  await expect.poll(() => page.title()).toMatch(/^Done - /);
+  await page.evaluate('look(false)');
+  expect(await page.title()).not.toContain('Done');
+});
+
 it.each(['is missing', 'does not play'])('plays a sample in H.264 if HEVC %s', async (what) => {
   const dir = join(h.dir, 'samples');
   await mkdir(dir);
@@ -555,14 +617,44 @@ it('lets the keyboard pass the presets with one Tab, and move between them with 
   expect(await focused()).toBe(shuffled[4]);
 });
 
-it('says how long it has been working, and shows it on a phone', async () => {
+it('goes back when a video is started over, and says when nothing is made', async () => {
+  let isPaused = false;
+  await start({ isPaused: async () => isPaused });
+  const [far, again, over] = [1, 2, 3].map(() => Promise.withResolvers<void>());
+  h.renderer.during = async ({ onProgress }) => {
+    const report = (seconds: number) => {
+      h.clock.now += 20_000;
+      return onProgress?.({ seconds, durationSeconds: 90, framePath: '/nothing' });
+    };
+    await report(80);
+    await far?.promise;
+    // The page never hears that there was nothing in between.
+    await report(20);
+    await again?.promise;
+    isPaused = true;
+    h.clock.now += 20_000;
+    await over?.promise;
+  };
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  const bar = page.getByRole('progressbar', { name: 'How much of the video is made' });
+  const made = async () => Number(await bar.getAttribute('value'));
+  await expect.poll(made).toBeGreaterThan(0.88);
+  far?.resolve();
+  await expect.poll(made).toBeLessThan(0.5);
+  again?.resolve();
+  await page.getByText("We're taking a break").waitFor();
+  over?.resolve();
+  await videos().first().locator('video').waitFor();
+});
+
+it('says how long it will take while it waits, and shows it on a phone', async () => {
   await page.setViewportSize({ width: 375, height: 700 });
   h.store.claimRender = async () => undefined;
   await page.locator('#file').setInputFiles(song);
   await button('Make the video').click();
   await page.getByText('You can close this page').waitFor();
-  const time = page.locator('.video time');
-  await expect.poll(() => time.textContent(), { timeout: 8000 }).toMatch(/^0:0[1-9]$/);
+  await page.getByText(/^Up next\. Done in about \d min$/).waitFor();
   const inView = await page.evaluate(
     "document.querySelector('.video').getBoundingClientRect().bottom <= innerHeight",
   );

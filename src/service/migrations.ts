@@ -175,4 +175,12 @@ export const MIGRATIONS = [
      name text PRIMARY KEY,
      taken_at bigint NOT NULL
    )`,
+  // How far the videos are that are being made.
+  `CREATE TABLE IF NOT EXISTS progress (
+     render_id text PRIMARY KEY REFERENCES renders (id),
+     seconds double precision NOT NULL,
+     said_at bigint NOT NULL,
+     -- A small JPEG in base64.
+     frame text
+   )`,
 ];

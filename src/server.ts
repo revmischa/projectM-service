@@ -68,11 +68,14 @@ export async function startServer(
           onCheckout: (accountId, checkout) => service.addCheckout(accountId, checkout),
         })
       : undefined;
+  const { workerToken: token } = config;
+  const remoteWorker = token ? new RemoteWorker(store) : undefined;
   const service = new RenderService({
     ...{ store, storage, catalog, budget },
     startingCredits: config.startingCredits,
     creditsForSale: config.payments !== 'off',
     expireCheckout: stripe && ((checkout) => stripe.expireCheckout(checkout)),
+    isPaused: async () => (await remoteWorker?.isGone(Date.now())) ?? false,
     log,
   });
   const payments = fake ?? stripe;
@@ -83,7 +86,6 @@ export async function startServer(
       redirectUri: new URL('/v1/session/google/callback', config.publicUrl).href,
     });
   const signIn = new SignIn({ store, service, google, publicUrl: config.publicUrl, log });
-  const { workerToken: token } = config;
   const downloads = new Downloads(config.downloadLimits);
   const app = createApp({
     ...{
@@ -113,7 +115,6 @@ export async function startServer(
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
   const queue = new LocalQueue({ store, storage, copies, budget, log, ...times });
-  const remoteWorker = token ? new RemoteWorker(store) : undefined;
   if (token) {
     app.route('/', workerRoutes({ queue, store, storage, catalog, token }, remoteWorker));
   }
