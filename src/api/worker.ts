@@ -69,20 +69,24 @@ export class RemoteWorker {
   }
 }
 
+/** Whether a request comes with this token. */
+export function hasToken(token: string) {
+  const hash = (text: string) => createHash('sha256').update(text).digest();
+  const expected = hash(`Bearer ${token}`);
+  return (c: Context) => timingSafeEqual(hash(c.req.header('authorization') ?? ''), expected);
+}
+
 /**
  * For one worker on another machine. It only calls us, so that machine needs no open port. Its
  * token is good for the queue, one render at a time, and for the files of that render.
  */
 export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWorker()) {
   const { queue, store, storage, catalog, token, now = Date.now } = options;
-  const hash = (text: string) => createHash('sha256').update(text).digest();
-  const expected = hash(`Bearer ${token}`);
+  const isWorker = hasToken(token);
   const app = new Hono();
 
   app.use('/worker/*', async (c, next) => {
-    if (!timingSafeEqual(hash(c.req.header('authorization') ?? ''), expected)) {
-      throw new ServiceError('unauthorized', 'Wrong worker token');
-    }
+    if (!isWorker(c)) throw new ServiceError('unauthorized', 'Wrong worker token');
     worker.seen(now());
     await next();
   });

@@ -2,7 +2,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { Hono } from 'hono';
 import { expect, it } from 'vitest';
+import { type DownloadEnv, Downloads } from '../../../src/api/downloads.ts';
 import { fileRoutes } from '../../../src/api/files.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
 
@@ -10,7 +12,8 @@ import { LocalStorage } from '../../../src/storage/local.ts';
 it('does not mind when a download is given up', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'files-test-'));
   const storage = new LocalStorage({ dir, baseUrl: 'http://x', secret: 'secret' });
-  const app = fileRoutes(storage, { isKnown: () => true, samples: dir });
+  const app = new Hono<DownloadEnv>().use(new Downloads().middleware(() => 'ip'));
+  app.route('/', fileRoutes(storage, { isKnown: () => true, ownerOf: () => 'a', samples: dir }));
   // At the first two sizes the file has been read to the end before anyone takes the last of it.
   for (const [kilobytes, reads] of [
     [200, 0],

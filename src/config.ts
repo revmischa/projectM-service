@@ -56,8 +56,12 @@ const envSchema = z.object({
   WORKER_TOKEN: tokenSchema.optional(),
   /** Lets a public service render with a Docker that runs as root. Not for songs from strangers. */
   ALLOW_ROOT_DOCKER: z.stringbool().default(false),
-  /** Everyone's downloads together. Set this wherever sending data costs money. */
+  /** Everything that is sent, the website included. Set this wherever sending data costs money. */
   MAX_DOWNLOAD_GB_PER_DAY: z.coerce.number().min(0).optional(),
+  /** What the videos of one account may take of that. By default, a tenth of it. */
+  MAX_DOWNLOAD_GB_PER_DAY_PER_ACCOUNT: z.coerce.number().min(0).optional(),
+  /** What may go to one address. By default, a fifth of it. */
+  MAX_DOWNLOAD_GB_PER_DAY_PER_NETWORK: z.coerce.number().min(0).optional(),
 });
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
@@ -100,9 +104,8 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     const why = 'A service that other machines can reach, by its PUBLIC_URL or HOST,';
     throw new Error(`${why} needs ${missing.join(', ')}. The README has numbers to start with`);
   }
-  const storedGb = values.MAX_STORED_GB;
-  const storedGbPerAccount =
-    values.MAX_STORED_GB_PER_ACCOUNT ?? (storedGb === undefined ? undefined : storedGb / 10);
+  const total = values.MAX_DOWNLOAD_GB_PER_DAY ?? Number.POSITIVE_INFINITY;
+  const stored = values.MAX_STORED_GB ?? Number.POSITIVE_INFINITY;
   return {
     payments: values.PAYMENTS,
     stripe: secretKey && webhookSecret ? { secretKey, webhookSecret } : undefined,
@@ -125,13 +128,13 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     renderLimits: {
       perDay: values.MAX_RENDERS_PER_DAY,
       perMonth: values.MAX_RENDERS_PER_MONTH,
-      storedBytes: storedGb === undefined ? undefined : storedGb * 1e9,
-      storedBytesPerAccount:
-        storedGbPerAccount === undefined ? undefined : storedGbPerAccount * 1e9,
+      storedBytes: stored * 1e9,
+      storedBytesPerAccount: (values.MAX_STORED_GB_PER_ACCOUNT ?? stored / 10) * 1e9,
     },
-    maxDownloadBytesPerDay:
-      values.MAX_DOWNLOAD_GB_PER_DAY === undefined
-        ? undefined
-        : values.MAX_DOWNLOAD_GB_PER_DAY * 1e9,
+    downloadLimits: {
+      total: total * 1e9,
+      perAccount: (values.MAX_DOWNLOAD_GB_PER_DAY_PER_ACCOUNT ?? total / 10) * 1e9,
+      perNetwork: (values.MAX_DOWNLOAD_GB_PER_DAY_PER_NETWORK ?? total / 5) * 1e9,
+    },
   };
 }

@@ -8,6 +8,7 @@ import { type Browser, type CDPSession, chromium, type Page } from 'playwright-c
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { createApp } from '../../src/api/app.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from '../../src/api/files.ts';
+import { REQUESTS_PER_MINUTE } from '../../src/api/requests.ts';
 import { FakePayments } from '../../src/payments/fake.ts';
 import { RenderError } from '../../src/render/render.ts';
 import type { RenderServiceOptions } from '../../src/service/service.ts';
@@ -93,7 +94,14 @@ async function start(options: StartOptions) {
   const log = (message: string) => problems.push(message);
   const app = createApp({ service, signIn, payments, log, clientIp: () => '192.0.2.1' });
   const samples = join(dir, 'samples');
-  app.route('/', fileRoutes(storage, { isKnown: (key) => h.store.isFileKnown(key), samples }));
+  app.route(
+    '/',
+    fileRoutes(storage, {
+      isKnown: (key) => h.store.isFileKnown(key),
+      ownerOf: (key) => h.store.ownerOf(key),
+      samples,
+    }),
+  );
   app.route('/', presetFileRoutes(catalog, { thumbnails: dir, pack: dir }));
   app.route(
     '/',
@@ -166,6 +174,15 @@ it('makes a video, replaces one visual and remembers both', async () => {
   await page.reload();
   await expect.poll(() => videos().count()).toBe(2);
   await page.getByText('videos left today: 1').waitFor();
+});
+
+it('opens with so few requests that a hundred people can share an address', async () => {
+  let requests = 0;
+  page.on('request', () => requests++);
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.getByText('videos left today: 3').waitFor();
+  expect(requests).toBeGreaterThan(10);
+  expect(requests).toBeLessThan(REQUESTS_PER_MINUTE / 100);
 });
 
 it('makes a video from chosen presets', async () => {

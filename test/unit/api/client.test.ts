@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
-import { clientNetwork, requestLimit } from '../../../src/api/client.ts';
+import { Counts, clientNetwork, requestLimit } from '../../../src/api/client.ts';
 
 describe('clientNetwork', () => {
   const ask = async (proxies: number, forwarded?: string, secret = 's') => {
@@ -61,4 +61,19 @@ it('limits the requests of the network around a caller too', () => {
   for (const home of ['b', 'c']) for (let i = 0; i < 2; i++) count(`site/${home}`);
   expect(() => count('site/d')).toThrow('Too many requests');
   count('other/d');
+});
+
+it('forgets the callers that were quiet the longest when there are very many', () => {
+  const counts = new Counts();
+  counts.set('quiet', 1);
+  counts.set('busy', 1);
+  for (let i = 0; i < 100_000; i++) {
+    counts.set(`other ${i}`, 1);
+    if (i % 10_000 === 0) counts.set('busy', (counts.get('busy') ?? 0) + 1);
+  }
+  expect(counts.get('busy')).toBe(11);
+  expect(counts.get('quiet')).toBeUndefined();
+  const kept = Array.from({ length: 100_000 }, (_, i) => counts.get(`other ${i}`) ?? 0);
+  expect(kept.reduce((sum, count) => sum + count)).toBeLessThan(50_000);
+  expect(kept.at(-1)).toBe(1);
 });

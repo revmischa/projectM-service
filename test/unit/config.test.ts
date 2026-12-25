@@ -41,7 +41,11 @@ describe('loadConfig', () => {
     const limits = ['MAX_RENDERS_PER_DAY', 'MAX_RENDERS_PER_MONTH', 'MAX_DOWNLOAD_GB_PER_DAY'];
     const config = loadConfig(Object.fromEntries([...names, ...limits].map((name) => [name, ''])));
     expect({ ...config, linkSecret: '' }).toEqual({ ...loadConfig({}), linkSecret: '' });
-    expect(config.renderLimits).toEqual({ perDay: undefined, perMonth: undefined });
+    const unlimited = Number.POSITIVE_INFINITY;
+    expect(config.renderLimits).toEqual({
+      ...{ perDay: undefined, perMonth: undefined },
+      ...{ storedBytes: unlimited, storedBytesPerAccount: unlimited },
+    });
     expect(loadConfig({ MAX_RENDERS_PER_DAY: '0' }).renderLimits.perDay).toBe(0);
   });
 
@@ -88,7 +92,7 @@ describe('loadConfig', () => {
   });
 
   it('gives an account a tenth of the room for videos, unless told otherwise', () => {
-    expect(loadConfig({}).renderLimits.storedBytes).toBeUndefined();
+    expect(loadConfig({}).renderLimits.storedBytes).toBe(Number.POSITIVE_INFINITY);
     expect(loadConfig(LIMITS).renderLimits).toMatchObject({
       ...{ storedBytes: 40e9, storedBytesPerAccount: 4e9 },
     });

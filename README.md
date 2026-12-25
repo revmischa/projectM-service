@@ -113,8 +113,13 @@ set these as well when it runs on a public address:
 - `MAX_STORED_GB` limits the room that finished videos take together, until they expire or are deleted. Then new ones
   are refused and waiting ones wait, so at most one video goes over it. An account gets a tenth of it, or what
   `MAX_STORED_GB_PER_ACCOUNT` says, plus what it had waiting when it got there.
-- `MAX_DOWNLOAD_GB_PER_DAY` limits everyone's downloads together. A single video can be downloaded 10
-  times a day. The samples get at most a fifth of the total.
+- `MAX_DOWNLOAD_GB_PER_DAY` limits everything that is sent in a day, the website's own files included. The videos
+  of one account get at most a tenth of it, and one address a fifth, unless
+  `MAX_DOWNLOAD_GB_PER_DAY_PER_ACCOUNT` and `MAX_DOWNLOAD_GB_PER_DAY_PER_NETWORK` say otherwise. The first two
+  copies of a video don't count toward those two. A 20 minute video in 4K60 can be 9 GB, so
+  choose a total that is many times that. At 0 the website and the API don't answer either. The count is not
+  exact, so set a spending cap or a limit in the firewall at your provider as well. See
+  [Downloads](docs/OPERATIONS.md#downloads).
 
 It doesn't start without these limits when `PUBLIC_URL` or `HOST` lets other machines reach it, and says which ones are
 missing. For a preview on a disk of 100 GB, these are numbers to start with. 0 allows nothing, and a very large number

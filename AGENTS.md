@@ -54,6 +54,7 @@ After touching:
   accounts into it compares the account in the same way.
 - Tests sign in with `authenticator.ts` and `provider.ts` in `test/unit/service/`. They never contact Google.
 - Coverage thresholds are in `vitest.config.ts`. Raise coverage, don't lower the threshold.
+- Apart from health checks, only what has shown who it is may set `isExempt`. It skips the limits on downloads.
 - Keep pull requests small, and update the docs in the same change.
 - This repo is public. No secrets, account ids or personal details.
 

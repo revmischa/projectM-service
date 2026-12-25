@@ -3,9 +3,10 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createApp } from './api/app.ts';
 import { clientNetwork } from './api/client.ts';
+import { Downloads } from './api/downloads.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import { listen } from './api/listen.ts';
-import { RemoteWorker, workerRoutes } from './api/worker.ts';
+import { hasToken, RemoteWorker, workerRoutes } from './api/worker.ts';
 import type { Config } from './config.ts';
 import { currentCommit, healthRoutes } from './health.ts';
 import { FakePayments } from './payments/fake.ts';
@@ -24,6 +25,7 @@ import { LocalStorage } from './storage/local.ts';
 import { pendingVideoKey } from './storage/storage.ts';
 
 const CLEAN_UP_MS = 10 * 60 * 1000;
+const SAVE_SENT_MS = 60 * 1000;
 /** Stopping takes at most the sum of these two. */
 const PUT_BACK_MS = 10_000;
 const FINISH_REQUESTS_MS = 3000;
@@ -80,14 +82,18 @@ export async function startServer(
       redirectUri: new URL('/v1/session/google/callback', config.publicUrl).href,
     });
   const signIn = new SignIn({ store, service, google, publicUrl: config.publicUrl, log });
+  const { workerToken: token } = config;
+  const downloads = new Downloads(config.downloadLimits);
   const app = createApp({
     ...{
       service,
       signIn,
       log,
       clientIp: clientNetwork({ proxies: config.proxies, secret: config.linkSecret }),
+      downloads,
     },
     ...(payments ? { payments } : {}),
+    ...(token ? { isWorker: hasToken(token) } : {}),
   });
   if (fake)
     app.route(
@@ -99,14 +105,13 @@ export async function startServer(
     fileRoutes(storage, {
       samples: join(config.dataDir, 'samples'),
       isKnown: (key) => store.isFileKnown(key),
-      maxBytesPerDay: config.maxDownloadBytesPerDay,
+      ownerOf: (key) => store.ownerOf(key),
     }),
   );
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
   const queue = new LocalQueue({ store, storage, copies, budget, log, ...times });
-  const { workerToken: token } = config;
   const remoteWorker = token ? new RemoteWorker() : undefined;
   if (token) {
     app.route('/', workerRoutes({ queue, store, storage, catalog, token }, remoteWorker));
@@ -126,6 +131,15 @@ export async function startServer(
   );
   app.route('/', pageRoutes());
 
+  const saveSent = () => {
+    try {
+      downloads.save((day, bytes) => store.addSent(day, bytes));
+    } catch (error) {
+      log('saving what was sent failed', { error: String(error) });
+    }
+  };
+  // Reads what was sent before this start.
+  saveSent();
   const server = await listen(app.fetch, config);
   log('listening', { url: config.publicUrl, presets: catalog.size, commit });
 
@@ -139,6 +153,7 @@ export async function startServer(
   const cleaning = setInterval(() => {
     cleanUp().catch((error: unknown) => log('clean up failed', { error: String(error) }));
   }, CLEAN_UP_MS);
+  const saving = setInterval(saveSent, SAVE_SENT_MS);
 
   /**
    * Puts the current render back in the queue while the site still answers, then
@@ -146,11 +161,13 @@ export async function startServer(
    */
   return async function stop() {
     clearInterval(cleaning);
+    clearInterval(saving);
     stopping.abort();
     await Promise.race([working, sleep(PUT_BACK_MS)]);
     const closed = new Promise((resolve) => server.close(resolve));
     await Promise.race([closed, sleep(FINISH_REQUESTS_MS)]);
     server.closeAllConnections();
+    saveSent();
     store.close();
   };
 }
