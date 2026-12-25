@@ -245,7 +245,11 @@ it('offers songs of ours to those without one', async () => {
   await page.reload();
   await page.getByRole('link', { name: 'A Band' }).waitFor();
   await page.getByRole('button', { name: /^No song at hand/ }).waitFor();
+  const paused = () =>
+    page.locator('#sample').evaluate((video) => 'paused' in video && video.paused);
+  expect(await paused()).toBe(true);
   await page.getByRole('button', { name: 'Song b', exact: true }).click();
+  expect(await paused()).toBe(false);
   const sources = await page
     .locator('#sample source')
     .evaluateAll((all) => all.map((one) => one.getAttribute('src')));
@@ -620,6 +624,8 @@ it('does not move an older account into one that it does not show', async () => 
   // Now it shows that one, and the key is still there.
   await page.locator('#move-earlier').click();
   await expect.poll(() => h.store.currentAccount(old.account.id)).toBe(other.account.id);
+  // It is done once it has asked again which account is open.
+  await page.locator('#move-earlier:enabled').waitFor({ state: 'attached' });
 
   // The same goes for a key that someone enters.
   const written = h.service.createAccount('192.0.2.1');
