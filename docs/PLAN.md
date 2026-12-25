@@ -57,7 +57,8 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   plan.
 - **Paths**: the plan allows five rules for paths, and five for the firewall. S3 is the default, and the function at CloudFront
   answers 404 to what it doesn't know, so scans for other people's software don't wake anything, and the page doesn't need the
-  API to show up. `/openapi.json` and `/llms.txt` become files of the release. Four rules are left:
+  API to show up. `/openapi.json` and `/llms.txt` become files of the release. The default is one of the five, so these four
+  are all there can be. Finished videos go by the default:
 
   | Path               | Goes to             | What                                                                      |
   | ------------------ | ------------------- | ------------------------------------------------------------------------- |
@@ -65,9 +66,10 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   | `/v1/back/*`       | the back function   | `/webhooks/payments`, `/worker/*` and `/health` of today, which move here |
   | `/v1/*` and `/mcp` | the public function | Everything else. These are two rules                                      |
 - **Lambda Web Function**: runs our Node server as it is, with many requests in one environment. CloudFront signs its
-  requests to it (`IamAuth`), so nobody gets around the firewall. Whether a webhook from Stripe and our own `Authorization`
-  arrive that way has to be tried. If not, CloudFront adds a secret header, and the server refuses what comes without it. That
-  is weaker: anyone who finds the address can use up the `rateLimit`.
+  requests to it (`IamAuth`), so nobody gets around the firewall. The
+  signature has a header of its own and leaves our `Authorization` alone, and requests with a body need no hash. The free
+  plan has no policy of ours for which headers are passed on, so it has to be tried whether one of AWS's own takes
+  `Authorization` along. If not, a CloudFront Function copies it to another name.
 - **Aurora DSQL**: Postgres that costs nothing while idle, with 100,000 units of work and 1 GB free each month. The credits
   and the queue need transactions, and what we have is SQL already, so it fits better than DynamoDB. It has no locks:
   when two transactions change the same row, the second one fails at the end and has to run again. So whatever
@@ -107,7 +109,9 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **Limits, in this order.** The firewall limits requests per address on `/v1/*`. At half of the daily limit, new accounts
   and free videos stop. At the limit, about $1 at first, the `rateLimit` of the public function goes to 0, and it answers 503.
   It comes back by itself the next day, with the same limit. The page, the samples, webhooks and videos in the making go on
-  in the meantime. New links to finished videos have to wait. Both limits go up as sales come in, not before. The back
+  in the meantime. New links to finished videos have to wait. Both limits go up as sales come in, not before. A deploy
+  leaves a function off that was turned off. The firewall's rule leaves out `/v1/back/*`. What it
+  blocks gets a plain 403, which the page has to understand. The back
   function only answers to the worker's token and Stripe's signature, but others can still wake it. It has a higher limit of its
   own, $3 a day at first, with an email at half of it. At the limit it goes to 0 too, and finished videos and
   webhooks wait as in the table below.
@@ -122,7 +126,8 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   lost, it also looks by itself every ten minutes. It gets a login from the back function that lasts an hour and is good for this
   one queue.
 - **Its sign of life** is that open request, also while it renders. SQS counts them, and an alarm goes off when there are none for
-  15 minutes. That works without the functions, for as long as its login lasts. The alarm also tells the database, which the page goes by. Each worker has a
+  15 minutes. That works without the functions, for as long as its login lasts. No data counts as
+  bad, and the all-clear can come 15 minutes late. The alarm also tells the database, which the page goes by. Each worker has a
   sign of life of its own.
 - **What has to be measured** on the first stage: how long the function stays up after the last request, since its memory is
   paid for until then, and how long the first request after that waits. AWS gives no number for either. If ten minutes aren't
@@ -155,7 +160,7 @@ copy are there already. The rest is to be built.
 | A worker, in the middle of a video | A longer wait                                      | Its claim runs out, and the video is made again. What the old one still sends has another name and is never shown                                                                                                 |
 | A message from SQS                 | Up to ten minutes more                             | The worker looks by itself                                                                                                                                                                                        |
 | The back function                  | Videos take longer to show up                      | The worker keeps finished videos, also when it restarts, and delivers them before it takes new work. Nothing is taken from it in the first 15 minutes after a break. Stripe repeats webhooks for up to three days |
-| A bad release                      | Little                                             | A few requests go to a new release first. Going back takes one command                                                                                                                                            |
+| A bad release                      | Little                                             | A new release has to pass a test before it gets any visitors. Going back takes one command                                                                                                                        |
 | The database                       | The page works, ordering doesn't                   | It is in three data centers. If it has to be restored, that makes a new one, and the functions get its address                                                                                                    |
 | Stripe                             | Buying doesn't work, the rest does                 | Every hour, the service goes through Stripe's own list of events of the last days, with refunds and disputes, and adds what it missed                                                                             |
 | Too much traffic                   | See above, in what order it gives way              | An email at each step                                                                                                                                                                                             |
@@ -217,7 +222,8 @@ The service writes [its log](OPERATIONS.md#logs) already. Sending the worker's a
 
 There are two stages, one to try things on and the real one, and they share nothing. Migrations run on the first one before
 the other. What Alchemy knows about them is kept in AWS, not here or on one computer, and holds no readable secrets.
-The database can keep a week of its past, for cents, which has to be switched on. A copy goes to S3 every night, as a second way.
+The database can keep a week of its past, for cents. Alchemy can't switch that on, so the deploy
+does, and `pnpm site check` looks whether it is. A copy goes to S3 every night, as a second way.
 Going back also loses the purchases and credits since then, a minute's worth or up to a day's, so afterwards the
 service goes through Stripe's events for that time. Restoring from both has to have worked once before credits cost money.
 
