@@ -228,6 +228,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: ^5.1.2
         version: 5.1.2(vitest@5.1.2)
+      acorn:
+        specifier: ^8.19.2
+        version: 8.19.2
       alchemy:
         specifier: 2.0.0-beta.88
         version: 2.0.0-beta.88(@effect/platform-node@4.2.2(effect@4.2.2)(redis@6.4.0))(effect@4.2.2)(vite@8.4.5(@types/node@24.19.5)(yaml@2.9.1))(ws@8.23.4)
@@ -986,6 +989,11 @@ packages:
   accepts@2.0.0:
     resolution: {integrity: sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng==}
     engines: {node: '>= 0.6'}
+
+  acorn@8.19.2:
+    resolution: {integrity: sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==}
+    engines: {node: '>=0.4.0'}
+    hasBin: true
 
   ajv-formats@3.0.1:
     resolution: {integrity: sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==}
@@ -2300,6 +2308,8 @@ snapshots:
     dependencies:
       mime-types: 3.0.2
       negotiator: 1.1.0
+
+  acorn@8.19.2: {}
 
   ajv-formats@3.0.1:
     dependencies:

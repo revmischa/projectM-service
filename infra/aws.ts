@@ -1,6 +1,10 @@
 import { spawn } from 'node:child_process';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { z } from 'zod';
-import { REGION } from './stage.ts';
+import type { Files } from './commands.ts';
+import { contentType } from './headers.ts';
+import { checkPlace, readSettings } from './settings.ts';
 
 export interface Output {
   code: number;
@@ -44,19 +48,29 @@ const credentialsSchema = z.object({
   SessionToken: z.string().optional(),
 });
 
+/** What the AWS CLI goes by here, for example because of `AWS_PROFILE`. */
+async function regionOfCli(): Promise<string | null> {
+  const { AWS_REGION, AWS_DEFAULT_REGION } = process.env;
+  if (AWS_REGION || AWS_DEFAULT_REGION) return AWS_REGION || AWS_DEFAULT_REGION || null;
+  const { stdout } = await run(['aws', 'configure', 'get', 'region'], { quiet: true });
+  return stdout.trim() || null;
+}
+
 /**
  * The environment for the AWS CLI and for Alchemy, so that both use the same account: the one that
- * the CLI would use here, for example because of `AWS_PROFILE`.
+ * the settings name, or this stops.
  */
 export async function awsEnvironment(): Promise<NodeJS.ProcessEnv> {
+  const settings = readSettings(process.env);
+  const identity = ['aws', 'sts', 'get-caller-identity', '--query', 'Account', '--output', 'text'];
+  const account = (await must(identity, { quiet: true })).trim();
+  checkPlace(settings, { account, region: await regionOfCli() });
   const { AWS_PROFILE: _, ...env } = process.env;
   const exported = await must(['aws', 'configure', 'export-credentials'], { quiet: true });
   const credentials = credentialsSchema.parse(JSON.parse(exported));
-  const identity = ['aws', 'sts', 'get-caller-identity', '--query', 'Account', '--output', 'text'];
-  const account = (await must(identity, { quiet: true })).trim();
   return {
     ...env,
-    AWS_REGION: REGION,
+    AWS_REGION: settings.SITE_AWS_REGION,
     AWS_ACCOUNT_ID: account,
     AWS_ACCESS_KEY_ID: credentials.AccessKeyId,
     AWS_SECRET_ACCESS_KEY: credentials.SecretAccessKey,
@@ -68,13 +82,16 @@ export async function awsEnvironment(): Promise<NodeJS.ProcessEnv> {
 }
 
 /** The files of the site, through the AWS CLI because that sends large ones in parts. */
-export class Bucket {
+export class Bucket implements Files {
   readonly #name: string;
   readonly #env: NodeJS.ProcessEnv;
+  /** Where the files are on this computer, laid out like the bucket. */
+  readonly #from: string;
 
-  constructor(name: string, env: NodeJS.ProcessEnv) {
+  constructor(name: string, env: NodeJS.ProcessEnv, from: string) {
     this.#name = name;
     this.#env = env;
+    this.#from = from;
   }
 
   /** Null if there is no such file. */
@@ -95,22 +112,27 @@ export class Bucket {
     });
   }
 
-  /** Sends the files with one ending. They never change, so whoever gets one can keep it. */
-  async send(folder: string, key: string, ending: string, contentType: string): Promise<void> {
-    await must(
-      [
-        ...['aws', 's3', 'cp', folder, this.#url(key), '--recursive', '--only-show-errors'],
-        ...['--exclude', '*', '--include', `*.${ending}`],
-        ...['--content-type', contentType],
-        ...['--cache-control', 'public, max-age=31536000, immutable'],
-      ],
-      { env: this.#env },
-    );
+  /** The files never change, so CloudFront can keep them. */
+  async send(folder: string): Promise<void> {
+    const from = join(this.#from, folder);
+    const names = await readdir(from, { recursive: true });
+    const endings = new Set(names.flatMap((name) => /\.(\w+)$/.exec(name)?.[1] ?? []));
+    for (const ending of endings) {
+      await must(
+        [
+          ...['aws', 's3', 'cp', from, this.#url(folder), '--recursive', '--only-show-errors'],
+          ...['--exclude', '*', '--include', `*.${ending}`],
+          ...['--content-type', contentType(`.${ending}`)],
+          ...['--cache-control', 'public, max-age=31536000, immutable'],
+        ],
+        { env: this.#env },
+      );
+    }
   }
 
-  /** The names of all files in a folder, from the top. */
-  async list(folder: string): Promise<string[]> {
-    const args = ['--bucket', this.#name, '--prefix', folder, '--output', 'json'];
+  /** The names of all files, from the top. */
+  async list(): Promise<string[]> {
+    const args = ['--bucket', this.#name, '--output', 'json'];
     const query = ['--query', 'Contents[].Key'];
     const text = await must(['aws', 's3api', 'list-objects-v2', ...args, ...query], {
       ...{ env: this.#env, quiet: true },

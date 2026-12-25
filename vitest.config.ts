@@ -8,7 +8,7 @@ export default defineConfig({
       exclude: [
         ...['src/main.ts', 'src/server.ts'],
         // These need an account at AWS.
-        ...['infra/aws.ts', 'infra/site.ts', 'infra/stack.ts'],
+        ...['infra/aws.ts', 'infra/cloud.ts', 'infra/site.ts', 'infra/stack.ts'],
       ],
       reporter: ['text-summary', 'html'],
       thresholds: { statements: 90, branches: 85, functions: 90, lines: 90 },

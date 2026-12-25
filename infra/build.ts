@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { glob, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,23 +5,31 @@ import { z } from 'zod';
 import { dataDirOf } from '../src/config.ts';
 import type { PresetCatalog } from '../src/presets/catalog.ts';
 import { loadCatalog } from '../src/presets/pack.ts';
+import { requestFunction } from './edge.ts';
 import { type PageFiles, withHashedNames, withoutApi } from './page.ts';
-import { createRelease, type FileSet, foldersOf, hashSet, type Release } from './release.ts';
+import {
+  createRelease,
+  type FileSet,
+  foldersOf,
+  hashFile,
+  hashSet,
+  type Release,
+} from './release.ts';
 
 const ROOT = join(import.meta.dirname, '..');
 const PUBLIC = join(ROOT, 'public');
 /** From packages, for the page. Only what a script of ours refers to is taken along. */
 const VENDOR: Record<string, string> = { 'vendor/hls.js': 'hls.js/dist/hls.light.min.mjs' };
 
-const loopsSchema = z.array(z.object({ id: z.string(), name: z.string() }));
+export const loopsSchema = z.array(z.object({ id: z.string(), name: z.string() }));
 const sampleSchema = z.looseObject({
   id: z.string().regex(/^[\w-]+$/),
   /** Its name changes with the video. */
-  video: z.string(),
+  video: z.string().regex(/^[\w-]+$/),
   presets: z.array(z.looseObject({ id: z.string() })),
 });
 type Sample = z.infer<typeof sampleSchema>;
-const samplesSchema = z.looseObject({ samples: z.array(sampleSchema) });
+export const samplesSchema = z.looseObject({ samples: z.array(sampleSchema) });
 
 const exists = (path: string) =>
   stat(path).then(
@@ -78,7 +85,7 @@ export async function filesOfSample(dir: string, sample: Sample): Promise<FileSe
   const files: FileSet = new Map();
   const add = async (name: string): Promise<void> => {
     if (files.has(name)) return;
-    if (!isSampleFile(name, sample.id)) throw new Error(`${name} can't belong to ${sample.id}`);
+    if (!isSampleFile(name, sample)) throw new Error(`${name} can't belong to ${sample.id}`);
     const path = join(dir, name);
     if (!(await exists(path))) throw new Error(`The sample ${sample.id} needs ${name}`);
     files.set(name, path);
@@ -91,11 +98,10 @@ export async function filesOfSample(dir: string, sample: Sample): Promise<FileSe
   return files;
 }
 
-/** CloudFront finds the folder by the id that the name starts with. */
-const isSampleFile = (name: string, id: string) =>
-  /^[\w-]+\.(?:m3u8|mp4|mp3|jpg)$/.test(name) &&
-  name.startsWith(id) &&
-  /[-.]/.test(name[id.length] ?? '');
+/** The function at CloudFront finds files by these names too. */
+const isSampleFile = (name: string, { id, video }: Pick<Sample, 'id' | 'video'>) =>
+  [`${id}.jpg`, `${id}.mp3`].includes(name) ||
+  (name.startsWith(video) && /^[\w-]*\.(?:m3u8|mp4)$/.test(name.slice(video.length)));
 
 async function readSamples(dataDir: string, catalog: PresetCatalog) {
   const dir = join(dataDir, 'samples');
@@ -142,9 +148,8 @@ export async function checkListed(out: string, { lists, backdrop, samples }: Rel
   for (const song of await readdir(join(out, 'samples')).catch(() => [])) {
     const sample = list.samples.find(({ id }) => id === song);
     if (!sample) throw new Error(`${song} is not in the list of samples`);
-    for (const name of await readdir(join(out, 'samples', song, samples[song] ?? ''))) {
-      const isOwn = [`${song}.jpg`, `${song}.mp3`].includes(name) || /\.(?:m3u8|mp4)$/.test(name);
-      if (!isOwn) throw new Error(`${name} is not a part of ${song}`);
+    for (const name of await readdir(join(out, 'samples', song, samples[song]?.version ?? ''))) {
+      if (!isSampleFile(name, sample)) throw new Error(`${name} is not a part of ${song}`);
     }
   }
 }
@@ -181,24 +186,34 @@ export async function build(out: string, env: NodeJS.ProcessEnv): Promise<Releas
     await writeFile(path, JSON.stringify(list));
     lists.set(`${name}/index.json`, path);
   }
-  const versions = new Map<string, string>();
-  for (const [id, files] of samples.songs) versions.set(id, await hashSet(files));
+  const songs: Release['samples'] = {};
+  const streams = new Set<string>();
+  for (const { id, video } of samples.index.samples) {
+    const files = samples.songs.get(id) ?? new Map();
+    songs[id] = { version: await hashSet(files), video };
+    for (const name of files.keys()) {
+      if (/\.(?:m3u8|mp4)$/.test(name)) streams.add(name.slice(video.length));
+    }
+  }
   const release = createRelease({
-    index: createHash('sha256')
-      .update(await readFile(join(out, 'new-page', 'index.html')))
-      .digest('hex'),
+    index: await hashFile(join(out, 'new-page', 'index.html')),
     files: [...written.keys()].map((name) => `/${name}`).sort(),
     page: await hashSet(written),
     lists: await hashSet(lists),
     backdrop: await hashSet(backdrop.files),
+    loops: backdrop.loops.map(({ id }) => id),
     presets: await hashSet(samples.sources),
-    samples: Object.fromEntries(versions),
+    sources: [...samples.sources.keys()].map((name) => dirname(name)),
+    samples: songs,
+    streams: [...streams].sort(),
   });
   const sets = [written, lists, backdrop.files, samples.sources, ...samples.songs.values()];
   for (const [i, folder] of foldersOf(release).entries()) {
     await link(join(out, folder), sets[i] ?? new Map());
   }
   await checkListed(out, release);
+  // Says so now if there is too much of anything for the function.
+  requestFunction(release);
   await mkdir(join(out, 'releases'), { recursive: true });
   await writeFile(join(out, 'releases', `${release.id}.json`), JSON.stringify(release));
   return release;

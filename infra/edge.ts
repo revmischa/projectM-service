@@ -16,11 +16,6 @@ const NOT_FOUND = `<!doctype html>
 </html>
 `;
 
-/** Before the first release there is nothing to show. */
-const NOTHING: Pick<Release, 'files' | 'page' | 'lists' | 'backdrop' | 'presets' | 'samples'> = {
-  ...{ files: [], page: '', lists: '', backdrop: '', presets: '', samples: {} },
-};
-
 function withConstants(file: string, constants: Record<string, unknown>): string {
   const code = readFileSync(join(import.meta.dirname, 'edge', file), 'utf8');
   const lines = Object.entries(constants).map(
@@ -33,10 +28,11 @@ function withConstants(file: string, constants: Record<string, unknown>): string
   return all;
 }
 
-export function requestFunction(release?: Release): string {
-  const { files, page, lists, backdrop, presets, samples } = release ?? NOTHING;
+export function requestFunction(release: Release): string {
+  const { index: _, loops, sources, ...rest } = release;
   return withConstants('request.js', {
-    RELEASE: { files, page, lists, backdrop, presets, samples },
+    // Ids all have the same length, and as one text they take less room than as a list.
+    RELEASE: { ...rest, loops: loops.join(' '), sources: sources.join(' ') },
     HEADERS: SECURITY_HEADERS,
     NOT_FOUND,
   });

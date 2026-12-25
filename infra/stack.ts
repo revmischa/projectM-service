@@ -7,7 +7,8 @@ import { inMemoryState } from 'alchemy/State/InMemoryState';
 import * as Effect from 'effect/Effect';
 import { requestFunction, responseFunction } from './edge.ts';
 import { releaseSchema } from './release.ts';
-import { STAGES, stageSchema, stateStoreName } from './stage.ts';
+import { readSettings } from './settings.ts';
+import { APP, type Part, STAGES, stageSchema, stateStoreName, tagsFor } from './stage.ts';
 
 // Set by `infra/site.ts`, which starts Alchemy.
 const stage = stageSchema.parse(process.env.ALCHEMY_STAGE);
@@ -22,18 +23,47 @@ const CACHE_BY_ADDRESS = '658327ea-f89d-4fab-a63d-7e88639e58f6';
 /** For errors, which don't go through our function for headers. */
 const SECURITY_HEADERS_POLICY = '67f7725c-6f97-4210-82d7-5512b31e9d03';
 const DAY = 1;
+/** An email at each of these, in dollars a month. */
+const BUDGET_STEPS = [10, 20, 30, 40, 50];
+
+const tags = (part: Part) => tagsFor(stage, part);
 
 /** The firewall. The free plan needs one, with at most 5 rules. The limit per address goes in here. */
 const createFirewall = AWS.WAFv2.WebACL('Firewall', {
   scope: 'CLOUDFRONT',
   description: 'Trackmelt',
   rules: [],
+  tags: tags('page'),
 });
 
 const createCertificate = (name: string) =>
   AWS.ACM.Certificate('Certificate', {
     domainName: name,
     subjectAlternativeNames: [`www.${name}`],
+    tags: tags('page'),
+  });
+
+/**
+ * What everything with our tag costs in a month, both stages together. Counts nothing until the tag
+ * is switched on in billing.
+ */
+const createBudget = () =>
+  AWS.Budgets.Budget('Budget', {
+    budgetName: `${APP}-${stage}`,
+    budgetLimit: { amount: String(BUDGET_STEPS.at(-1)), unit: 'USD' },
+    costFilters: { TagKeyValue: [`user:app$${APP}`] },
+    // What is used, even while credits pay for it.
+    costTypes: { includeCredit: false, includeRefund: false },
+    notifications: BUDGET_STEPS.map((threshold) => ({
+      notificationType: 'ACTUAL',
+      comparisonOperator: 'GREATER_THAN',
+      threshold,
+      thresholdType: 'ABSOLUTE_VALUE',
+      subscribers: [
+        { subscriptionType: 'EMAIL', address: readSettings(process.env).SITE_ALERT_EMAIL },
+      ],
+    })),
+    tags: tags('budget'),
   });
 
 const site = Effect.gen(function* () {
@@ -41,6 +71,7 @@ const site = Effect.gen(function* () {
     objectOwnership: 'BucketOwnerEnforced',
     // `alchemy destroy` takes the files along, but only where it may run at all.
     forceDestroy: !isProtected,
+    tags: tags('media'),
     publicAccessBlock: {
       blockPublicAcls: true,
       ignorePublicAcls: true,
@@ -56,6 +87,9 @@ const site = Effect.gen(function* () {
       },
     ],
   });
+  // The first deploy starts with this alone, and sends the files before anything shows them.
+  if (!release) return { bucket: bucket.bucketName };
+  yield* createBudget();
   const access = yield* AWS.CloudFront.OriginAccessControl('FilesAccess', { originType: 's3' });
   const request = yield* AWS.CloudFront.Function('Request', { code: requestFunction(release) });
   const response = yield* AWS.CloudFront.Function('Response', { code: responseFunction() });
@@ -64,6 +98,7 @@ const site = Effect.gen(function* () {
 
   const distribution = yield* AWS.CloudFront.Distribution('Site', {
     comment: `Trackmelt ${stage}`,
+    tags: tags('page'),
     ...(domain ? { aliases: [domain, `www.${domain}`] } : {}),
     origins: [
       {
@@ -127,7 +162,10 @@ const site = Effect.gen(function* () {
   }
   return {
     bucket: bucket.bucketName,
-    url: domain ? `https://${domain}` : distribution.url,
+    address: distribution.domainName,
+    distributionId: distribution.distributionId,
+    functions: [request.functionName, response.functionName],
+    // For the plan, see docs/HOSTING.md.
     distribution: distribution.distributionArn,
     ...(firewall ? { firewall: firewall.webAclArn } : {}),
   };

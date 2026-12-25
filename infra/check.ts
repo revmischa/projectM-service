@@ -1,15 +1,17 @@
-import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { z } from 'zod';
-import { playlistFiles } from './build.ts';
-import { SECURITY_HEADERS } from './headers.ts';
-import type { Release } from './release.ts';
+import type { z } from 'zod';
+import { loopsSchema, playlistFiles, samplesSchema } from './build.ts';
+import { contentType, SECURITY_HEADERS } from './headers.ts';
+import { hashTexts, type Release, sha256 } from './release.ts';
 
 /** What the page needs before anything moves: itself, its scripts, styles and font. */
 export const MAX_PAGE_BYTES = 300_000;
 
 const KEPT = 'public, max-age=31536000, immutable';
-const listSchema = z.object({ samples: z.array(z.object({ video: z.string() })) });
+const AN_HOUR = 'public, max-age=3600';
+const ASKED_AGAIN = 'no-cache';
+/** The part of a video or a song that is asked for. All of them would be gigabytes. */
+const PART_BYTES = 1024;
 
 export interface Target {
   /** Without a slash at the end. */
@@ -21,10 +23,8 @@ export interface Target {
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-const get = (get: Fetch, url: string, headers: Record<string, string> = {}) =>
-  get(url, { headers: { 'accept-encoding': 'br, gzip', ...headers }, redirect: 'manual' });
-
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+const get = (fetcher: Fetch, url: string, headers: Record<string, string> = {}) =>
+  fetcher(url, { headers: { 'accept-encoding': 'br, gzip', ...headers }, redirect: 'manual' });
 
 /** A new release takes a moment to get everywhere. */
 export async function waitForRelease(
@@ -37,98 +37,160 @@ export async function waitForRelease(
 ): Promise<boolean> {
   for (let i = 0; i < tries; i++) {
     if (i > 0) await sleep(waitMs);
-    const response = await get(fetcher, `${url}/`).catch(() => null);
-    if (response?.ok && sha256(await response.text()) === release.index) return true;
+    const response = await get(fetcher, `${url}/release`).catch(() => null);
+    if (response?.ok && (await response.text()) === release.id) return true;
   }
   return false;
 }
 
-/** Everything that is wrong with the live site, or nothing. */
-export async function findProblems(target: Target, fetcher: Fetch = fetch): Promise<string[]> {
-  const { url, domain, release } = target;
-  const problems: string[] = [];
-  const expect = (isRight: boolean, problem: string) => {
-    if (!isRight) problems.push(problem);
-  };
-  const ask = async (path: string, status: number, headers?: Record<string, string>) => {
-    const response = await get(fetcher, `${url}${path}`, headers);
-    expect(response.status === status, `${path} answers ${response.status}, not ${status}`);
-    for (const [name, value] of Object.entries(SECURITY_HEADERS)) {
+/** Looks at a live site, and collects everything that is wrong with it. */
+class Inspection {
+  readonly problems: string[] = [];
+  readonly #target: Target;
+  readonly #fetch: Fetch;
+
+  constructor(target: Target, fetcher: Fetch) {
+    this.#target = target;
+    this.#fetch = fetcher;
+  }
+
+  expect(isRight: boolean, problem: string) {
+    if (!isRight) this.problems.push(problem);
+  }
+
+  /** Status and headers of one address. */
+  async ask(
+    path: string,
+    expected: { status?: number; type?: string; cache?: string } = {},
+    headers?: Record<string, string>,
+  ): Promise<Response> {
+    const response = await get(this.#fetch, `${this.#target.url}${path}`, headers);
+    const { status = 200, type = contentType(path), cache = AN_HOUR } = expected;
+    this.expect(response.status === status, `${path} answers ${response.status}, not ${status}`);
+    const wanted = { ...SECURITY_HEADERS, 'content-type': type, 'cache-control': cache };
+    for (const [name, value] of Object.entries(wanted)) {
       const sent = response.headers.get(name);
-      expect(sent === value, `${path} has ${name}: ${sent}`);
+      this.expect(sent?.toLowerCase() === value.toLowerCase(), `${path} has ${name}: ${sent}`);
     }
     return response;
-  };
-  const cached = (path: string, response: Response, value: string) => {
-    const sent = response.headers.get('cache-control');
-    expect(sent === value, `${path} has cache-control: ${sent}`);
-  };
-
-  const page = await ask('/', 200);
-  cached('/', page, 'no-cache');
-  expect(page.headers.has('content-encoding'), '/ is not compressed');
-  const html = await page.text();
-  expect(sha256(html) === release.index, '/ is from another release');
-
-  let bytes = Buffer.byteLength(html);
-  for (const file of release.files.filter((name) => /\.(?:js|css|woff2)$/.test(name))) {
-    const response = await ask(file, 200);
-    cached(file, response, KEPT);
-    const size = (await response.arrayBuffer()).byteLength;
-    // The player only comes along once someone plays a sample.
-    if (!file.startsWith('/vendor/')) bytes += size;
-  }
-  // Without compression, so the limit is on what we wrote and not on how well it packs.
-  expect(bytes <= MAX_PAGE_BYTES, `The page has ${bytes} bytes, more than ${MAX_PAGE_BYTES}`);
-
-  for (const list of ['/samples/index.json', '/backdrop/index.json']) {
-    cached(list, await ask(list, 200), 'no-cache');
-  }
-  await ask('/no-such-page', 404);
-  const isMissing = async (path: string) => {
-    const { status } = await get(fetcher, `${url}${path}`);
-    expect(status === 404, `${path} answers ${status}, but no list has it`);
-  };
-  for (const path of [
-    '/backdrop/000000000000.mp4',
-    ...Object.keys(release.samples).map((song) => `/samples/${song}-not-listed.mp4`),
-  ]) {
-    await isMissing(path);
   }
 
-  const [song] = Object.keys(release.samples);
-  if (song) {
-    const { samples } = listSchema.parse(await (await ask('/samples/index.json', 200)).json());
-    const playlist = async (name: string) => {
-      const path = `/samples/${name}`;
-      const response = await ask(path, 200);
-      const type = response.headers.get('content-type');
-      expect(type === 'application/vnd.apple.mpegurl', `${path} is ${type}`);
-      cached(path, response, KEPT);
-      return playlistFiles(await response.text());
+  /** The start of a file that can be large, asked for as players do. */
+  async askPart(path: string) {
+    const range = { range: `bytes=0-${PART_BYTES - 1}` };
+    const response = await this.ask(path, { status: 206 }, range);
+    const sent = response.headers.get('content-range') ?? '';
+    const isPart = new RegExp(`^bytes 0-${PART_BYTES - 1}/\\d+$`).test(sent);
+    this.expect(isPart, `${path} has content-range: ${sent}`);
+    // Anything longer isn't read, or a wrong answer could be gigabytes.
+    const length = response.headers.get('content-length');
+    if (length && Number(length) > PART_BYTES) {
+      await response.body?.cancel();
+      this.expect(false, `${path} sends ${length} bytes, more than was asked for`);
+    } else {
+      await response.arrayBuffer();
+    }
+  }
+
+  async page() {
+    const { release } = this.#target;
+    const page = await this.ask('/', { type: contentType('.html'), cache: ASKED_AGAIN });
+    this.expect(page.headers.has('content-encoding'), '/ is not compressed');
+    const html = await page.text();
+    this.expect(sha256(html) === release.index, '/ is from another release');
+    let bytes = Buffer.byteLength(html);
+    for (const file of release.files.filter((name) => !name.endsWith('.html'))) {
+      const hash = /-([0-9a-f]{10})\.(?:js|css|woff2)$/.exec(file)?.[1];
+      const cache = hash ? KEPT : file.endsWith('.json') ? ASKED_AGAIN : AN_HOUR;
+      const content = Buffer.from(await (await this.ask(file, { cache })).arrayBuffer());
+      this.expect(!hash || sha256(content).startsWith(hash), `${file} has other content`);
+      // The player only comes along once someone plays a sample.
+      if (hash && !file.startsWith('/vendor/')) bytes += content.byteLength;
+    }
+    // Without compression, so the limit is on what we wrote and not on how well it packs.
+    this.expect(
+      bytes <= MAX_PAGE_BYTES,
+      `The page has ${bytes} bytes, more than ${MAX_PAGE_BYTES}`,
+    );
+  }
+
+  /** The lists of loops and samples, or null if they aren't those of the release. */
+  async lists() {
+    const names = ['backdrop/index.json', 'samples/index.json'] as const;
+    const texts: Record<string, string> = {};
+    for (const name of names) {
+      texts[name] = await (await this.ask(`/${name}`, { cache: ASKED_AGAIN })).text();
+    }
+    if (hashTexts(texts) !== this.#target.release.lists) {
+      this.expect(false, 'The lists of loops and samples are from another release');
+      return null;
+    }
+    return {
+      loops: loopsSchema.parse(JSON.parse(texts[names[0]] ?? '')),
+      samples: samplesSchema.parse(JSON.parse(texts[names[1]] ?? '')).samples,
     };
-    const [first = ''] = await playlist(`${samples[0]?.video}.m3u8`);
-    const [name] = await playlist(first);
-    const video = `/samples/${name}`;
-    const part = await ask(video, 206, { range: 'bytes=0-1023' });
-    const range = part.headers.get('content-range') ?? '';
-    expect(/^bytes 0-1023\/\d+$/.test(range), `${video} has content-range: ${range}`);
-    expect(part.headers.get('content-type') === 'video/mp4', `${video} is no video`);
-    expect(
-      (await part.arrayBuffer()).byteLength === 1024,
-      `${video} sends more than was asked for`,
-    );
   }
 
-  if (domain) {
-    const www = await get(fetcher, `https://www.${domain}/samples/index.json`);
-    const to = www.headers.get('location');
-    expect(
-      www.status === 301 && to === `https://${domain}/samples/index.json`,
-      `www goes to ${to}`,
-    );
-    const plain = await get(fetcher, `http://${domain}/`);
-    expect(plain.status === 301, `http answers ${plain.status}`);
+  async loop(id: string) {
+    await this.askPart(`/backdrop/${id}.mp4`);
+    for (const ending of ['jpg', 'milk']) {
+      await (await this.ask(`/backdrop/${id}.${ending}`)).arrayBuffer();
+    }
   }
-  return problems;
+
+  async sample({ id, video, presets }: z.infer<typeof samplesSchema>['samples'][number]) {
+    await (await this.ask(`/samples/${id}.jpg`)).arrayBuffer();
+    await this.askPart(`/samples/${id}.mp3`);
+    const names = new Set([`${video}.m3u8`]);
+    // Grows while it goes on: playlists name other playlists and videos.
+    for (const name of names) {
+      if (!name.endsWith('.m3u8')) {
+        await this.askPart(`/samples/${name}`);
+        continue;
+      }
+      const response = await this.ask(`/samples/${name}`);
+      const files = response.ok ? playlistFiles(await response.text()) : [];
+      this.expect(files.length > 0, `/samples/${name} is no playlist`);
+      for (const file of files) names.add(file);
+    }
+    for (const preset of presets) {
+      if (!this.#target.release.sources.includes(preset.id)) continue;
+      const path = `/v1/presets/${preset.id}/source.milk`;
+      await (await this.ask(path)).arrayBuffer();
+    }
+  }
+
+  /** What no list has must not be there, even if it once was. */
+  async nothingElse() {
+    const videos = Object.values(this.#target.release.samples).map(({ video }) => video);
+    for (const path of [
+      ...['/no-such-page', '/backdrop/000000000000.mp4', '/samples/not-listed.mp4'],
+      '/v1/presets/000000000000/source.milk',
+      ...videos.map((video) => `/samples/${video}-not-listed.mp4`),
+    ]) {
+      const expected = { status: 404, type: contentType('.html'), cache: ASKED_AGAIN };
+      await (await this.ask(path, expected)).arrayBuffer();
+    }
+  }
+
+  async domain(domain: string) {
+    const www = await get(this.#fetch, `https://www.${domain}/samples/index.json`);
+    const to = www.headers.get('location');
+    const isRight = www.status === 301 && to === `https://${domain}/samples/index.json`;
+    this.expect(isRight, `www goes to ${to}`);
+    const plain = await get(this.#fetch, `http://${domain}/`);
+    this.expect(plain.status === 301, `http answers ${plain.status}`);
+  }
+}
+
+/** Everything that is wrong with the live site, or nothing. */
+export async function findProblems(target: Target, fetcher: Fetch = fetch): Promise<string[]> {
+  const inspection = new Inspection(target, fetcher);
+  await inspection.page();
+  const lists = await inspection.lists();
+  for (const { id } of lists?.loops ?? []) await inspection.loop(id);
+  for (const sample of lists?.samples ?? []) await inspection.sample(sample);
+  await inspection.nothingElse();
+  if (target.domain) await inspection.domain(target.domain);
+  return inspection.problems;
 }

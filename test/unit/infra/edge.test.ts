@@ -2,59 +2,67 @@ import { expect, it } from 'vitest';
 import { requestFunction, responseFunction } from '../../../infra/edge.ts';
 import { SECURITY_HEADERS } from '../../../infra/headers.ts';
 import { createRelease } from '../../../infra/release.ts';
-
-interface Answer {
-  uri?: string;
-  statusCode?: number;
-  headers: Record<string, { value: string }>;
-}
+import { findUnsupported, LOOP, load } from './cloudfront.ts';
 
 const release = createRelease({
-  ...{
-    index: '0'.repeat(64),
-    page: 'a'.repeat(12),
-    backdrop: 'b'.repeat(12),
-    lists: 'f'.repeat(12),
+  ...{ index: '0'.repeat(64), page: 'a'.repeat(12), lists: 'f'.repeat(12) },
+  ...{ backdrop: 'b'.repeat(12), loops: [LOOP], presets: 'c'.repeat(12), sources: [LOOP] },
+  samples: {
+    'my-song': { version: 'd'.repeat(12), video: 'my-song-1a2b' },
+    my: { version: 'e'.repeat(12), video: 'my-3c4d' },
   },
-  presets: 'c'.repeat(12),
-  samples: { 'my-song': 'd'.repeat(12), my: 'e'.repeat(12) },
+  streams: ['.m3u8', '-2160.mp4'],
   files: ['/index.html', '/app-0123456789.js'],
 });
 
-/** Runs one the way CloudFront does. */
-const load = (code: string) =>
-  new Function(`${code}\nreturn handler;`)() as (event: unknown) => Answer;
-const ask = (uri: string, host = 'trackmelt.com', code = requestFunction(release)) =>
-  load(code)({ request: { uri, headers: { host: { value: host } } } });
+const ask = (uri: string, host = 'trackmelt.com') =>
+  load(requestFunction(release))({ request: { uri, headers: { host: { value: host } } } });
+
+it('only uses what CloudFront says that its runtime has', () => {
+  expect(findUnsupported(requestFunction(release))).toEqual([]);
+  expect(findUnsupported(responseFunction())).toEqual([]);
+  const others = {
+    'function handler({ request }) { return request; }': 'ObjectPattern',
+    'function handler(event) { const { a } = event; return a; }': 'ObjectPattern',
+    'function handler(event) { return { ...event }; }': 'SpreadElement',
+    'function handler(a = 1) { return a; }': 'AssignmentPattern',
+    'function handler(event) { return event?.request; }': 'ChainExpression',
+    'function handler(event) { for (const a of event) return a; }': 'ForOfStatement',
+    'function handler(event) { return event.list.at(-1); }': 'at()',
+    'function handler(event) { return /(?<=a)b/.test(event); }': '/(?<=a)b/',
+  };
+  for (const [code, name] of Object.entries(others)) expect(findUnsupported(code)).toContain(name);
+});
 
 it('finds the files of the current release', () => {
-  const id = '83b798ff4cc9';
   const files = {
     '/': `/page/${release.page}/index.html`,
     '/samples/index.json': `/lists/${release.lists}/samples/index.json`,
-    '/samples/my-song.m3u8': '/samples/my-song/dddddddddddd/my-song.m3u8',
-    '/samples/my-song-1a2b-hevc-2160.mp4':
-      '/samples/my-song/dddddddddddd/my-song-1a2b-hevc-2160.mp4',
+    '/samples/my-song-1a2b.m3u8': '/samples/my-song/dddddddddddd/my-song-1a2b.m3u8',
+    '/samples/my-song-1a2b-2160.mp4': '/samples/my-song/dddddddddddd/my-song-1a2b-2160.mp4',
     '/samples/my.jpg': '/samples/my/eeeeeeeeeeee/my.jpg',
-    [`/backdrop/${id}.mp4`]: `/backdrop/bbbbbbbbbbbb/${id}.mp4`,
-    [`/v1/presets/${id}/source.milk`]: `/presets/cccccccccccc/${id}/source.milk`,
+    [`/backdrop/${LOOP}.mp4`]: `/backdrop/bbbbbbbbbbbb/${LOOP}.mp4`,
+    [`/v1/presets/${LOOP}/source.milk`]: `/presets/cccccccccccc/${LOOP}/source.milk`,
   };
   for (const [uri, file] of Object.entries(files)) expect(ask(uri).uri).toBe(file);
 });
 
-it('answers everything else with a page that says so', () => {
+it('says which release it shows', () => {
+  expect(ask('/release')).toMatchObject({ statusCode: 200, body: { data: release.id } });
+});
+
+it('answers everything else itself, so that S3 is never asked for it', () => {
   const others = [
-    '/v1/session',
-    '/samples/other.mp4',
-    '/samples/constructor.mp4',
-    '/releases/x.json',
+    ...['/v1/session', '/releases/x.json', '/page/aaaaaaaaaaaa/index.html', '/sent/page', '//'],
+    ...['/samples/other.mp4', '/samples/constructor.mp4', '/samples/my-song-1a2b-1.mp4'],
+    ...['/samples/my-song.mp4', '/samples/my-3c4d', `/backdrop/${LOOP}.gif`],
+    ...['/backdrop/000000000000.mp4', '/v1/presets/000000000000/source.milk'],
   ];
-  for (const uri of [...others, '/page/aaaaaaaaaaaa/index.html', '/sent/page', '//']) {
+  for (const uri of others) {
     const { statusCode, headers } = ask(uri);
-    expect(statusCode).toBe(404);
+    expect([uri, statusCode]).toEqual([uri, 404]);
     expect(headers['x-content-type-options']?.value).toBe('nosniff');
   }
-  expect(ask('/', 'trackmelt.com', requestFunction()).statusCode).toBe(404);
 });
 
 it('sends www to the address without it', () => {
@@ -75,8 +83,10 @@ it('says how long a browser can keep a file', () => {
     expect(cacheControl(uri)).toBe('no-cache');
   }
   expect(cacheControl('/app-0123456789.js')).toContain('immutable');
-  expect(cacheControl('/samples/a-1f-1080.mp4')).toContain('immutable');
-  expect(cacheControl('/samples/a.jpg')).toBe('public, max-age=3600');
+  // These can be withdrawn.
+  for (const uri of ['/samples/a-1f-1080.mp4', '/samples/a-1f.m3u8', '/backdrop/1a.mp4']) {
+    expect(cacheControl(uri)).toBe('public, max-age=3600');
+  }
 });
 
 it('refuses what is too large for CloudFront', () => {

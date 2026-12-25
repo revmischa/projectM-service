@@ -1,21 +1,12 @@
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { Hono } from 'hono';
+import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkListed, filesOfSample } from '../../../infra/build.ts';
-import { findProblems, waitForRelease } from '../../../infra/check.ts';
-import { contentType, SECURITY_HEADERS } from '../../../infra/headers.ts';
+import { z } from 'zod';
+import { build, checkListed, filesOfSample } from '../../../infra/build.ts';
 import { withHashedNames, withoutApi } from '../../../infra/page.ts';
-import {
-  createRelease,
-  foldersOf,
-  outdatedFolders,
-  withPageOf,
-  withRelease,
-} from '../../../infra/release.ts';
+import { smallSite } from './cloudfront.ts';
 
 describe('names with a hash', () => {
   const page = (stage: string) =>
@@ -74,104 +65,69 @@ it('takes along what the playlists of a sample refer to', async () => {
   await rm(dir, { recursive: true });
 });
 
-describe('releases', () => {
-  const release = (page: string, media: string) =>
-    createRelease({
-      ...{ index: page.repeat(64), files: [`/${page}.js`], page: page.repeat(12) },
-      ...{ lists: media.repeat(12), backdrop: media.repeat(12), presets: media.repeat(12) },
-      samples: { [media]: media.repeat(12) },
-    });
-
-  it('go back to an older page, but never to older loops and samples', () => {
-    expect(withPageOf(release('1', 'a'), release('2', 'b'))).toEqual(release('1', 'b'));
-  });
-
-  it('leave no loops and samples behind that were taken out', () => {
-    const sent = [...foldersOf(release('1', 'a')), ...foldersOf(release('2', 'b'))];
-    const gone = outdatedFolders(sent, release('2', 'b'));
-    expect(gone).toEqual(foldersOf(release('1', 'a')).slice(1));
-  });
-
-  it('are in the history once', () => {
-    expect(withRelease(withRelease(['a'], 'b'), 'b')).toEqual(['a', 'b']);
-  });
-});
-
-it('refuses to send a loop that is not in the list', async () => {
+it('refuses to send what is not in a list', async () => {
   const out = await mkdtemp(join(tmpdir(), 'site-test-'));
-  const [lists, backdrop] = ['a'.repeat(12), 'b'.repeat(12)];
-  const parts = { index: '0'.repeat(64), files: [], page: lists, presets: lists, samples: {} };
-  const release = createRelease({ ...parts, lists, backdrop });
-  for (const dir of [`lists/${lists}/backdrop`, `lists/${lists}/samples`, `backdrop/${backdrop}`]) {
-    await mkdir(join(out, dir), { recursive: true });
-  }
-  await writeFile(join(out, `lists/${lists}/backdrop/index.json`), '[{"id":"1a","name":""}]');
-  await writeFile(join(out, `lists/${lists}/samples/index.json`), '{"samples":[]}');
-  await writeFile(join(out, `backdrop/${backdrop}/1a.mp4`), '');
+  const { release, files } = smallSite();
+  const write = async (name: string, text: string) => {
+    await mkdir(dirname(join(out, name)), { recursive: true });
+    await writeFile(join(out, name), text);
+  };
+  for (const [name, text] of files) await write(name, text);
   await checkListed(out, release);
-  await writeFile(join(out, `backdrop/${backdrop}/2b.mp4`), '');
-  await expect(checkListed(out, release)).rejects.toThrow('2b.mp4 is not in the list');
+  const { version } = release.samples.a ?? {};
+  for (const [name, problem] of [
+    [`backdrop/${release.backdrop}/2b.mp4`, '2b.mp4 is not in the list'],
+    [`samples/a/${version}/a-0e.m3u8`, 'a-0e.m3u8 is not a part of a'],
+    ['samples/b/000000000000/b.jpg', 'b is not in the list'],
+  ] as const) {
+    await write(name, '');
+    await expect(checkListed(out, release)).rejects.toThrow(problem);
+    await rm(join(out, name));
+    if (name.startsWith('samples/b')) await rm(join(out, 'samples/b'), { recursive: true });
+  }
   await rm(out, { recursive: true });
 });
 
-describe('the check after a deploy', () => {
-  const html = '<!doctype html>';
-  const release = createRelease({
-    ...{
-      page: 'a'.repeat(12),
-      backdrop: 'b'.repeat(12),
-      lists: 'e'.repeat(12),
-      presets: 'c'.repeat(12),
-    },
-    index: createHash('sha256').update(html).digest('hex'),
-    files: ['/index.html', '/app-0123456789.js'],
-    samples: { a: 'd'.repeat(12) },
-  });
-  const target = { url: 'https://site.test', domain: null, release };
+describe('a build', () => {
+  const folder = async (samples: object[]) => {
+    const dir = await mkdtemp(join(tmpdir(), 'site-test-'));
+    const write = async (name: string, text: string) => {
+      await mkdir(dirname(join(dir, name)), { recursive: true });
+      await writeFile(join(dir, name), text);
+    };
+    const { id } = z
+      .object({ id: z.string() })
+      .parse(
+        z
+          .array(z.unknown())
+          .parse(JSON.parse(readFileSync('public/backdrop/index.json', 'utf8')))[0],
+      );
+    const preset = { ...{ id, name: 'One', author: 'A', path: 'one.milk' }, category: 'x' };
+    await write('presets/index.json', JSON.stringify([preset]));
+    await write('presets/pack/one.milk', 'code');
+    await write('samples/index.json', JSON.stringify({ samples }));
+    for (const name of ['a.jpg', 'a.mp3', 'b.jpg', 'b.mp3']) await write(`samples/${name}`, name);
+    for (const song of ['a', 'b']) await write(`samples/${song}-1f.m3u8`, `${song}-1f-9.mp4\n`);
+    for (const song of ['a', 'b']) await write(`samples/${song}-1f-9.mp4`, song);
+    return { dir, id };
+  };
 
-  function site(changed: Record<string, string | null> = {}) {
-    const app = new Hono();
-    app.use(async (c, next) => {
-      await next();
-      const isPage = !/\.(js|mp4|m3u8)$/.test(c.req.path);
-      if (!isPage) c.header('cache-control', 'public, max-age=31536000, immutable');
-      if (isPage) c.header('cache-control', 'no-cache');
-      const all = { ...SECURITY_HEADERS, 'content-encoding': 'br', ...changed };
-      for (const [name, value] of Object.entries(all)) c.header(name, value ?? undefined);
-    });
-    app.get('/', (c) => c.html(html));
-    app.get('/samples/index.json', (c) => c.json({ samples: [{ video: 'a-1f' }] }));
-    app.get('/samples/:name{.+\\.m3u8}', (c) =>
-      c.body(c.req.path.includes('1080') ? 'a-1f-1080.mp4' : '#EXTM3U\na-1f-1080.m3u8\n', 200, {
-        'content-type': contentType('.m3u8'),
-      }),
-    );
-    app.get('/samples/a-1f-1080.mp4', (c) =>
-      c.body(new Uint8Array(1024), 206, {
-        ...{ 'content-type': 'video/mp4', 'content-range': 'bytes 0-1023/9999' },
-      }),
-    );
-    app.get('/no-such-page', (c) => c.notFound());
-    app.get('/backdrop/000000000000.mp4', (c) => c.notFound());
-    app.get('/samples/a-not-listed.mp4', (c) => c.notFound());
-    app.get('/*', (c) => c.text('{}'));
-    return async (url: string, init?: RequestInit) => app.request(url, init);
-  }
-
-  it('is happy with a site that works', async () => {
-    expect(await findProblems(target, site())).toEqual([]);
-    expect(await waitForRelease(target, { fetcher: site() })).toBe(true);
+  it('has the samples in the list and no others', async () => {
+    const { dir, id } = await folder([{ id: 'a', video: 'a-1f', presets: [] }]);
+    const release = await build(join(dir, 'out'), { DATA_DIR: dir });
+    expect(release.loops).toEqual([id]);
+    expect(Object.keys(release.samples)).toEqual(['a']);
+    expect(release.streams).toEqual(['-9.mp4', '.m3u8']);
+    const names = await readdir(join(dir, 'out'), { recursive: true });
+    expect(names.filter((name) => /(?:^|\/)a[-.]/.test(name))).toHaveLength(4);
+    expect(names.filter((name) => /(?:^|\/)b[-.]/.test(name))).toEqual([]);
+    await rm(dir, { recursive: true });
   });
 
-  it('notices a missing header, a video without ranges and an older release', async () => {
-    expect((await findProblems(target, site({ 'referrer-policy': null }))).join()).toContain(
-      '/ has referrer-policy: null',
-    );
-    expect(await findProblems(target, site({ 'content-range': null }))).toEqual([
-      '/samples/a-1f-1080.mp4 has content-range: ',
-    ]);
-    const newer = { ...target, release: { ...release, index: '0'.repeat(64) } };
-    expect(await findProblems(newer, site())).toEqual(['/ is from another release']);
-    expect(await waitForRelease(newer, { fetcher: site(), tries: 2, waitMs: 1 })).toBe(false);
+  it('works without any samples', async () => {
+    const { dir } = await folder([]);
+    const release = await build(join(dir, 'out'), { DATA_DIR: dir });
+    expect([release.samples, release.streams, release.sources]).toEqual([{}, [], []]);
+    await rm(dir, { recursive: true });
   });
 });
