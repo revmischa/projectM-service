@@ -18,7 +18,7 @@
       <div id="stage-code" class="code"></div>
     </div>
 
-    <nav><button id="open-account" type="button" class="quiet" hidden>Sign in</button></nav>
+    <nav><button id="open-account" type="button" class="quiet">Sign in</button></nav>
 
     <header>
       <h1><span>Turn a song into a video</span></h1>
@@ -35,10 +35,15 @@
     </header>
 
     <main>
-      <p id="paid" role="status" hidden>
-        Thank you, your payment went through. The credits show up above in a moment.
-      </p>
+      <p id="paid" role="status" hidden></p>
       <p id="message" class="problem" role="alert" hidden></p>
+      <div id="earlier" class="keep" hidden>
+        <p>
+          This browser has another account from before. You can move its videos and bought
+          credits into this one. Free credits stay behind, and its key for scripts stops working.
+        </p>
+        <button id="move-earlier" type="button">Move it here</button>
+      </div>
 
       <form id="form">
         <label id="drop" class="drop">
@@ -138,6 +143,15 @@
           <button id="create-key" type="button" class="quiet">Create a key</button>
           <button id="revoke-key" type="button" class="quiet" hidden>Revoke the key</button>
         </p>
+        <p>
+          Do you have a key from before? It opens its account here. If you already have one here, videos
+          and bought credits move into that. Free credits stay behind then, and the key you enter stops
+          working.
+        </p>
+        <form id="key-form" class="key">
+          <input id="other-key" type="text" required autocomplete="off" placeholder="A key you saved" aria-label="A key you saved" />
+          <button id="use-key" type="submit" class="quiet">Use it</button>
+        </form>
       </details>
       <p class="credit">
         The letters behind this page are the code of <b id="stage-name">a preset</b>. The colors are
@@ -157,16 +171,22 @@
       <p id="dialog-message" class="problem" role="alert" hidden></p>
       <p id="dialog-text"></p>
       <ul id="sign-ins" class="sign-ins" hidden></ul>
+      <p id="only-way" class="notice" hidden></p>
       <div id="ways" class="ways">
         <button id="save-passkey" type="button">Save with a passkey</button>
         <button id="use-passkey" type="button">Sign in with a passkey</button>
         <button id="use-google" type="button">Continue with Google</button>
       </div>
+      <button id="buy-anyway" type="button" hidden>Buy without saving</button>
       <p id="moving" class="hint"></p>
       <div id="leaving" class="actions" hidden>
         <button id="sign-out" type="button" class="quiet">Sign out</button>
+        <button id="sign-out-everywhere" type="button" class="quiet">Sign out everywhere</button>
         <button type="button" class="quiet delete-all">Delete everything</button>
       </div>
+      <p id="key-stays" class="hint" hidden>
+        Signing out doesn't stop the key for scripts. You can revoke it at the bottom of the page.
+      </p>
     </dialog>
   </body>
 </html>

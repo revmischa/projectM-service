@@ -109,11 +109,21 @@ who only connected Google can't get in from a new browser.
 
 ## Sessions and passkeys
 
-- A session lasts 180 days after the last visit. Only a hash of it is stored.
+- A session lasts 180 days after the last visit. Only a hash of it is stored. Signing in, or adding a way to
+  sign in, replaces it with a new one.
+- "Sign out everywhere" ends all sessions of the account, and removing a passkey or Google ends all others. The
+  API key keeps working until it is revoked.
+- Someone who loses every passkey and has not connected Google can't get back in. We don't know whose account it
+  is, so don't move one because somebody asks.
+- An address can make 30 requests a minute to sign in, which is about 15 tries. The rest get a 429.
 - Changing the host name in `PUBLIC_URL` ends all sessions and makes every passkey useless.
 - When someone signs in from a browser that had an account of its own, that one is closed and `accounts.moved_to`
   says where everything went. Payments that still arrive for it go there too. Its API key stops working, and
   free credits are not moved.
+- Browsers from before there were sessions still have API keys. The first one opens its account. Any others stay
+  as they are until the person clicks "Move it here".
+- `POST /v1/checkout` also sells to accounts without a sign-in, since scripts have none. Only the page asks
+  people to save theirs first.
 
 ## Limits on media tools
 

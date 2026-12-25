@@ -15,6 +15,9 @@ import type { SignInOptions } from '../../src/service/sign-in.ts';
 import { harness } from '../unit/service/harness.ts';
 import { fakeProvider } from '../unit/service/provider.ts';
 
+/** This machine, by a name that browsers don't trust without HTTPS, unlike localhost. */
+const PLAIN_HOST = 'videos.test';
+
 let browser: Browser;
 let page: Page;
 let device: Device;
@@ -25,9 +28,12 @@ let port: number;
 const problems: string[] = [];
 
 beforeAll(async () => {
-  browser = await chromium.launch(
-    process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' },
-  );
+  browser = await chromium.launch({
+    ...(process.env.CHROME_PATH
+      ? { executablePath: process.env.CHROME_PATH }
+      : { channel: 'chrome' }),
+    args: [`--host-resolver-rules=MAP ${PLAIN_HOST} 127.0.0.1`],
+  });
 });
 afterAll(() => browser?.close());
 
@@ -116,7 +122,7 @@ afterEach(async () => {
 });
 
 const song = { name: 'my <b>song</b>.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('song') };
-const button = (name: string | RegExp) => page.getByRole('button', { name });
+const button = (name: string | RegExp, exact = false) => page.getByRole('button', { name, exact });
 const accountMenu = (tab = page) => tab.getByRole('button', { name: 'Account', exact: true });
 const videos = () => page.locator('.video');
 const shown = (nth: number) => videos().nth(nth).locator('.shown button').allTextContents();
@@ -221,9 +227,19 @@ it('offers songs of ours to those without one', async () => {
   await page.getByRole('button', { name: /^No song at hand/ }).waitFor();
   await page.getByRole('button', { name: 'Song b', exact: true }).click();
   expect(await page.locator('#sample').getAttribute('src')).toBe('/samples/b.mp4');
-  await page.getByRole('button', { name: 'Use this song' }).click();
-  await page.locator('#file-name', { hasText: 'Song b.mp3' }).waitFor();
-  await make();
+  const use = async () => {
+    await button('Use this song').click();
+    await page.locator('#file-name', { hasText: 'Song b.mp3' }).waitFor();
+    await button('Make the video').click();
+    await page.getByRole('heading', { name: 'Song b.mp3, 720p' }).first().waitFor();
+  };
+  await use();
+  await videos().first().locator('video').waitFor();
+  await button('Save this account').click();
+  await button('Save with a passkey').click();
+  await accountMenu().waitFor();
+  await use();
+  await expect.poll(() => videos().count()).toBe(2);
   // The pictures aren't there in this test.
   problems.splice(0, Infinity, ...problems.filter((problem) => !problem.includes('404')));
 });
@@ -466,15 +482,122 @@ it('turns the keys it used to keep into a session, without losing a video', asyn
   const [current, earlier] = accounts.map(({ apiKey }) => apiKey);
   await page.evaluate(`localStorage.setItem('apiKey', '${current}');
     localStorage.setItem('oldKeys', '["${earlier}", "pm_unknown"]')`);
+  const keys = async () =>
+    JSON.parse(String(await page.evaluate("localStorage.getItem('oldKeys')")));
   await page.reload();
+  await expect.poll(() => videos().count()).toBe(1);
+  expect(h.service.authenticate(String(earlier)).id).toBe(accounts[1]?.account.id);
+  expect(await keys()).toEqual([earlier, 'pm_unknown']);
+  // Moving has a price, so it waits for a click.
+  await page.getByText('Free credits stay behind, and its key for scripts stops working').waitFor();
+  await button('Move it here').click();
   await expect.poll(() => videos().count()).toBe(2);
+  expect(await page.locator('#earlier').isVisible()).toBe(false);
   // Could be our mistake, so it stays.
-  expect(await page.evaluate('JSON.stringify(localStorage)')).toBe(
-    '{"oldKeys":"[\\"pm_unknown\\"]"}',
-  );
+  expect(await keys()).toEqual(['pm_unknown']);
+  expect(await page.evaluate("localStorage.getItem('apiKey')")).toBeNull();
   await page.reload();
   await expect.poll(() => videos().count()).toBe(2);
   expect(h.service.authenticate(String(current)).id).toBe(accounts[0]?.account.id);
+});
+
+it('takes a key that someone wrote down', async () => {
+  const { account, apiKey } = h.service.createAccount('192.0.2.1');
+  const use = async (key: string) => {
+    await page.getByLabel('A key you saved').fill(key);
+    await button('Use it').click();
+  };
+  await page.getByText('For scripts and agents').click();
+  await use('pm_unknown');
+  await page.getByText('We do not know this key').waitFor();
+  await use(apiKey);
+  await button('Revoke the key').waitFor();
+  expect(h.service.authenticate(apiKey).id).toBe(account.id);
+
+  await button('Sign in').click();
+  await button('New here? Create a passkey').click();
+  await accountMenu().click();
+  await button('Sign out', true).click();
+  await button('Sign in').waitFor();
+  await use(apiKey);
+  await page.getByText('has a sign-in. Sign in to it instead').waitFor();
+});
+
+it('says what a lost passkey means, and signs out everywhere', async () => {
+  await button('Sign in').click();
+  await button('New here? Create a passkey').click();
+  await accountMenu().click();
+  await page.getByText('If you lose this passkey, nobody can get you back in').waitFor();
+  const own = page;
+  const other = await visit();
+  await sync(device, other.device);
+  page = other.page;
+  await button('Sign in').click();
+  await button('Sign in with a passkey').click();
+  await accountMenu().waitFor();
+  await own.getByRole('button', { name: 'Sign out everywhere' }).click();
+  await own.getByRole('button', { name: 'Sign in' }).waitFor();
+  await page.reload();
+  await button('Sign in').waitFor();
+});
+
+it('says where the credits went when another tab changed the account during a payment', async () => {
+  // Someone with an account of their own, and a passkey for another one.
+  await button('Sign in').click();
+  await button('New here? Create a passkey').click();
+  await accountMenu().click();
+  await button('Sign out', true).click();
+  const { cdp, authenticatorId } = device;
+  const { credentials } = await cdp.send('WebAuthn.getCredentials', { authenticatorId });
+  await cdp.send('WebAuthn.clearCredentials', { authenticatorId });
+  await button('Buy credits').click();
+  await button('Save with a passkey').click();
+  await button('Pay').waitFor();
+  const buyer = await page.evaluate("fetch('/v1/account').then((r) => r.json())");
+
+  const other = await page.context().newPage();
+  const theirs = await other.context().newCDPSession(other);
+  await theirs.send('WebAuthn.enable');
+  const options = {
+    ...({ protocol: 'ctap2', transport: 'internal', hasResidentKey: true } as const),
+    ...{ hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  };
+  const added = await theirs.send('WebAuthn.addVirtualAuthenticator', { options });
+  for (const credential of credentials) {
+    await theirs.send('WebAuthn.addCredential', { ...added, credential });
+  }
+  await other.goto(url);
+  await accountMenu(other).click();
+  await other.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await other.getByRole('button', { name: 'Sign in' }).click();
+  await other.getByRole('button', { name: 'Sign in with a passkey' }).click();
+  await accountMenu(other).waitFor();
+
+  await page.bringToFront();
+  await button('Pay').click();
+  await page.getByText('The credits went to the account that you bought them with').waitFor();
+  expect(await page.getByText('show up above').isVisible()).toBe(false);
+  await page.getByText('Credits: 0').waitFor();
+  expect(h.store.account((buyer as { id: string }).id)?.credits).toBe(5);
+});
+
+it('says that credits show up when the account has moved into another during a payment', async () => {
+  await page.route('**/v1/session/passkeys/options', (route) => route.abort());
+  await make();
+  const { id } = (await page.evaluate("fetch('/v1/account').then((r) => r.json())")) as {
+    id: string;
+  };
+  await page.unroute('**/v1/session/passkeys/options');
+  const other = await visit();
+  await other.page.getByRole('button', { name: 'Sign in' }).click();
+  await other.page.getByRole('button', { name: 'New here? Create a passkey' }).click();
+  await accountMenu(other.page).waitFor();
+  await sync(other.device, device);
+  await button('Sign in').click();
+  await button('Sign in with a passkey').click();
+  await accountMenu().waitFor();
+  await page.goto(`${url}/?paid=${id}`);
+  await page.getByText('The credits show up above').waitFor();
 });
 
 it('saves an account with a passkey, signs out and in again', async () => {
@@ -491,7 +614,7 @@ it('saves an account with a passkey, signs out and in again', async () => {
   expect(await button(/^Remove Passkey/).isVisible()).toBe(false);
   await button('Add another passkey').click();
   await page.getByText('This device has a passkey for this account already').waitFor();
-  await button('Sign out').click();
+  await button('Sign out', true).click();
   await expect.poll(() => videos().count()).toBe(0);
   await page.getByText('videos left today: 3').waitFor();
 
@@ -558,7 +681,7 @@ it('signs in with Google if that is set up, and says when it did not work', asyn
     await expect.poll(() => button(/^Remove/).count()).toBe(0);
     await button('Connect Google').click();
     await accountMenu().click();
-    await button('Sign out').click();
+    await button('Sign out', true).click();
 
     provider.wrongKey = true;
     await button('Sign in').click();
@@ -574,20 +697,37 @@ it('signs in with Google if that is set up, and says when it did not work', asyn
   }
 });
 
-it('works without signing in where there are no passkeys', async () => {
-  for (const missing of [
-    "Object.defineProperty(window, 'isSecureContext', { value: false })",
-    'delete window.PublicKeyCredential',
-  ]) {
-    page = (await visit()).page;
-    await page.addInitScript(missing);
-    await page.reload();
-    await make();
-    expect(await button(/Sign in|Save|passkey/).count()).toBe(0);
-    await button('Buy credits').click();
-    await button('Pay').click();
-    await page.getByText('Credits: 5').waitFor();
-  }
+/** Makes a video and buys credits where nobody can sign in, and expects the page to say why. */
+async function goWithout(reason: string) {
+  await make();
+  expect(await button(/Save|passkey/).count()).toBe(0);
+  await button('Sign in').click();
+  await page.getByRole('dialog').getByText(reason).waitFor();
+  expect(await button(/passkey|Google/).count()).toBe(0);
+  await button('Close').click();
+  await button('Buy credits').click();
+  await page.getByText('Your credits will only be in this browser').waitFor();
+  await button('Buy without saving').click();
+  await button('Pay').click();
+  await page.getByText('Credits: 5').waitFor();
+}
+
+it('works without signing in when the browser has no passkeys', async () => {
+  await page.addInitScript('delete window.PublicKeyCredential');
+  await page.reload();
+  await goWithout('This browser has no passkeys');
+});
+
+it('works without signing in on a plain http address', async () => {
+  url = `http://${PLAIN_HOST}:${port}`;
+  await start({ creditsForSale: true });
+  expect(await page.evaluate('isSecureContext')).toBe(false);
+  await goWithout('Passkeys need an address that starts with https://');
+  await page.getByText('For scripts and agents').click();
+  await button('Create a key').click();
+  await page.getByText('Copy it now').waitFor();
+  await button('Copy', true).click();
+  await page.getByText('Copy the selected key yourself').waitFor();
 });
 
 it('makes a key for scripts, shows it once and revokes it', async () => {
@@ -676,6 +816,53 @@ it('does not send the same file twice when it is chosen again', async () => {
   await page.getByText('videos left today: 2').waitFor();
 });
 
+it('sends another song that only looks like the same file', async () => {
+  const uploads: (string | null)[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT') uploads.push(request.url());
+  });
+  const choose = (text: string) =>
+    page.evaluate(`(() => {
+      const files = new DataTransfer();
+      files.items.add(new File([${JSON.stringify(text)}], 'take.mp3', { lastModified: 1 }));
+      document.getElementById('file').files = files.files;
+      document.getElementById('file').dispatchEvent(new Event('change'));
+    })()`);
+  for (const [text, count] of [
+    ['one', 1],
+    ['one', 1],
+    ['two', 2],
+  ] as const) {
+    const before = await videos().count();
+    await choose(text);
+    await button('Make the video').click();
+    await expect.poll(() => videos().count()).toBe(before + 1);
+    await videos().first().locator('video').waitFor();
+    expect(uploads).toHaveLength(count);
+  }
+});
+
+it('lets the other tabs go on when one gets no answer while it signs up', async () => {
+  await page.addInitScript(
+    'const { timeout } = AbortSignal; AbortSignal.timeout = (ms) => timeout.call(AbortSignal, ms / 15);',
+  );
+  await page.reload();
+  await page.route('**/v1/session', (route) =>
+    route.request().method() === 'POST' ? undefined : route.continue(),
+  );
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(8000);
+  await other.goto(url);
+  await page.locator('#file').setInputFiles(song);
+  const asking = page.waitForRequest((request) => request.method() === 'POST');
+  await button('Make the video').click();
+  await asking;
+  await other.locator('#file').setInputFiles(song);
+  await other.getByRole('button', { name: 'Make the video' }).click();
+  await page.getByText('We got no answer').waitFor();
+  await other.locator('.video video').waitFor();
+});
+
 it('makes what was asked for, also when the form changes during the upload', async () => {
   const held = Promise.withResolvers<void>();
   await page.route('**/files/uploads/**', async (route) => {
@@ -730,7 +917,7 @@ it('shares one account between tabs', async () => {
   await other.getByText('Credits: 5').waitFor();
   await other.bringToFront();
   await accountMenu(other).click();
-  await other.getByRole('button', { name: 'Sign out' }).click();
+  await other.getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.getByText('Credits: 0').waitFor();
   await button('Sign in').waitFor();
 });

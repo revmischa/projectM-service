@@ -213,6 +213,7 @@ footer p {
   }
 
   #message,
+  #earlier,
   #paid {
     grid-column: 1 / -1;
   }
@@ -527,10 +528,16 @@ dialog p {
   justify-content: space-between;
 }
 
+.notice {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--text);
+}
+
 .keep {
   margin-top: 1rem;
   padding: 0.75rem 1rem;
   border: 1px solid var(--text);
+  background: var(--back);
 }
 
 .keep p {

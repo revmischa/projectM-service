@@ -205,7 +205,8 @@ One page, no framework, talking to the same API:
 ### Accounts
 
 Nobody signs in to make their first video. The account is made then, and a cookie remembers it. After the video
-is done, the page offers to save the account with a passkey, and it asks for that before selling credits.
+is done, the page offers to save the account with a passkey, and it asks for that before selling credits. The
+API doesn't insist, since scripts and browsers without passkeys can buy too.
 
 - **Passkeys** are the main way to sign in: nothing to remember, nothing for us to leak, and no email address.
 - **Google** is optional. We ask only for an id, not for a name or an email address.
@@ -213,7 +214,8 @@ is done, the page offers to save the account with a passkey, and it asks for tha
   for each row, so it could be added.
 - Signing in takes along what the browser had before, except for free credits, or making accounts would be a way
   to collect them. Two accounts that can both be signed in to are never joined.
-- The last way to sign in can't be removed. There is no recovery for someone who loses all of them.
+- The last way to sign in can't be removed. There is no recovery for someone who loses all of them, and the page
+  says so while there is only one.
 
 ## Abuse and safety
 

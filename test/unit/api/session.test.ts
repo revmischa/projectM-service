@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
 import { SIGN_INS_PER_MINUTE } from '../../../src/api/session.ts';
 import { authenticator } from '../service/authenticator.ts';
@@ -185,17 +185,19 @@ it('keeps what the cookie gives access to out of caches', async () => {
 });
 
 it('lets one address try to sign in only so often', async () => {
-  const paths = ['sign-in/options', 'sign-in', 'google', 'exchange', 'passkeys/options'];
-  for (const path of paths) {
-    const { service, signIn } = h;
-    app = createApp({ service, signIn, clientIp: () => 'x', log: () => {} });
-    let tries = 0;
-    // Twice as many as are allowed, since a new minute may begin.
-    while (tries++ < 2 * SIGN_INS_PER_MINUTE) {
-      if ((await call('POST', `/v1/session/${path}`, {})).status === 429) break;
-    }
-    expect(tries).toBeLessThanOrEqual(2 * SIGN_INS_PER_MINUTE);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(DAY);
+  const { service, signIn } = h;
+  app = createApp({ service, signIn, clientIp: () => 'x', log: () => {} });
+  try {
+    const sign = async (path: string) => (await call('POST', `/v1/session/${path}`, {})).status;
+    for (let i = 0; i < SIGN_INS_PER_MINUTE; i++) expect(await sign('sign-in')).toBe(400);
+    const paths = ['exchange', 'passkeys', 'passkeys/options', 'sign-in', 'sign-in/options'];
+    for (const path of [...paths, 'google']) expect(await sign(path)).toBe(429);
     expect((await call('GET', '/v1/session')).status).toBe(200);
+    clock.mockReturnValue(DAY + 60_000);
+    expect(await sign('sign-in')).toBe(400);
+  } finally {
+    clock.mockRestore();
   }
 });
 

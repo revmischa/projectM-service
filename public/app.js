@@ -69,12 +69,12 @@ async function exclusively(work) {
 /** How far this computer's clock is behind the server's. */
 let clockBehindMs = 0;
 
-async function call(method, path, body, headers = {}) {
+async function call(method, path, body, headers = {}, signal = undefined) {
   let response;
   let answer;
   try {
     response = await fetch(path, {
-      method,
+      ...{ method, signal },
       headers: {
         ...headers,
         ...(body ? { 'content-type': 'application/json' } : {}),
@@ -109,14 +109,18 @@ const costOf = (quality, fps = 30) =>
   offer.prices.find((price) => price.quality === quality && price.fps === fps).credits;
 const canPay = (credits) => credits <= account.credits;
 
+/** While a tab holds the lock, the others wait. An answer that never comes must not hold it forever. */
+const withinLock = (method, path, body) =>
+  call(method, path, body, {}, AbortSignal.timeout(15_000));
+
 let signingUp = null;
 /** Only once it is needed: the number of new accounts from one address is limited. */
 function needAccount() {
   if (session.account) return Promise.resolve();
   signingUp ??= exclusively(async () => {
     // Does nothing if another tab has made one.
-    await call('POST', '/v1/session');
-    session = await call('GET', '/v1/session');
+    await withinLock('POST', '/v1/session');
+    session = await withinLock('GET', '/v1/session');
     if (!session.account) {
       throw new Error('This browser blocks cookies. Without one, we can not give you your video');
     }
@@ -213,7 +217,7 @@ async function checkBudget(cost) {
 /** Credits that were paid for shouldn't be gone with the cookies of a browser. */
 async function buyCredits() {
   await showAccount();
-  if (!isSaved() && canSave()) return openDialog('buy');
+  if (!isSaved()) return openDialog('buy');
   await checkout();
 }
 
@@ -379,8 +383,28 @@ function refusal({ status, responseText }) {
   }
 }
 
-const sameFile = (a, b) =>
-  a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+const SLICES = 16;
+const SLICE_BYTES = 64 * 1024;
+
+/**
+ * Tells songs apart that have the same name, size and time. Some of a big file is enough. This isn't
+ * a hash, since browsers only make those over HTTPS.
+ */
+async function fingerprint(file) {
+  const step = Math.max(SLICE_BYTES, (file.size - SLICE_BYTES) / (SLICES - 1));
+  const slices = Array.from({ length: SLICES }, (_, i) => {
+    const from = Math.floor(i * step);
+    return file.slice(from, from + SLICE_BYTES);
+  });
+  const { name, size, lastModified } = file;
+  const bytes = new Uint8Array(await new Blob(slices).arrayBuffer());
+  return { about: JSON.stringify([name, size, lastModified]), bytes };
+}
+
+const isSame = (a, b) =>
+  a.about === b.about &&
+  a.bytes.length === b.bytes.length &&
+  a.bytes.every((byte, i) => byte === b.bytes[i]);
 
 /** Uploads with progress, which fetch can't report. */
 function put(url, file, onProgress) {
@@ -440,12 +464,15 @@ async function submit() {
     await checkLength(file, cost > 0);
     sending = true;
     await needAccount();
-    if (!uploaded || !sameFile(uploaded.file, file)) {
+    const print = await fingerprint(file).catch(() => {
+      throw new Error(`${file.name} can not be read anymore. Choose it again`);
+    });
+    if (!uploaded || !isSame(uploaded.print, print)) {
       const { id, url } = await call('POST', '/v1/uploads');
       await put(url, file, (share) => {
         button.textContent = `Uploading, ${Math.round(share * 100)}%`;
       });
-      uploaded = { file, id };
+      uploaded = { print, id };
       recallSongs();
       songNames[id] = file.name;
       write('songs', JSON.stringify(songNames));
@@ -461,12 +488,16 @@ async function submit() {
   }
 }
 
+/** crypto.randomUUID only exists over HTTPS. */
+const newKey = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16)).join('-');
+
 /** Idempotency keys of requests that got no answer. They may have worked, and cost credits. */
 const unanswered = new Map();
 
 async function start(path, body) {
   const request = JSON.stringify([path, body]);
-  const key = unanswered.get(request) ?? crypto.randomUUID();
+  const key = unanswered.get(request) ?? newKey();
   unanswered.set(request, key);
   try {
     addVideo(await call('POST', path, body, { 'idempotency-key': key }), true);
@@ -690,11 +721,19 @@ function finished(card, render) {
 
 // Signing in
 
-/** Browsers only have passkeys for names, not for addresses like 192.0.2.1. */
-const hasPasskeys =
-  isSecureContext &&
-  Boolean(globalThis.PublicKeyCredential?.parseCreationOptionsFromJSON) &&
-  !/^[\d.]+$|:/.test(location.hostname);
+function whyNoPasskeys() {
+  if (!isSecureContext) {
+    return `Passkeys need an address that starts with https://, and this page is at ${location.origin}.`;
+  }
+  // Like 192.0.2.1.
+  if (/^[\d.]+$|:/.test(location.hostname)) {
+    return `Passkeys need a site with a name, and this page is at ${location.origin}.`;
+  }
+  if (globalThis.PublicKeyCredential?.parseCreationOptionsFromJSON) return '';
+  return 'This browser has no passkeys. A newer one has.';
+}
+const noPasskeys = whyNoPasskeys();
+const hasPasskeys = !noPasskeys;
 const canSave = () => hasPasskeys || session.google;
 
 /** Other tabs have the same cookie. */
@@ -723,7 +762,12 @@ function openDialog(why) {
 
 function dialogText() {
   if (isSaved()) return 'You can get back into this account with:';
-  const passkey = hasPasskeys ? ` ${PASSKEY}` : '';
+  if (!canSave()) {
+    return purpose === 'buy'
+      ? `Your credits will only be in this browser, since you can't sign in here. ${noPasskeys} To get to them from elsewhere, first create a key at the bottom of the page, and keep it.`
+      : `You can't sign in here. ${noPasskeys} You can still make videos. Only this browser will have them.`;
+  }
+  const passkey = ` ${noPasskeys || PASSKEY}`;
   if (purpose === 'sign-in') return `Get to your videos and credits from anywhere.${passkey}`;
   const reason =
     purpose === 'buy'
@@ -747,13 +791,28 @@ function signInRow({ id, provider, createdAt }) {
   return el('li', {}, name, remove);
 }
 
+/** Plainly, since we have no address to send a way back to. */
+function onlyWay() {
+  if (session.signIns.length !== 1) return '';
+  if (session.signIns[0].provider !== 'passkey') {
+    return `If you lose your Google account, nobody can get you back in, not even us.${hasPasskeys ? ' So add a passkey too.' : ''}`;
+  }
+  const google = session.google ? ', or connect Google' : '';
+  return `If you lose this passkey, nobody can get you back in, not even us. So add another one on a second device${google}.`;
+}
+
 /** Everything that depends on who is here, except for credits and videos. */
 function drawSession() {
   const saved = isSaved();
   $('open-account').textContent = saved ? 'Account' : 'Sign in';
-  $('open-account').hidden = !saved && !canSave();
-  $('dialog-title').textContent = saved ? 'Your account' : TITLES[purpose];
+  $('dialog-title').textContent = saved
+    ? 'Your account'
+    : purpose === 'buy' && !canSave()
+      ? 'Before you buy'
+      : TITLES[purpose];
   $('dialog-text').textContent = dialogText();
+  $('only-way').textContent = onlyWay();
+  $('only-way').hidden = !onlyWay();
   $('sign-ins').hidden = !saved;
   $('sign-ins').replaceChildren(...session.signIns.map(signInRow));
 
@@ -769,11 +828,13 @@ function drawSession() {
   save.textContent = saved ? 'Add another passkey' : `${SAVE[purpose]} a passkey`;
   google.textContent = saved ? 'Connect Google' : 'Continue with Google';
 
-  $('moving').hidden = saved || !session.account;
+  $('buy-anyway').hidden = purpose !== 'buy' || saved || canSave();
+  $('moving').hidden = saved || !session.account || !canSave();
   $('moving').textContent =
     'If you sign in to an account you already have, your videos and the credits you bought move there. ' +
     `Free credits don't${session.hasKey ? ', and the key for scripts stops working' : ''}.`;
   $('leaving').hidden = !saved;
+  $('key-stays').hidden = !saved || !session.hasKey;
   for (const button of document.querySelectorAll('.delete-all')) {
     // Asks again, since it may be about another account now.
     button.textContent = DELETE_ALL;
@@ -846,13 +907,19 @@ $('use-google').onclick = () =>
   run($('use-google'), async () => {
     location.href = (await call('POST', '/v1/session/google')).url;
   });
-$('sign-out').onclick = () =>
-  run($('sign-out'), async () => {
-    await call('DELETE', '/v1/session');
-    tabs.postMessage('changed');
-    await begin();
-    $('account-dialog').close();
-  });
+$('buy-anyway').onclick = () => run($('buy-anyway'), checkout);
+for (const [id, path] of [
+  ['sign-out', '/v1/session'],
+  ['sign-out-everywhere', '/v1/session?everywhere=true'],
+]) {
+  $(id).onclick = () =>
+    run($(id), async () => {
+      await call('DELETE', path);
+      tabs.postMessage('changed');
+      await begin();
+      $('account-dialog').close();
+    });
+}
 
 const DELETE_ALL = 'Delete everything';
 for (const button of document.querySelectorAll('.delete-all')) {
@@ -862,6 +929,8 @@ for (const button of document.querySelectorAll('.delete-all')) {
       return;
     }
     run(button, async () => {
+      // Those from before are part of everything.
+      if (!$('earlier').hidden) await exchangeKeys({ move: true });
       await call('DELETE', '/v1/account');
       songNames = {};
       write('songs', null);
@@ -882,31 +951,63 @@ $('create-key').onclick = () =>
     drawSession();
   });
 $('copy-key').onclick = () =>
-  run($('copy-key'), () => navigator.clipboard.writeText($('key').value));
+  run($('copy-key'), async () => {
+    $('key').select();
+    try {
+      await navigator.clipboard.writeText($('key').value);
+    } catch {
+      // Not allowed, or not there without HTTPS.
+      throw new Error('This browser does not let us copy. Copy the selected key yourself');
+    }
+  });
 $('revoke-key').onclick = () =>
   run($('revoke-key'), async () => {
     await call('DELETE', '/v1/session/key');
     await showAccount();
   });
 
+$('key-form').onsubmit = (event) => {
+  event.preventDefault();
+  run($('use-key'), async () => {
+    const body = { keys: [$('other-key').value.trim()], move: true };
+    const { unknown, needsSignIn } = await call('POST', '/v1/session/exchange', body);
+    if (unknown.length > 0) throw new Error('We do not know this key');
+    if (needsSignIn)
+      throw new Error('The account of this key has a sign-in. Sign in to it instead');
+    $('other-key').value = '';
+    tabs.postMessage('changed');
+    await begin();
+  });
+};
+
 /**
- * This page used to keep API keys, the only way to someone's videos and credits. Now they become a
- * session. One that nobody knows stays, since that could be our mistake.
+ * This page used to keep API keys, the only way to someone's videos and credits. Now the first one
+ * becomes a session. The others stay until someone wants to move them, since that has a price. One
+ * that nobody knows stays too, since that could be our mistake.
  */
-async function exchangeKeys() {
+async function exchangeKeys({ move = false } = {}) {
   const kept = () => [read('apiKey'), ...JSON.parse(read('oldKeys') ?? '[]')].filter((key) => key);
   if (kept().length === 0) return;
   await exclusively(async () => {
     // Another tab may have been faster.
     const keys = kept();
     if (keys.length === 0) return;
-    const { unknown, needsSignIn } = await call('POST', '/v1/session/exchange', { keys });
-    const left = unknown.map((i) => keys[i]);
+    const answer = await withinLock('POST', '/v1/session/exchange', { keys, move });
+    const { unknown, others, needsSignIn } = answer;
+    const left = keys.filter((_, i) => unknown.includes(i) || others.includes(i));
+    $('earlier').hidden = others.length === 0;
     write('apiKey', null);
     write('oldKeys', left.length > 0 ? JSON.stringify(left) : null);
     if (needsSignIn) show('Sign in to get to the account you have saved');
   });
 }
+
+$('move-earlier').onclick = () =>
+  run($('move-earlier'), async () => {
+    await exchangeKeys({ move: true });
+    tabs.postMessage('changed');
+    await begin();
+  });
 
 // Page
 
@@ -940,6 +1041,21 @@ const PROBLEMS = {
   rate_limited: 'There were too many new accounts from your address today. Try again tomorrow',
 };
 
+/** The account that something was just paid for. */
+let buyer = null;
+
+/** Another tab may have signed in to a different account since. */
+async function drawPaid() {
+  if (buyer === null) return;
+  const { isBuyer = true } = await call('GET', `/v1/session?${new URLSearchParams({ buyer })}`);
+  $('paid').textContent = `Thank you, your payment went through. ${
+    isBuyer
+      ? 'The credits show up above in a moment.'
+      : "The credits went to the account that you bought them with, which isn't the one that is open here now. Sign in to that one to use them."
+  }`;
+  $('paid').hidden = false;
+}
+
 /** The provider tells us about a payment on its own, which can take a few seconds. */
 async function welcomeBack() {
   const query = new URLSearchParams(location.search);
@@ -949,7 +1065,8 @@ async function welcomeBack() {
   }
   if (!query.has('paid')) return;
   history.replaceState(null, '', '/');
-  $('paid').hidden = false;
+  buyer = query.get('paid');
+  await drawPaid();
   tabs.postMessage('changed');
   const before = account.credits;
   for (const wait of [2, 3, 5, 10, 20]) {
@@ -966,7 +1083,11 @@ async function begin() {
   uploaded = null;
   $('videos').replaceChildren();
   $('made').hidden = true;
+  // A new key that is still shown belongs to the account from before.
+  $('key').value = '';
+  $('new-key').hidden = true;
   await showAccount();
+  await drawPaid();
   if (!session.account) return;
   const { renders } = await call('GET', '/v1/renders');
   if (turn !== begins) return;

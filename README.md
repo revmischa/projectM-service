@@ -53,14 +53,15 @@ Everything is stored in `data/`. Settings are environment variables, listed in
 Nobody has to sign in to make a video. The website makes an account the first time and remembers it with a
 cookie. To get back into it from elsewhere, people save it with a passkey, so there are no passwords or email
 addresses. Someone who signs in to an account they already have takes along the videos and bought credits
-of the browser they do it in.
+of the browser they do it in. There is no recovery by email, so the page asks for a second passkey or Google.
 
 Passkeys need HTTPS or localhost, and belong to the host name in `PUBLIC_URL`. The site has to be opened at
-that address: anywhere else, it can't change anything. "Continue with Google" appears once it is
+that address: anywhere else, it can't change anything. On a plain `http://` address people can still make
+videos, and the page says why they can't sign in. "Continue with Google" appears once it is
 [set up](docs/OPERATIONS.md#signing-in-with-google).
 
 Scripts and agents use API keys, as above. People can also create one for their own account, at the bottom of
-the page.
+the page, or enter one from before to get to its account. That doesn't work once the account has a sign-in.
 
 ### Payments
 
