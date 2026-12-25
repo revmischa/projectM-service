@@ -80,6 +80,8 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   only the safety net, and set longer than any video is kept. One request can
   send 5 GB, and the longest video in 4K may have 9 GB, so videos go up in parts, and parts of an upload that never finished are
   deleted by a rule as well.
+  The code for it is there and tested against a stand-in, but the service doesn't use it yet. The worker also needs
+  a setting for the one other host that it may get files from.
 - **Locally** and in tests, [PGlite](https://pglite.dev) stands in for DSQL and a folder for S3, so it still runs without an account.
   PGlite has one connection and never shows a conflict, so the tests of races also have to pass on a real DSQL cluster
   before step 4.
@@ -138,6 +140,13 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **A real cluster** before anyone uses it: the tests of races run on it, since conflicts only show at the end of a transaction there
   and nobody waits for a lock. 20 tries may be too few for what all renders share. Backing up and restoring too. What it costs to
   save a picture of each video every five seconds also gets measured. If it's too much, the pictures go to S3.
+- **What the stand-in for S3 can't show**: that a file of another size is refused, that a page may send one from the browser,
+  what a link answers once its login has ended, for a song and for a part of a video, and that CloudFront takes our links
+  and passes the name of the file on. A missing file has to be a 404, which takes the right to list the bucket. Without
+  it, S3 says 403.
+- **Before the service stores files in S3**: the hourly clean-up asks the database about each file, which has to become one
+  question for many. The links to videos need a rule of their own in CloudFront, since only that one checks signatures. And
+  if S3 no longer knows a transfer, the worker should start a new one.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
 - **Limits on downloads** need another way before step 4. The server counts what it sends, and it won't see what CloudFront gets from
   S3. Nothing extra is charged, but one person could use up the 100 GB. For example, a link for each download that

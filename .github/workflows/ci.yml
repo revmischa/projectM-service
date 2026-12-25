@@ -27,6 +27,7 @@ jobs:
       - run: pnpm check
       - run: pnpm test:processes
       - run: pnpm test:web
+      - run: pnpm test:s3
 
   render:
     runs-on: ubuntu-24.04
