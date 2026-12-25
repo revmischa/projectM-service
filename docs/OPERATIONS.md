@@ -128,6 +128,10 @@ SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the ot
   restart both sides.
 - Both sides need the same presets, and should run the same version. If they don't fit together, the worker
   gets no work and says why in its log.
+- Songs and videos go over links that the service hands out for them. They lead to `PUBLIC_URL`, so that has to start
+  with `https://`, or be the same as `SERVICE_URL`. If it doesn't, the worker gets no work.
+- A link works for six hours, also after the token was changed. A new `LINK_SECRET` ends all links at once, also those
+  that visitors have.
 - When the connection breaks, the worker tries again for ten minutes. If it can't be reached for a minute, the
   video goes to the next worker that asks for work, and is started over. SIGTERM puts it back at once.
 - It uses 4 CPU threads unless `RENDERER_CPUS` says otherwise. `RENDERER_GPU=true` uses the GPU.

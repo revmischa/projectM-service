@@ -1,8 +1,4 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { open, stat } from 'node:fs/promises';
-import { Readable } from 'node:stream';
-import type { ReadableStream } from 'node:stream/web';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
@@ -19,10 +15,9 @@ import {
   type LocalQueue,
   NoRoomError,
 } from '../service/queue.ts';
-import { NO_ROOM, PROTOCOL } from '../service/remote-queue.ts';
+import { PROTOCOL, STORE_MS } from '../service/remote-queue.ts';
 import type { Store } from '../service/store.ts';
-import type { LocalStorage } from '../storage/local.ts';
-import { uploadKey, videoKey } from '../storage/storage.ts';
+import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
 
 /** The longest video in the best quality is about 9 GB. */
 const MAX_VIDEO_BYTES = 12 * 1024 ** 3;
@@ -34,6 +29,8 @@ export const claimSchema = z.strictObject({
   owner: ownerSchema,
   presets: z.string(),
   protocol: z.number(),
+  /** Where this worker calls. One of another version may not say. */
+  service: z.string().max(1000).optional(),
 });
 export const trySchema = z.strictObject({
   owner: ownerSchema,
@@ -47,6 +44,19 @@ export const failSchema = z.strictObject({
   code: z.enum(Object.keys(FAILURES) as [FailureCode, ...FailureCode[]]),
 });
 const onlyOwner = z.strictObject({ owner: ownerSchema });
+/** A video that is about to be sent. */
+export const transferSchema = z.strictObject({
+  owner: ownerSchema,
+  /** Of the same transfer, if its links no longer work. */
+  id: z.string().max(1000).optional(),
+  bytes: z.number().int().min(1).max(MAX_VIDEO_BYTES),
+});
+/** One that was sent. */
+export const sentSchema = z.strictObject({
+  owner: ownerSchema,
+  id: z.string().max(1000),
+  etags: z.array(z.string().max(100)).min(1).max(10_000),
+});
 export const renewSchema = z.strictObject({
   owner: ownerSchema,
   progress: z
@@ -63,11 +73,13 @@ export const logSchema = z.strictObject({ lines: z.array(logLineSchema).max(MOST
 export interface WorkerRoutesOptions {
   queue: LocalQueue;
   store: Store;
-  storage: LocalStorage;
+  storage: Storage;
   catalog: PresetCatalog;
   /** Shared with the worker. */
   token: string;
   log: Log;
+  /** Where the links to files lead, if that isn't https. */
+  publicUrl: string;
   now?: () => number;
 }
 
@@ -113,13 +125,13 @@ export function hasToken(token: string) {
 
 /**
  * For one worker on another machine. It only calls us, so that machine needs no open port. Its
- * token is good for the queue, one render at a time, and for the files of that render.
+ * token is good for the queue, one render at a time, and for links to the files of that render.
  */
 export function workerRoutes(
   options: WorkerRoutesOptions,
   worker = new RemoteWorker(options.store),
 ) {
-  const { queue, store, storage, catalog, token, log, now = Date.now } = options;
+  const { queue, store, storage, catalog, token, log, publicUrl, now = Date.now } = options;
   const isWorker = hasToken(token);
   const app = new Hono();
 
@@ -149,19 +161,25 @@ export function workerRoutes(
   };
   const id = (c: Context) => c.req.param('id') ?? '';
   /** The render, if this worker has it. */
-  const owned = async (c: Context) => {
-    const render = await store.renderOf(id(c), c.req.query('owner') ?? '');
+  const owned = async (c: Context, owner: string) => {
+    const render = await store.renderOf(id(c), owner);
     if (!render) throw new ServiceError('conflict', 'This render belongs to another worker now');
     return render;
   };
 
   app.post('/worker/claim', limit, async (c) => {
-    const { owner, presets, protocol } = await read(c, claimSchema);
+    const { owner, presets, protocol, service } = await read(c, claimSchema);
     if (protocol !== PROTOCOL) {
       throw new ServiceError('conflict', 'The worker runs another version than the service');
     }
     if (presets !== catalog.version) {
       throw new ServiceError('conflict', 'The worker has other presets than the service');
+    }
+    // It would refuse the links to files, and every video would fail.
+    const { protocol: scheme, origin } = new URL(publicUrl);
+    if (scheme !== 'https:' && origin !== service) {
+      const message = 'PUBLIC_URL has to start with https://, or be the SERVICE_URL of the worker';
+      throw new ServiceError('conflict', message);
     }
     return inTurn(async () => {
       if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
@@ -191,8 +209,8 @@ export function workerRoutes(
     const render = await store.renderOf(id(c), owner);
     if (!render?.video) return c.json({ mine: false });
     if (!render.presets) throw new ServiceError('conflict', 'This was never rendered');
-    if (!(await isVideo(storage.path(videoKey(render.video))))) {
-      throw new ServiceError('upload_missing', 'PUT the video first');
+    if (!isVideo(await storage.start(videoKey(render.video), 8))) {
+      throw new ServiceError('upload_missing', 'Send the video first');
     }
     return c.json({ mine: await queue.finish(render.id, owner, render.video) });
   });
@@ -211,52 +229,33 @@ export function workerRoutes(
     return c.json({});
   });
   app.get('/worker/renders/:id/upload', async (c) => {
-    const path = storage.path(uploadKey((await owned(c)).uploadId));
-    const { size } = await stat(path);
-    const headers = { 'content-length': String(size), 'cache-control': 'no-store' };
-    return c.body(
-      Readable.toWeb(createReadStream(path)) as globalThis.ReadableStream,
-      200,
-      headers,
+    const { uploadId } = await owned(c, c.req.query('owner') ?? '');
+    const expiresAt = now() + STORE_MS;
+    return c.json({ url: await storage.sourceUrl(uploadKey(uploadId), { expiresAt }) });
+  });
+  /** Where the video of the render that this worker has goes. */
+  const videoOf = async (c: Context, owner: string) => {
+    const { video } = await owned(c, owner);
+    if (!video) throw new ServiceError('conflict', 'This render has no place for a video');
+    return videoKey(video);
+  };
+  app.post('/worker/renders/:id/video', limit, async (c) => {
+    const { owner, bytes, id } = await read(c, transferSchema);
+    const key = await videoOf(c, owner);
+    return c.json(
+      await storage.startTransfer(key, { bytes, expiresAt: now() + STORE_MS, ...(id && { id }) }),
     );
   });
-  app.put('/worker/renders/:id/video', async (c) => {
-    const size = Number(c.req.header('content-length'));
-    if (!(size > 0 && size <= MAX_VIDEO_BYTES) || !c.req.raw.body) {
-      throw new ServiceError('invalid_request', 'Send the video, with its size');
-    }
-    const body = c.req.raw.body as ReadableStream<Uint8Array>;
-    const { video } = await owned(c);
-    if (!video) throw new ServiceError('conflict', 'This render has no place for a video');
-    const key = videoKey(video);
-    try {
-      await storage.receive(key, body, size);
-    } catch (error) {
-      const code = error instanceof ServiceError ? error.code : undefined;
-      // It tries again for a while, and doesn't make the video again if that never helps.
-      if (code === 'busy') return c.text('No room for this video', NO_ROOM);
-      if (code !== 'conflict') throw error;
-      // The connection broke, and we haven't noticed yet.
-      throw new ServiceError('busy', 'Still receiving this video. Try again in a moment');
-    }
-    // It may have lost the render in the meantime.
-    await owned(c);
-    return c.body(null, 204);
+  app.post('/worker/renders/:id/video/sent', limit, async (c) => {
+    const { owner, id, etags } = await read(c, sentSchema);
+    await storage.finishTransfer(await videoOf(c, owner), id, etags);
+    return c.json({});
   });
   return app;
 }
 
 /** A look at the start. Whether it is a good one is checked where it was made. */
-async function isVideo(path: string): Promise<boolean> {
-  const file = await open(path).catch(() => null);
-  if (!file) return false;
-  try {
-    const { buffer, bytesRead } = await file.read(Buffer.alloc(8), 0, 8, 0);
-    return bytesRead === 8 && buffer.toString('latin1', 4) === 'ftyp';
-  } finally {
-    await file.close();
-  }
-}
+const isVideo = (start: Buffer) => start.toString('latin1', 4, 8) === 'ftyp';
 
 /** Leaves out whose it is. */
 function toJob({ id, uploadId, spec, selection, credits, attempts }: Job): Job {

@@ -41,7 +41,17 @@ function start(limits: Partial<DownloadLimits> = {}) {
   });
   const budget = new RenderBudget(store);
   const queue = new LocalQueue({ store, storage, copies: 1, budget, now });
-  app.route('/', workerRoutes({ queue, store, storage, catalog, token, now, log: () => {} }));
+  const options = {
+    queue,
+    store,
+    storage,
+    catalog,
+    token,
+    now,
+    publicUrl: 'https://x',
+    log: () => {},
+  };
+  app.route('/', workerRoutes(options));
   app.route('/', healthRoutes({ commit: 'c', store, now }));
   app.route('/', pageRoutes());
 }
@@ -158,6 +168,9 @@ describe('at the limit of the day', { timeout: 20_000 }, () => {
     expect(await get('/webhooks/payments', 'someone', wrong)).toBe(503);
     expect(await get('/webhooks/none', 'someone')).toBe(503);
     expect(await get('/worker/owners', 'someone')).toBe(503);
+    // There are no files here, so it gets as far as a 404.
+    expect(await get('/files/uploads/x', 'worker', asWorker)).toBe(404);
+    expect(await get('/files/uploads/x', 'someone')).toBe(503);
     expect(await get('/worker/../v1/offer', 'someone', asWorker)).toBe(503);
   });
 

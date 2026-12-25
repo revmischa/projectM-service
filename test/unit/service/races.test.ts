@@ -56,7 +56,7 @@ function copyOf(
     delete: async () => {},
     hasRoom: async () => true,
     size: async () => 1000,
-    uploadUrl: () => 'http://x',
+    uploadUrl: async () => 'http://x',
   } as unknown as Storage;
   const budget = new RenderBudget(store, limits);
   const service = new RenderService({ store, storage, catalog, budget, now, startingCredits: 5 });
