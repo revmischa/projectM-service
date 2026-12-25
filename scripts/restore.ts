@@ -7,5 +7,7 @@ if (!backup) {
 Copies it into DATA_DIR and the database, which has to be empty. Stop the service first.`);
   process.exit(2);
 }
+// It has everyone's songs and videos.
+process.umask(0o077);
 await restore(backup, databaseOf(process.env));
 console.log(`${backup} is restored`);

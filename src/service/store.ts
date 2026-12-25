@@ -67,6 +67,7 @@ export interface Passkey {
   transports: string[];
 }
 
+import type { Rendered } from './costs.ts';
 import type { Finished, Progress, Unfinished } from './progress.ts';
 /** A way into an account. The id is the passkey's, or the provider's name. */
 export interface SignInMethod {
@@ -1091,6 +1092,27 @@ export class Store {
       spec: JSON.parse(String(row.spec)),
       durationSeconds: Number(row.duration_seconds),
       tookMs: Number(row.took),
+    }));
+  }
+
+  /**
+   * What a worker is through with since then, for what it cost. It stops counting when the lease ends:
+   * after that it waited, for another worker or for someone to notice that the worker is gone.
+   */
+  async rendered(since: number): Promise<Rendered[]> {
+    const rows = await this.#all(
+      `SELECT spec, status, duration_seconds, bytes,
+         least(finished_at, lease_until) - claimed_at AS took
+       FROM renders
+       WHERE status IN ('done', 'failed') AND created_at >= ? AND claimed_at IS NOT NULL`,
+      since,
+    );
+    return rows.map((row) => ({
+      spec: JSON.parse(String(row.spec)),
+      isDone: row.status === 'done',
+      durationSeconds: Number(row.duration_seconds),
+      tookMs: Number(row.took),
+      bytes: Number(row.bytes),
     }));
   }
 
