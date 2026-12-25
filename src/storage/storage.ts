@@ -33,8 +33,11 @@ export interface Storage {
     key: string,
     options: { bytes: number; expiresAt: number; id?: string },
   ): Promise<Transfer>;
-  /** `etags` are what the answers to the parts had. Can be repeated. */
-  finishTransfer(key: string, id: string, etags: string[]): Promise<void>;
+  /**
+   * `etags` are what the answers to the parts had. Can be repeated. False if the storage doesn't know this
+   * transfer anymore, so that the file has to be sent again.
+   */
+  finishTransfer(key: string, id: string, etags: string[]): Promise<boolean>;
   /** The first bytes of a file. None if it doesn't exist. */
   start(key: string, bytes: number): Promise<Buffer>;
   exists(key: string): Promise<boolean>;

@@ -81,7 +81,9 @@ export class LocalStorage implements Storage {
   }
 
   /** It is in its place as soon as all of it has arrived. */
-  async finishTransfer(): Promise<void> {}
+  async finishTransfer(): Promise<boolean> {
+    return true;
+  }
 
   async start(key: string, bytes: number): Promise<Buffer> {
     const file = await open(this.path(key)).catch(() => null);

@@ -267,8 +267,9 @@ export function workerRoutes(
   });
   app.post('/worker/renders/:id/video/sent', limit, async (c) => {
     const { owner, id, etags } = await read(c, sentSchema);
-    await storage.finishTransfer(await videoOf(c, owner), id, etags);
-    return c.json({});
+    // Lost if the storage has forgotten the parts, and wants all of them again.
+    const isLost = !(await storage.finishTransfer(await videoOf(c, owner), id, etags));
+    return c.json({ isLost });
   });
   return app;
 }

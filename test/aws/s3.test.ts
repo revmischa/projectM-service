@@ -71,13 +71,19 @@ it('takes a video in parts, with new links for those that are missing', async ()
   }
   expect(await storage.exists(key)).toBe(false);
   await expect(storage.finishTransfer(key, id, ['', ...etags.slice(1)])).rejects.toThrow('no etag');
-  await storage.finishTransfer(key, id, etags);
+  expect(await storage.finishTransfer(key, id, etags)).toBe(true);
   // The answer to the first one may get lost.
-  await storage.finishTransfer(key, id, etags);
+  expect(await storage.finishTransfer(key, id, etags)).toBe(true);
   const path = join(dir, 'video');
   await storage.fetch(key, path);
   expect(video.equals(await readFile(path))).toBe(true);
-  await expect(storage.finishTransfer('videos/none.mp4', id, etags)).rejects.toThrow();
+  // S3 doesn't know this one, and there is no video either.
+  expect(await storage.finishTransfer('videos/none.mp4', id, etags)).toBe(false);
+  const gone = await storage.startTransfer('videos/none.mp4', { ...size, id });
+  const answer = await fetch(gone.urls[0] ?? '', {
+    ...{ method: 'PUT', body: video.subarray(0, partBytes) },
+  });
+  expect(answer.status).toBe(404);
 });
 
 it('reads the start of a file', async () => {
