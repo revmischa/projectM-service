@@ -32,6 +32,12 @@ let answer: (
   next: () => Promise<unknown>,
 ) => Response | undefined | Promise<Response | undefined>;
 const logged: string[] = [];
+/** To listen for new work. */
+const login = {
+  url: 'https://sqs.us-east-1.amazonaws.com/123456789012/work',
+  credentials: { accessKeyId: 'a', secretAccessKey: 'b', sessionToken: 'c' },
+  expiresAt: 1,
+};
 const atService: unknown[] = [];
 
 async function start(
@@ -74,6 +80,7 @@ async function start(
     log,
     now,
     publicUrl: publicUrl ?? url,
+    doorbell: async () => login,
   };
   service.route('/', workerRoutes(options, remote));
   const { isFileKnown, ownerOf } = store;
@@ -713,6 +720,21 @@ describe('workerRoutes', () => {
     await expect(store()).rejects.toThrow('do not fit');
     viaHttps.mockRestore();
     bucket.close();
+  });
+
+  it('gives a login to listen, and only for a queue', async () => {
+    const queue = new RemoteQueue({ url, token, presets: '' });
+    expect(await queue.doorbell()).toEqual(login);
+    expect((await fetch(`${url}/worker/doorbell`, { method: 'POST' })).status).toBe(401);
+    answer = () => Response.json({ login: null });
+    expect(await queue.doorbell()).toBeNull();
+    for (const elsewhere of [
+      'http://192.0.2.1/1/work',
+      'https://sqs.x.amazonaws.com.example/1/a',
+    ]) {
+      answer = () => Response.json({ login: { ...login, url: elsewhere } });
+      await expect(queue.doorbell()).rejects.toThrow('do not know');
+    }
   });
 
   it('is not misled by a redirect', async () => {

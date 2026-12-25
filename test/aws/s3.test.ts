@@ -1,25 +1,15 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { CreateBucketCommand, type S3Client } from '@aws-sdk/client-s3';
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { S3Storage, s3Client } from '../../src/storage/s3.ts';
+import { type StandIn, startStandIn } from './stand-in.ts';
 
-/**
- * Plays S3. It takes any signature, size and part, so what S3 refuses isn't tested here, only that the
- * links ask for it.
- */
-const IMAGE =
-  'ghcr.io/alchemy-run/floci@sha256:8edbde9f92fc3be8d473fd02c36521d03d28646d949ca701a07b9b6b6cce3456';
 const MB = 1024 ** 2;
 const HOUR = 60 * 60 * 1000;
-const docker = async (...args: string[]) =>
-  (await promisify(execFile)('docker', args)).stdout.trim();
-
-let container = '';
+let aws: StandIn;
 let client: S3Client;
 let bucket: string;
 let storage: S3Storage;
@@ -27,17 +17,12 @@ let dir: string;
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 's3-'));
-  container = await docker('run', '-d', '--rm', '-p', '127.0.0.1::4566', IMAGE);
-  const endpoint = `http://${await docker('port', container, '4566/tcp')}`;
-  await vi.waitFor(() => fetch(endpoint), { timeout: 30_000, interval: 200 });
-  client = s3Client({
-    ...{ endpoint, region: 'us-east-1', forcePathStyle: true },
-    credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
-  });
+  aws = await startStandIn();
+  client = s3Client({ ...aws.config, forcePathStyle: true });
 });
 afterAll(async () => {
   client?.destroy();
-  if (container) await docker('stop', '-t', '1', container);
+  await aws?.stop();
   await rm(dir, { recursive: true, force: true });
 });
 

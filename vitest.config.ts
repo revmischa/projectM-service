@@ -7,8 +7,8 @@ export default defineConfig({
       // Only wires things together. test/processes and test/render run it.
       exclude: [
         ...['src/main.ts', 'src/server.ts'],
-        // test/s3 runs it.
-        'src/storage/s3.ts',
+        // test/aws runs them.
+        ...['src/storage/s3.ts', 'src/service/doorbell.ts'],
         // These need an account at AWS.
         ...['infra/aws.ts', 'infra/cloud.ts', 'infra/site.ts', 'infra/stack.ts'],
       ],
@@ -46,11 +46,11 @@ export default defineConfig({
           expect: { poll: { timeout: 8000 } },
         },
       },
-      // Needs Docker, for something that plays S3.
+      // Needs Docker, for something that plays AWS.
       {
         test: {
-          name: 's3',
-          include: ['test/s3/**/*.test.ts'],
+          name: 'aws',
+          include: ['test/aws/**/*.test.ts'],
           testTimeout: 20_000,
           // The first time, it gets the image.
           hookTimeout: 180_000,

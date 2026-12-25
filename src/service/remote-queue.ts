@@ -7,6 +7,7 @@ import type { ReadableStream } from 'node:stream/web';
 import { z } from 'zod';
 import type { LogLine } from '../log.ts';
 import { renderSpecSchema } from '../render/spec.ts';
+import { type DoorbellLogin, loginSchema } from './doorbell.ts';
 import type { Progress } from './progress.ts';
 import {
   type FailureCode,
@@ -118,6 +119,11 @@ export class RemoteQueue implements Queue {
 
   async activeOwners() {
     return this.#json('owners', {}, ownersSchema).then(({ owners }) => owners);
+  }
+
+  /** What it takes to listen for new work. Null if the service can't call. */
+  async doorbell(): Promise<DoorbellLogin | null> {
+    return (await this.#post('doorbell', {}, z.object({ login: loginSchema.nullable() }))).login;
   }
 
   /** Not a part of the queue, but it goes the same way. */

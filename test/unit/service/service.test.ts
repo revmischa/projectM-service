@@ -179,6 +179,34 @@ describe('payments', () => {
     expect(await remembered()).toEqual(['ours']);
   });
 
+  it('calls the worker for a new video, and takes the order if that fails', async () => {
+    await h.close();
+    let rings = 0;
+    const logged: string[] = [];
+    h = await harness({
+      ring: async () => {
+        rings++;
+        if (rings > 1) throw new Error('no answer');
+      },
+      log: (message) => logged.push(message),
+    });
+    const order = async (idempotencyKey: string) => {
+      const { account } = await h.service.createAccount(idempotencyKey);
+      const uploadId = await h.upload(account);
+      const caller = { account, ip: idempotencyKey, idempotencyKey };
+      const spec = { quality: '720p', fps: 30, presetSeconds: 30 } as const;
+      const selection = { mode: 'random', filter: {} } as const;
+      const ask = () => h.service.createRender(caller, { uploadId, spec, selection });
+      await ask();
+      // The same again is no new work.
+      return ask();
+    };
+    expect((await order('a')).status).toBe('queued');
+    expect([rings, logged.includes('could not call the worker')]).toEqual([1, false]);
+    expect((await order('b')).status).toBe('queued');
+    expect([rings, logged.includes('could not call the worker')]).toEqual([2, true]);
+  });
+
   describe('after deleting the account', () => {
     const logged: [string, Record<string, unknown>][] = [];
     const expired: string[] = [];

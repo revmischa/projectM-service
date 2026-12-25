@@ -5,12 +5,13 @@ import { createLog } from './log.ts';
 import { loadCatalog } from './presets/pack.ts';
 import { renderVideo } from './render/render.ts';
 import { DockerSandbox, sandboxFor } from './render/sandbox.ts';
+import { Listener } from './service/doorbell.ts';
 import { LogSender } from './service/log-sender.ts';
 import { RemoteQueue } from './service/remote-queue.ts';
 import { Worker } from './service/worker.ts';
 import { loadWorkerConfig } from './worker-config.ts';
 
-/** How often to ask for work. */
+/** How often to ask for work, if the service can't call. After trouble, a tenth as often. */
 const POLL_MS = 5000;
 /** About ten minutes, since a video that is done is worth waiting for the network. */
 const RECORD_TRIES = 45;
@@ -55,7 +56,11 @@ const worker = new Worker({
 });
 
 const stopping = new AbortController();
-const working = worker.run(stopping.signal, POLL_MS);
+const listener = new Listener({ login: () => queue.doorbell(), log });
+const working = Promise.all([
+  worker.run(stopping.signal, POLL_MS, () => listener.wait(stopping.signal)),
+  listener.run(stopping.signal),
+]);
 setInterval(() => {
   sandbox
     .killExpired()

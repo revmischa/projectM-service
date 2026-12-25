@@ -70,6 +70,8 @@ export interface RenderServiceOptions {
   log?: Log;
   /** Whether nothing is being rendered, since there is no worker at the moment. */
   isPaused?: () => Promise<boolean>;
+  /** Tells the worker that there is something to do, if it doesn't ask all the time. */
+  ring?: () => Promise<void>;
   now?: () => number;
 }
 
@@ -92,6 +94,7 @@ export class RenderService {
   readonly #expireCheckout: (checkout: string) => Promise<void>;
   readonly #log: Log;
   readonly #isPaused: () => Promise<boolean>;
+  readonly #ring: () => Promise<void>;
   readonly #now: () => number;
   #lineRead: { at: number; line: Promise<Line> } | undefined;
 
@@ -105,6 +108,7 @@ export class RenderService {
     this.#expireCheckout = options.expireCheckout ?? (async () => {});
     this.#log = options.log ?? (() => {});
     this.#isPaused = options.isPaused ?? (async () => false);
+    this.#ring = options.ring ?? (async () => {});
     this.#now = options.now ?? Date.now;
   }
 
@@ -296,6 +300,10 @@ export class RenderService {
     if (render.id === id) {
       const details = { id, accountId: account.id, uploadId: request.uploadId, credits };
       this.#log('render queued', { ...details, ...request.spec, presets: selection.mode });
+      // It is in the queue and paid for. The worker looks by itself, only later.
+      await this.#ring().catch((error: unknown) =>
+        this.#log('could not call the worker', { level: 'error', id, error: String(error) }),
+      );
     }
     return render;
   }
