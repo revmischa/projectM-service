@@ -1,3 +1,4 @@
+import { usualVideoBytes } from '../render/spec.ts';
 import type { Store } from './store.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -30,10 +31,12 @@ export class RenderBudget {
   }
 
   /**
-   * Tells people why nothing more can be rendered and when to try again, or returns
-   * null if there is room for one more, on top of `waiting` others.
+   * Tells people why nothing more can be rendered and when to try again, or returns null if there is
+   * room for one more. One that `isNew` comes after all that wait or are being made, so it also needs
+   * the room that those will take.
    */
-  refusal(now: number, waiting = 0): string | null {
+  refusal(now: number, { isNew = false } = {}): string | null {
+    const waiting = isNew ? this.#store.rendersBeforeTry() : 0;
     const isFull = (limit: number, since: number) =>
       limit !== Number.POSITIVE_INFINITY && this.#store.triesSince(since) + waiting >= limit;
     const date = new Date(now);
@@ -47,8 +50,8 @@ export class RenderBudget {
     if (isFull(this.#perDay, now - DAY_MS + 1)) {
       return 'We have reached our limit for today. Try again tomorrow';
     }
-    if (this.#store.storedBytes() >= this.#storedBytes) {
-      return 'We have no room to keep more videos right now. Try again tomorrow';
+    if (this.#store.storedBytes() + (isNew ? this.#expectedBytes() : 0) >= this.#storedBytes) {
+      return 'We have no room to keep more videos right now. Try again later';
     }
     return null;
   }
@@ -60,5 +63,12 @@ export class RenderBudget {
     if (stored < limit) return null;
     const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
     return `Your videos take up ${gb(stored)} of the ${gb(limit)} an account can keep. Delete some, or wait until they expire`;
+  }
+
+  /** What the videos that wait or are being made will take. */
+  #expectedBytes(): number {
+    return this.#store
+      .unfinished()
+      .reduce((sum, { spec, seconds }) => sum + usualVideoBytes(spec, seconds), 0);
   }
 }

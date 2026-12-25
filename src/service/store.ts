@@ -911,6 +911,16 @@ export class Store {
     }));
   }
 
+  /** What is still to be made. The length is known once someone looked at the song. */
+  unfinished(): { spec: RenderSpec; seconds: number | undefined }[] {
+    return this.#all(
+      "SELECT spec, duration_seconds FROM renders WHERE status IN ('queued', 'rendering')",
+    ).map((row) => ({
+      spec: JSON.parse(String(row.spec)),
+      seconds: row.duration_seconds === null ? undefined : Number(row.duration_seconds),
+    }));
+  }
+
   /** How many renders are ahead of this one. */
   queuePosition({ credits, createdAt }: Render): number {
     return this.#count(

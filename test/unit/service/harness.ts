@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Preset, PresetCatalog } from '../../../src/presets/catalog.ts';
@@ -63,6 +63,8 @@ export async function harness(
   const rendered: { presets: string[]; input: RenderInput }[] = [];
   const renderer = {
     durationSeconds: 90,
+    /** Makes videos this large, without taking the room. As short as their text if not set. */
+    videoBytes: 0,
     beforeDecoding: (): void => {},
     /** Throw to fail a render. */
     before: (_attempt: number): void => {},
@@ -73,6 +75,7 @@ export async function harness(
     rendered.push({ presets: await input.choosePresets(durationSeconds), input });
     renderer.before(rendered.length);
     await writeFile(input.outputPath, `video of ${await readFile(input.audioPath, 'utf8')}`);
+    if (renderer.videoBytes) await truncate(input.outputPath, renderer.videoBytes);
     return { durationSeconds, renderSeconds: 1 };
   };
   const worker = new Worker({

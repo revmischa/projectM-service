@@ -271,7 +271,7 @@ export class RenderService {
 
   #checkLimits(accountId: string, ip: string, credits: number): void {
     const since = this.#now() - DAY_MS;
-    const refusal = this.#budget.refusal(this.#now(), this.#store.rendersBeforeTry());
+    const refusal = this.#budget.refusal(this.#now(), { isNew: true });
     if (refusal) throw new ServiceError('busy', refusal);
     if (
       this.#store.failedRendersSince({ accountId }, since) >= FAILED_RENDERS_PER_DAY ||

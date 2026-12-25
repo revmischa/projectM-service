@@ -41,7 +41,7 @@ twice. During a deploy two videos can be rendering at once, one per copy.
 - `waitingSeconds` is how long the oldest video has been in the queue. It never makes the check fail, since a
   restart doesn't help. Set an alert on it. It also grows when `MAX_RENDERS_PER_DAY` or
   `MAX_RENDERS_PER_MONTH` is reached, since videos in the queue then wait for the next day or month, and at
-  `MAX_STORED_GB`, until older videos expire.
+  `MAX_STORED_GB`, until older videos expire. That is rare, since new ones are refused before it gets there.
 - `commit` comes from the `COMMIT` setting, or from git when running from a checkout.
 
 Restart the service when `/health` fails or doesn't answer for a few minutes. The process also exits if it can't

@@ -110,9 +110,10 @@ set these as well when it runs on a public address:
   in a calendar month in UTC. Rendering one again because it came out black or frozen counts again. Neither
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
   came out black fails and is refunded.
-- `MAX_STORED_GB` limits the room that finished videos take together, until they expire or are deleted. Then new ones
-  are refused and waiting ones wait, so at most one video goes over it. An account gets a tenth of it, or what
-  `MAX_STORED_GB_PER_ACCOUNT` says, plus what it had waiting when it got there.
+- `MAX_STORED_GB` limits the room that finished videos take together, until they expire or are deleted. New ones are
+  refused once it is full, or will be with those that are waiting, going by what such videos usually take. If they
+  turn out larger, the last ones wait until there is room again, so at most one video goes over it. An account gets a
+  tenth of it, or what `MAX_STORED_GB_PER_ACCOUNT` says, plus what it had waiting when it got there.
 - `MAX_DOWNLOAD_GB_PER_DAY` limits everything that is sent in a day, the website's own files included. The videos
   of one account get at most a tenth of it, and one address a fifth, unless
   `MAX_DOWNLOAD_GB_PER_DAY_PER_ACCOUNT` and `MAX_DOWNLOAD_GB_PER_DAY_PER_NETWORK` say otherwise. The first two

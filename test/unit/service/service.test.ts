@@ -535,16 +535,26 @@ describe('videos', () => {
       expect((await finished(PAID_SPEC)).status).toBe('done');
     });
 
+    const GB = 1e9;
+    const ask = async (from = h.caller, spec = PAID_SPEC) => {
+      const request = { uploadId: await h.upload(from.account), spec, selection: random };
+      return h.service.createRender(from, request);
+    };
+    const full = expect.objectContaining({
+      code: 'busy',
+      message: 'We have no room to keep more videos right now. Try again later',
+    });
+
     it('refuses new ones from everybody when it is full, and lets waiting ones wait', async () => {
-      await limited({ storedBytes: 2 * VIDEO - 1 });
-      const uploadId = await h.upload();
-      const request = { uploadId, spec: PAID_SPEC, selection: random };
+      await limited({ storedBytes: 3 * GB });
+      // Larger than they were expected to be.
+      h.renderer.videoBytes = 1.5 * GB;
       const ids: string[] = [];
-      for (let i = 0; i < 3; i++) ids.push((await h.service.createRender(h.caller, request)).id);
+      for (let i = 0; i < 3; i++) ids.push((await ask()).id);
       for (let i = 0; i < 3; i++) await h.worker.runOnce();
       const statuses = () => ids.map((id) => h.service.getRender(h.account, id).status).sort();
       expect(statuses()).toEqual(['done', 'done', 'queued']);
-      await expect(finished()).rejects.toThrow(code('busy'));
+      await expect(ask()).rejects.toThrow(full);
 
       // One that expired takes room until its file is gone.
       h.clock.now += 30 * DAY + 1;
@@ -552,6 +562,29 @@ describe('videos', () => {
       await h.service.cleanUp();
       await h.worker.runOnce();
       expect(statuses()).toEqual(['done', 'done', 'done']);
+    });
+
+    it('keeps room for waiting ones, so that nobody pays for one that has to wait for it', async () => {
+      await limited({ storedBytes: 0.8 * GB });
+      const people = [1, 2, 3, 4, 5, 6].map((n) => {
+        const ip = `192.0.2.${n + 10}`;
+        return { account: h.service.createAccount(ip).account, ip };
+      });
+      const asked = people.flatMap((person) => [1, 2, 3, 4, 5].map(() => ask(person)));
+      const results = await Promise.allSettled(asked);
+      const refused = results.filter((it) => it.status === 'rejected');
+      expect(refused.map(({ reason }) => reason)).toEqual(Array(29).fill(full));
+      const spent = people.map(({ account }) => 100 - (h.store.account(account.id)?.credits ?? 0));
+      expect(spent.sort()).toEqual([0, 0, 0, 0, 0, 3]);
+    });
+
+    it('expects less of a song that turns out to be short', async () => {
+      await limited({ storedBytes: 0.5 * GB });
+      const { id } = await ask();
+      await expect(ask()).rejects.toThrow(full);
+      h.store.claimRender('worker', h.clock.now + 60_000);
+      h.store.startTry(id, 'worker', { presets: [], durationSeconds: 90 }, h.clock.now);
+      await ask();
     });
   });
 
