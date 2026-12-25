@@ -46,7 +46,7 @@ it('has a limit for whole requests, and a longer one for what a worker sends', a
   const app = new Hono().put('*', async (c) => c.text(`got ${await c.req.text()}`));
   server = await listen(app.fetch, { port: 0, host }, IDLE_MS * 10, IDLE_MS);
   expect(await send(IDLE_MS / 2)).toBe('');
-  expect(await send(IDLE_MS / 2, '/worker/renders/x/video')).toContain('got abc');
+  expect(await send(IDLE_MS / 2, '/files/videos/x.mp4')).toContain('got abc');
   expect(await send(IDLE_MS / 10)).toContain('got abc');
 });
 

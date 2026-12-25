@@ -23,7 +23,7 @@ export async function listen(
   const server = serve({ fetch, port, hostname: host, serverOptions }) as Server;
   server.setTimeout(idleMs);
   server.on('request', (request) => {
-    if (request.url?.startsWith('/worker/')) return;
+    if (request.url?.startsWith('/files/videos/')) return;
     const tooLong = setTimeout(() => request.complete || request.destroy(), requestMs);
     request.once('close', () => clearTimeout(tooLong));
   });

@@ -8,6 +8,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { ServiceError } from '../service/errors.ts';
+import { NO_ROOM } from '../service/remote-queue.ts';
 import type { LocalStorage } from '../storage/local.ts';
 import type { DownloadEnv } from './downloads.ts';
 
@@ -59,7 +60,18 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
       const deleted = () =>
         new ServiceError('not_found', 'This upload has been deleted. Ask for a new one');
       if (!(await options.isKnown(request.key))) throw deleted();
-      await storage.receive(request.key, c.req.raw.body, Number(request.extra));
+      try {
+        await storage.receive(request.key, c.req.raw.body, Number(request.extra));
+      } catch (error) {
+        const code = error instanceof ServiceError ? error.code : undefined;
+        if (!request.key.startsWith('videos/')) throw error;
+        // Only our own worker sends those. It tries again for a while, and doesn't make the video again if
+        // that never helps.
+        if (code === 'busy') return c.text('No room for this video', NO_ROOM);
+        if (code !== 'conflict') throw error;
+        // The connection broke, and we haven't noticed yet.
+        throw new ServiceError('busy', 'Still receiving this video. Try again in a moment');
+      }
       // It may have been deleted while the file was arriving.
       if (!(await options.isKnown(request.key))) {
         await storage.delete(request.key);
@@ -71,6 +83,13 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
       const request = storage.verify('GET', new URL(c.req.url), now());
       if (!request) throw expired();
       const { key, extra } = request;
+      if (key.startsWith('uploads/')) {
+        // Only our own worker gets those, so they are no downloads that count.
+        if (!(await options.isKnown(key))) throw missing();
+        return sendFile(storage.path(key), 'application/octet-stream', undefined, {
+          'cache-control': 'no-store',
+        });
+      }
       const account = await options.ownerOf(key);
       if (!account) throw missing();
       const headers = {

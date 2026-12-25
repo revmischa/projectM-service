@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createWriteStream, openAsBlob } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
@@ -20,14 +21,15 @@ import { selectionSchema } from './selection.ts';
 import { MAX_UPLOAD_BYTES } from './tiers.ts';
 
 /** Goes up when the two sides of `/worker` stop understanding each other. */
-export const PROTOCOL = 4;
+export const PROTOCOL = 5;
 /** The status for a video that the service has no room for, "Insufficient Storage". */
 export const NO_ROOM = 507;
 /** For anything but files. */
 const ANSWER_MS = 30_000;
 const MAX_ANSWER_BYTES = 1024 * 1024;
 const FETCH_MS = 60 * 60 * 1000;
-const STORE_MS = 6 * 60 * 60 * 1000;
+/** Also how long the links to files work. */
+export const STORE_MS = 6 * 60 * 60 * 1000;
 
 const jobSchema = z.object({
   id: z.string().regex(/^[\w-]+$/),
@@ -44,6 +46,12 @@ const triedSchema = z.union([
   z.object({ limit: z.string() }),
   z.object({ noRoom: z.literal(true) }),
 ]);
+const linkSchema = z.object({ url: z.url() });
+const transferSchema = z.object({
+  id: z.string(),
+  partBytes: z.number().int().positive(),
+  urls: z.array(z.url()).min(1).max(10_000),
+});
 const ownersSchema = z.object({ owners: z.array(z.string()) });
 
 export interface RemoteQueueOptions {
@@ -63,12 +71,15 @@ export class RemoteQueue implements Queue {
   readonly #options: RemoteQueueOptions;
   /** Asking again after a lost answer is the same try. */
   readonly #tries = new WeakMap<object, string>();
+  /** The video of the current claim, once it is on its way. */
+  #sending: { transfer: z.output<typeof transferSchema>; etags: string[] } | undefined;
 
   constructor(options: RemoteQueueOptions) {
     this.#options = options;
   }
 
   async claim(owner: string) {
+    this.#sending = undefined;
     const { presets } = this.#options;
     const body = { owner, presets, protocol: PROTOCOL };
     const { job, tookOver } = await this.#post('claim', body, claimedSchema);
@@ -116,14 +127,51 @@ export class RemoteQueue implements Queue {
 
   async fetchUpload({ id }: Job, owner: string, path: string, signal: AbortSignal) {
     const { maxUploadBytes = MAX_UPLOAD_BYTES } = this.#options;
-    await this.#send(`renders/${id}/upload?owner=${owner}`, { signal }, FETCH_MS, (body) =>
-      pipeline(atMost(maxUploadBytes, body), createWriteStream(path)),
+    const { url } = await this.#json(`renders/${id}/upload?owner=${owner}`, { signal }, linkSchema);
+    await this.#follow(url, { signal }, FETCH_MS, ({ stream }) =>
+      pipeline(atMost(maxUploadBytes, stream), createWriteStream(path)),
     );
   }
 
+  /** Called again after a break, it goes on with the parts that aren't there yet. */
   async storeVideo(id: string, owner: string, path: string, signal: AbortSignal) {
-    const init = { method: 'PUT', body: await openAsBlob(path), signal };
-    await this.#send(`renders/${id}/video?owner=${owner}`, init, STORE_MS, async () => {});
+    const { size: bytes } = await stat(path);
+    this.#sending ??= {
+      transfer: await this.#post(`renders/${id}/video`, { owner, bytes }, transferSchema),
+      etags: [],
+    };
+    const { transfer, etags } = this.#sending;
+    const { partBytes, urls } = transfer;
+    if (urls.length !== Math.ceil(bytes / partBytes)) {
+      throw new RefusedError('The service wants the video in parts that do not fit it');
+    }
+    const video = await openAsBlob(path);
+    for (const [i, url] of urls.entries()) {
+      if (i < etags.length) continue;
+      const body = video.slice(i * partBytes, (i + 1) * partBytes);
+      const init = { method: 'PUT', body, signal };
+      etags.push(
+        await this.#follow(url, init, STORE_MS, async ({ headers }) => headers.get('etag') ?? ''),
+      );
+    }
+    await this.#post(`renders/${id}/video/sent`, { owner, id: transfer.id, etags }, z.object({}));
+    this.#sending = undefined;
+  }
+
+  /**
+   * To a link that the service gave. Songs and videos only go over an encrypted connection, or to where the
+   * service is. Only there, the token goes along, so that the limits for visitors don't apply.
+   */
+  #follow<T>(link: string, init: RequestInit, maxMs: number, read: (answer: Answer) => Promise<T>) {
+    const url = new URL(link);
+    const { url: service, token } = this.#options;
+    if (url.origin === new URL(service).origin) {
+      return this.#sendTo(url, { ...init, headers: bearer(token) }, maxMs, read);
+    }
+    if (url.protocol !== 'https:') {
+      throw new RefusedError('The service gave a link that is not encrypted');
+    }
+    return this.#sendTo(url, init, maxMs, read);
   }
 
   #post<T extends z.ZodType>(path: string, body: object, schema: T): Promise<z.output<T>> {
@@ -132,33 +180,30 @@ export class RemoteQueue implements Queue {
   }
 
   #json<T extends z.ZodType>(path: string, init: RequestInit, schema: T): Promise<z.output<T>> {
-    return this.#send(path, init, ANSWER_MS, async (body) => {
-      const answer = schema.safeParse(JSON.parse(await textOf(body)));
+    const headers = { ...init.headers, ...bearer(this.#options.token) };
+    const url = new URL(`/worker/${path}`, this.#options.url);
+    return this.#sendTo(url, { ...init, headers }, ANSWER_MS, async ({ stream }) => {
+      const answer = schema.safeParse(JSON.parse(await textOf(stream)));
       if (!answer.success) throw new RefusedError('The service gave an answer we do not know');
       return answer.data;
     });
   }
 
   /** The time limit includes reading the answer. */
-  async #send<T>(
-    path: string,
+  async #sendTo<T>(
+    url: URL,
     init: RequestInit,
     maxMs: number,
-    read: (body: Readable) => Promise<T>,
+    read: (answer: Answer) => Promise<T>,
   ): Promise<T> {
-    const { url, token } = this.#options;
     const signals = [AbortSignal.timeout(maxMs), ...(init.signal ? [init.signal] : [])];
     try {
-      const response = await fetch(new URL(`/worker/${path}`, url), {
+      const response = await fetch(url, {
         ...init,
         signal: AbortSignal.any(signals),
         // Nothing we ask for gets smaller, and a few bytes could unpack to gigabytes.
-        headers: {
-          ...init.headers,
-          authorization: `Bearer ${token}`,
-          'accept-encoding': 'identity',
-        },
-        // The token is for this service and no other.
+        headers: { ...init.headers, 'accept-encoding': 'identity' },
+        // The token is for this service and no other, and a link for where it leads.
         redirect: 'error',
       });
       const { status, headers, body } = response;
@@ -167,7 +212,7 @@ export class RemoteQueue implements Queue {
         throw new RefusedError('The service sent something compressed');
       }
       const stream = body ? Readable.fromWeb(body as ReadableStream) : Readable.from([]);
-      if (response.ok) return await read(stream);
+      if (response.ok) return await read({ stream, headers });
       const message = `The service answered ${status}: ${(await textOf(stream)).slice(0, 500)}`;
       if (status === NO_ROOM) throw new NoRoomError(message);
       const passes = status >= 500 || status === 408 || status === 429;
@@ -181,6 +226,10 @@ export class RemoteQueue implements Queue {
     }
   }
 }
+
+type Answer = { stream: Readable; headers: Headers };
+
+const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 
 /** Fails as soon as there is more than that, without keeping it. */
 async function* atMost(maxBytes: number, body: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
+import { fileRoutes } from '../../../src/api/files.ts';
 import { listen } from '../../../src/api/listen.ts';
 import { RemoteWorker, workerRoutes } from '../../../src/api/worker.ts';
 import { createLog } from '../../../src/log.ts';
@@ -37,7 +38,14 @@ async function start(
   limits: RenderLimits = {},
   { diskMs, ...disk }: { realDisk?: boolean; diskMs?: number } = {},
 ) {
-  h = await harness({ startingCredits: 100, remote: true, ...disk });
+  // First, since the links to files have its address in them.
+  let app: Pick<ReturnType<typeof createApp>, 'fetch'>;
+  answer = () => undefined;
+  const between = async (request: Request, env: object) =>
+    (await answer(request, async () => app.fetch(request, env))) ?? app.fetch(request, env);
+  server = await listen(between as Parameters<typeof listen>[0], { port: 0, host: '127.0.0.1' });
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  h = await harness({ startingCredits: 100, remote: true, baseUrl: url, ...disk });
   const now = () => h.clock.now;
   const budget = new RenderBudget(h.store, limits);
   const { store, storage } = h;
@@ -49,7 +57,7 @@ async function start(
     now,
     ...(diskMs && { diskMs }),
   });
-  const app = createApp({
+  const service = createApp({
     service: h.service,
     signIn: h.signIn,
     clientIp: () => 'x',
@@ -66,12 +74,11 @@ async function start(
     log,
     now,
   };
-  app.route('/', workerRoutes(options, remote));
-  answer = () => undefined;
-  const between = async (request: Request, env: object) =>
-    (await answer(request, async () => app.fetch(request, env))) ?? app.fetch(request, env);
-  server = await listen(between as typeof app.fetch, { port: 0, host: '127.0.0.1' });
-  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  service.route('/', workerRoutes(options, remote));
+  const { isFileKnown, ownerOf } = store;
+  const known = { isKnown: isFileKnown.bind(store), ownerOf: ownerOf.bind(store), now };
+  service.route('/', fileRoutes(storage, known));
+  app = service;
   workerDisk = { free: 1e12 };
   worker = workerWith({ url, token, presets: h.catalog.version });
 }
@@ -125,6 +132,16 @@ const post = (path: string, body: object) =>
     body: JSON.stringify(body),
     headers: { 'content-type': 'application/json' },
   });
+
+/** Sends a video like a worker does, and returns the first status that isn't fine. */
+async function sendVideo(id: string, owner: string, video: string) {
+  const asked = await post(`renders/${id}/video`, { owner, bytes: video.length });
+  if (!asked.ok) return asked.status;
+  const transfer = (await asked.json()) as { id: string; urls: string[] };
+  const put = await fetch(transfer.urls[0] ?? '', { method: 'PUT', body: video });
+  if (!put.ok) return put.status;
+  return (await post(`renders/${id}/video/sent`, { owner, id: transfer.id, etags: [''] })).status;
+}
 
 describe('a worker on another machine', () => {
   it('has its log at the service', async () => {
@@ -250,9 +267,9 @@ describe('a worker on another machine', () => {
     const id = await ask();
     const broken = { get: 1, put: 2 };
     answer = (request) => {
-      if (request.url.includes('/upload') && broken.get-- > 0)
+      if (request.url.includes('/files/uploads/') && broken.get-- > 0)
         return new Response('', { status: 502 });
-      if (request.url.includes('/video') && broken.put-- > 0)
+      if (request.url.includes('/files/videos/') && broken.put-- > 0)
         return new Response('', { status: 503 });
       return undefined;
     };
@@ -357,7 +374,7 @@ describe('a worker on another machine', () => {
       };
       const id = await ask(PAID_SPEC);
       answer = (request) => {
-        if (request.url.includes('/video') && logged.length > 0) h.disk.free = 1e12;
+        if (request.url.includes('/files/videos/') && logged.length > 0) h.disk.free = 1e12;
         return undefined;
       };
       await worker.runOnce();
@@ -414,14 +431,14 @@ describe('workerRoutes', () => {
       await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL })
     ).json()) as { job: object };
     expect(job).not.toHaveProperty('accountId');
-    expect(await (await upload('worker-a')).text()).toBe('song');
+    const { url: song } = (await (await upload('worker-a')).json()) as { url: string };
+    expect(await (await fetch(song)).text()).toBe('song');
     expect((await upload('worker-b')).status).toBe(409);
 
-    const video = (owner: string) =>
-      send(`renders/${id}/video?owner=${owner}`, { method: 'PUT', body: MP4 });
-    expect((await video('worker-b')).status).toBe(409);
+    const video = (owner: string) => sendVideo(id, owner, MP4);
+    expect(await video('worker-b')).toBe(409);
     expect((await post(`renders/${id}/finish`, { owner: 'worker-a' })).status).toBe(409);
-    expect((await video('worker-a')).status).toBe(204);
+    expect(await video('worker-a')).toBe(200);
     const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
     await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
     expect(await (await post(`renders/${id}/finish`, { owner: 'worker-b' })).json()).toEqual({
@@ -438,8 +455,7 @@ describe('workerRoutes', () => {
     expect((await send('claim', { method: 'POST', body: 'nonsense' })).status).toBe(400);
     const id = await ask();
     await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
-    const empty = await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT' });
-    expect(empty.status).toBe(400);
+    expect(await sendVideo(id, 'worker-a', '')).toBe(400);
   });
 
   it('gives out one render at a time', async () => {
@@ -507,14 +523,13 @@ describe('workerRoutes', () => {
     const chosen = { presets: ['x'], durationSeconds: 1 };
     const claim = (owner: string) =>
       post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL });
-    const video = (owner: string, body: string) =>
-      send(`renders/${id}/video?owner=${owner}`, { method: 'PUT', body });
+    const video = (owner: string, body: string) => sendVideo(id, owner, body);
     await claim('worker-a');
     await video('worker-a', `${MP4} from a`);
     h.clock.now += DAY;
     await claim('worker-b');
     await claim('worker-b');
-    expect((await video('worker-a', `${MP4} late`)).status).toBe(409);
+    expect(await video('worker-a', `${MP4} late`)).toBe(409);
     await video('worker-b', 'junk');
     expect((await post(`renders/${id}/finish`, { owner: 'worker-b' })).status).toBe(409);
     await video('worker-b', `${MP4} from b`);
@@ -533,12 +548,21 @@ describe('workerRoutes', () => {
     const path = join(h.dir, 'song');
     const { signal } = new AbortController();
     const fetching = async () => queue.fetchUpload(job, 'worker-a', path, signal);
-    answer = () => new Response('12345');
+    let link = `${url}/files/uploads/a`;
+    const file = (body: string | Uint8Array<ArrayBuffer>, headers = {}) => {
+      answer = (request) =>
+        request.url.includes('/worker/')
+          ? Response.json({ url: link })
+          : new Response(body, { headers });
+    };
+    file('12345');
     await fetching();
-    answer = () => new Response('123456');
+    file('123456');
     await expect(fetching()).rejects.toThrow('more than 5 bytes');
-    answer = () => new Response(gzipSync('1'), { headers: { 'content-encoding': 'gzip' } });
+    file(gzipSync('1'), { 'content-encoding': 'gzip' });
     await expect(fetching()).rejects.toThrow('compressed');
+    link = 'http://192.0.2.1/files/uploads/a';
+    await expect(fetching()).rejects.toThrow('not encrypted');
     answer = () => new Response('x'.repeat(2 ** 20 + 1));
     await expect(queue.activeOwners()).rejects.toThrow('more than');
     answer = () => new Response('{}');
@@ -550,7 +574,7 @@ describe('workerRoutes', () => {
     await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
     const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
     await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
-    await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT', body: MP4 });
+    await sendVideo(id, 'worker-a', MP4);
     const finishRender = h.store.finishRender.bind(h.store);
     h.store.finishRender = () => {
       throw new Error('database is locked');
@@ -567,7 +591,7 @@ describe('workerRoutes', () => {
     await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
     const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
     await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
-    await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT', body: MP4 });
+    await sendVideo(id, 'worker-a', MP4);
     const transaction = h.store.transaction.bind(h.store);
     // Everything in it works, and then saving it doesn't, as on a full disk.
     h.store.transaction = (work) =>
@@ -580,6 +604,51 @@ describe('workerRoutes', () => {
     h.store.transaction = transaction;
     expect(await (await finish()).json()).toEqual({ mine: true });
     expect(await readFile(h.storage.path(await h.videoOf(id)), 'utf8')).toBe(MP4);
+  });
+
+  it('sends a video in parts, goes on after a break, and gives its token to nobody else', async () => {
+    const got: string[] = [];
+    let broken = 1;
+    const bucket = await listen(
+      async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === '/2' && broken-- > 0) return new Response('', { status: 503 });
+        got.push(`${path} ${await request.text()} ${request.headers.get('authorization')}`);
+        return new Response('', { headers: { etag: `"${path}"` } });
+      },
+      { port: 0, host: '127.0.0.1' },
+    );
+    // Only https is allowed elsewhere, and tests have no certificate.
+    const at = `http://127.0.0.1:${(bucket.address() as AddressInfo).port}`;
+    const realFetch = globalThis.fetch;
+    const viaHttps = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      return realFetch(String(input).replace('https://bucket', at), init);
+    });
+    const id = await ask();
+    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
+    const urls = ['https://bucket/1', 'https://bucket/2', 'https://bucket/3'];
+    const starting = vi.fn(async () => ({ id: 'transfer', partBytes: 4, urls }));
+    h.storage.startTransfer = starting;
+    const finishing = vi.fn(async () => {});
+    h.storage.finishTransfer = finishing;
+
+    const path = join(h.dir, 'video.mp4');
+    await writeFile(path, '0123456789');
+    const queue = new RemoteQueue({ url, token, presets: '' });
+    const { signal } = new AbortController();
+    const store = () => queue.storeVideo(id, 'worker-a', path, signal);
+    await expect(store()).rejects.toThrow('503');
+    await store();
+    expect(got).toEqual(['/1 0123 null', '/2 4567 null', '/3 89 null']);
+    expect(starting).toHaveBeenCalledTimes(1);
+    const etags = ['"/1"', '"/2"', '"/3"'];
+    expect(finishing.mock.calls).toEqual([[await h.videoOf(id), 'transfer', etags]]);
+
+    // Not in parts that would leave something out.
+    urls.pop();
+    await expect(store()).rejects.toThrow('do not fit');
+    viaHttps.mockRestore();
+    bucket.close();
   });
 
   it('is not misled by a redirect', async () => {
