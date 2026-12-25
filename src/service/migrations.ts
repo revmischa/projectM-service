@@ -1,157 +1,166 @@
 /**
- * Only add to the end, and never change one that has been released. The version
- * before this one keeps running for a moment during a deploy, so a migration may
- * only add things, and new columns are nullable or have a default.
+ * One statement each, and only add to the end once there is a release. Every statement is tried again
+ * if something got in its way, so what makes something needs IF NOT EXISTS. The version before this one keeps
+ * running for a moment during a deploy, so a migration may only add things, and new columns are
+ * nullable or have a default.
+ *
+ * All of it has to work in Aurora DSQL too, which has fewer types and options than Postgres.
+ * `CREATE INDEX` becomes `CREATE INDEX ASYNC` there. Times are in milliseconds.
  */
 export const MIGRATIONS = [
-  `CREATE TABLE accounts (
-     id TEXT PRIMARY KEY,
-     key_hash TEXT NOT NULL UNIQUE,
-     credits INTEGER NOT NULL DEFAULT 0 CHECK (credits >= 0),
-     ip TEXT NOT NULL,
-     created_at INTEGER NOT NULL
-   ) STRICT;
-   CREATE INDEX accounts_by_ip ON accounts (ip, created_at);
-   CREATE TABLE credit_entries (
+  `CREATE TABLE IF NOT EXISTS accounts (
+     id text PRIMARY KEY,
+     key_hash text NOT NULL UNIQUE,
+     credits bigint NOT NULL DEFAULT 0 CHECK (credits >= 0),
+     credits_owed bigint NOT NULL DEFAULT 0,
+     -- The home, and the network around it. Both are forgotten after a day.
+     ip text NOT NULL,
+     area text NOT NULL,
+     created_at bigint NOT NULL,
+     -- Where everything of a closed account went. Payments may still arrive for it.
+     moved_to text,
+     -- The key it had, for a browser that didn't hear back and tries to move it again.
+     moved_key_hash text
+   )`,
+  'CREATE INDEX IF NOT EXISTS accounts_by_ip ON accounts (ip, created_at)',
+  'CREATE INDEX IF NOT EXISTS accounts_by_area ON accounts (area, created_at)',
+  'CREATE INDEX IF NOT EXISTS accounts_by_moved_to ON accounts (moved_to)',
+  'CREATE INDEX IF NOT EXISTS accounts_by_moved_key ON accounts (moved_key_hash)',
+  `CREATE TABLE IF NOT EXISTS credit_entries (
      -- Doubles as protection against applying the same thing twice.
-     reference TEXT PRIMARY KEY,
-     account_id TEXT NOT NULL REFERENCES accounts (id),
-     amount INTEGER NOT NULL,
-     created_at INTEGER NOT NULL
-   ) STRICT;
-   CREATE TABLE uploads (
-     id TEXT PRIMARY KEY,
-     account_id TEXT NOT NULL REFERENCES accounts (id),
-     created_at INTEGER NOT NULL,
-     deleted_at INTEGER
-   ) STRICT;
-   CREATE INDEX uploads_by_account ON uploads (account_id, created_at);
-   CREATE TABLE renders (
-     id TEXT PRIMARY KEY,
-     account_id TEXT NOT NULL REFERENCES accounts (id),
-     upload_id TEXT NOT NULL REFERENCES uploads (id),
-     spec TEXT NOT NULL,
-     selection TEXT NOT NULL,
-     presets TEXT,
-     status TEXT NOT NULL DEFAULT 'queued'
+     reference text PRIMARY KEY,
+     account_id text NOT NULL REFERENCES accounts (id),
+     amount bigint NOT NULL,
+     created_at bigint NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS uploads (
+     id text PRIMARY KEY,
+     account_id text NOT NULL REFERENCES accounts (id),
+     ip text NOT NULL,
+     area text NOT NULL,
+     created_at bigint NOT NULL,
+     -- When a video was last asked for with it.
+     used_at bigint,
+     deleted_at bigint
+   )`,
+  'CREATE INDEX IF NOT EXISTS uploads_by_account ON uploads (account_id, created_at)',
+  'CREATE INDEX IF NOT EXISTS uploads_by_ip ON uploads (ip, created_at)',
+  'CREATE INDEX IF NOT EXISTS uploads_by_area ON uploads (area, created_at)',
+  `CREATE TABLE IF NOT EXISTS renders (
+     id text PRIMARY KEY,
+     account_id text NOT NULL REFERENCES accounts (id),
+     upload_id text NOT NULL REFERENCES uploads (id),
+     -- These three and the error are JSON.
+     spec text NOT NULL,
+     selection text NOT NULL,
+     presets text,
+     status text NOT NULL DEFAULT 'queued'
        CHECK (status IN ('queued', 'rendering', 'done', 'failed')),
-     error TEXT,
-     credits INTEGER NOT NULL,
-     attempts INTEGER NOT NULL DEFAULT 0,
-     duration_seconds REAL,
-     ip TEXT NOT NULL,
-     idempotency_key TEXT,
-     created_at INTEGER NOT NULL,
-     finished_at INTEGER,
-     expires_at INTEGER,
+     error text,
+     credits bigint NOT NULL,
+     -- Credits to give back if it fails, if that isn't what it cost.
+     refundable bigint,
+     attempts bigint NOT NULL DEFAULT 0,
+     duration_seconds double precision,
+     ip text NOT NULL,
+     area text NOT NULL,
+     idempotency_key text,
+     request_hash text NOT NULL,
+     created_at bigint NOT NULL,
+     finished_at bigint,
+     expires_at bigint,
+     -- Which worker has it, and until when that one is taken to be alive.
+     owner text,
+     lease_until bigint,
+     -- How much room the video takes, for as long as it is there.
+     bytes bigint,
      UNIQUE (account_id, idempotency_key)
-   ) STRICT;
-   CREATE INDEX renders_by_account ON renders (account_id, created_at);
-   CREATE INDEX renders_by_status ON renders (status, created_at);
-   CREATE INDEX renders_by_time ON renders (created_at);
-   CREATE INDEX renders_by_ip ON renders (ip, created_at);`,
-  `ALTER TABLE uploads ADD COLUMN ip TEXT NOT NULL DEFAULT '';
-   CREATE INDEX uploads_by_ip ON uploads (ip, created_at);`,
-  // How often rendering started, which can be several times for one video.
-  `ALTER TABLE renders ADD COLUMN tries INTEGER NOT NULL DEFAULT 0;`,
-  `ALTER TABLE accounts ADD COLUMN credits_owed INTEGER NOT NULL DEFAULT 0;
-   CREATE TABLE purchases (
-     payment TEXT PRIMARY KEY,
-     account_id TEXT NOT NULL REFERENCES accounts (id),
-     credits INTEGER NOT NULL,
-     -- Credits that belong to the part of the payment that was refunded.
-     refunded INTEGER NOT NULL DEFAULT 0,
-     disputed INTEGER NOT NULL DEFAULT 0,
-     disputed_at INTEGER NOT NULL DEFAULT 0
-   ) STRICT;`,
-  // Which worker has a render, and until when it is taken to be alive.
-  `ALTER TABLE renders ADD COLUMN owner TEXT;
-   ALTER TABLE renders ADD COLUMN lease_until INTEGER;
-   UPDATE renders SET owner = '', lease_until = 0 WHERE status = 'rendering';`,
-  // Each time something was rendered, for the limits on that. Replaces renders.tries, which
-  // didn't say when. The ones so far get the best guess.
-  `CREATE TABLE render_tries (
-     id INTEGER PRIMARY KEY,
-     render_id TEXT NOT NULL REFERENCES renders (id),
-     started_at INTEGER NOT NULL
-   ) STRICT;
-   CREATE INDEX render_tries_by_time ON render_tries (started_at);
-   CREATE INDEX render_tries_by_render ON render_tries (render_id);
-   WITH RECURSIVE numbers (n) AS (
-     SELECT 1 UNION ALL SELECT n + 1 FROM numbers WHERE n < (SELECT max(tries) FROM renders)
-   )
-   INSERT INTO render_tries (render_id, started_at)
-     SELECT renders.id, coalesce(finished_at, created_at) FROM renders JOIN numbers ON n <= tries;`,
-  // Each refund and dispute on its own, also ones of payments we don't know (yet). They replace
-  // purchases.refunded and purchases.disputed, which still count for what is in there.
-  `ALTER TABLE purchases ADD COLUMN amount INTEGER NOT NULL DEFAULT 500;
-   CREATE TABLE refunds (
-     id TEXT PRIMARY KEY,
-     payment TEXT NOT NULL,
-     amount INTEGER NOT NULL,
-     failed INTEGER NOT NULL,
-     heard_at INTEGER NOT NULL
-   ) STRICT;
-   CREATE INDEX refunds_by_payment ON refunds (payment);
-   CREATE TABLE disputes (
-     id TEXT PRIMARY KEY,
-     payment TEXT NOT NULL,
-     held INTEGER NOT NULL,
+   )`,
+  'CREATE INDEX IF NOT EXISTS renders_by_account ON renders (account_id, created_at)',
+  'CREATE INDEX IF NOT EXISTS renders_by_status ON renders (status, created_at)',
+  'CREATE INDEX IF NOT EXISTS renders_by_upload ON renders (upload_id)',
+  'CREATE INDEX IF NOT EXISTS renders_by_ip ON renders (ip, created_at)',
+  'CREATE INDEX IF NOT EXISTS renders_by_area ON renders (area, created_at)',
+  `CREATE INDEX IF NOT EXISTS renders_stored ON renders (account_id, bytes)
+     WHERE expires_at IS NOT NULL`,
+  // Each time something was rendered, for the limits on that.
+  `CREATE TABLE IF NOT EXISTS render_tries (
+     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+     render_id text NOT NULL REFERENCES renders (id),
+     started_at bigint NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS render_tries_by_time ON render_tries (started_at)',
+  'CREATE INDEX IF NOT EXISTS render_tries_by_render ON render_tries (render_id)',
+  `CREATE TABLE IF NOT EXISTS purchases (
+     payment text PRIMARY KEY,
+     account_id text NOT NULL REFERENCES accounts (id),
+     credits bigint NOT NULL,
+     amount bigint NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS purchases_by_account ON purchases (account_id)',
+  // Also ones of payments we don't know (yet).
+  `CREATE TABLE IF NOT EXISTS refunds (
+     id text PRIMARY KEY,
+     payment text NOT NULL,
+     amount bigint NOT NULL,
+     failed boolean NOT NULL,
+     heard_at bigint NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS refunds_by_payment ON refunds (payment)',
+  `CREATE TABLE IF NOT EXISTS disputes (
+     id text PRIMARY KEY,
+     payment text NOT NULL,
+     held boolean NOT NULL,
      -- When the provider says that this was so.
-     at INTEGER NOT NULL,
-     heard_at INTEGER NOT NULL
-   ) STRICT;
-   CREATE INDEX disputes_by_payment ON disputes (payment);
-   -- Payment pages that may still be open.
-   CREATE TABLE checkouts (
-     id TEXT PRIMARY KEY,
-     account_id TEXT NOT NULL REFERENCES accounts (id),
-     created_at INTEGER NOT NULL
-   ) STRICT;
-   CREATE INDEX checkouts_by_account ON checkouts (account_id);`,
-  `ALTER TABLE renders ADD COLUMN request_hash TEXT;`,
-  `CREATE TABLE sessions (
-     token_hash TEXT PRIMARY KEY,
-     account_id TEXT REFERENCES accounts (id),
-     expires_at INTEGER NOT NULL,
-     signed_in_at INTEGER,
+     said_at bigint NOT NULL,
+     heard_at bigint NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS disputes_by_payment ON disputes (payment)',
+  // Payment pages that may still be open.
+  `CREATE TABLE IF NOT EXISTS checkouts (
+     id text PRIMARY KEY,
+     account_id text NOT NULL REFERENCES accounts (id),
+     created_at bigint NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS checkouts_by_account ON checkouts (account_id)',
+  `CREATE TABLE IF NOT EXISTS sessions (
+     token_hash text PRIMARY KEY,
+     account_id text REFERENCES accounts (id),
+     expires_at bigint NOT NULL,
+     signed_in_at bigint,
      -- What an answer to a sign-in that has been started has to match.
-     challenge TEXT,
-     challenge_expires_at INTEGER
-   ) STRICT;
-   CREATE INDEX sessions_by_account ON sessions (account_id);
-   CREATE TABLE passkeys (
-     id TEXT PRIMARY KEY,
-     account_id TEXT NOT NULL REFERENCES accounts (id),
-     public_key BLOB NOT NULL,
-     counter INTEGER NOT NULL,
-     transports TEXT NOT NULL,
-     created_at INTEGER NOT NULL
-   ) STRICT;
-   CREATE INDEX passkeys_by_account ON passkeys (account_id);
-   -- Who someone is at Google, or at another provider.
-   CREATE TABLE identities (
-     provider TEXT NOT NULL,
-     subject TEXT NOT NULL,
-     account_id TEXT NOT NULL REFERENCES accounts (id),
-     created_at INTEGER NOT NULL,
+     challenge text,
+     challenge_expires_at bigint
+   )`,
+  'CREATE INDEX IF NOT EXISTS sessions_by_account ON sessions (account_id)',
+  'CREATE INDEX IF NOT EXISTS sessions_by_end ON sessions (expires_at)',
+  `CREATE TABLE IF NOT EXISTS passkeys (
+     id text PRIMARY KEY,
+     account_id text NOT NULL REFERENCES accounts (id),
+     -- In base64url.
+     public_key text NOT NULL,
+     counter bigint NOT NULL,
+     transports text NOT NULL,
+     created_at bigint NOT NULL
+   )`,
+  'CREATE INDEX IF NOT EXISTS passkeys_by_account ON passkeys (account_id)',
+  // Who someone is at Google, or at another provider.
+  `CREATE TABLE IF NOT EXISTS identities (
+     provider text NOT NULL,
+     subject text NOT NULL,
+     account_id text NOT NULL REFERENCES accounts (id),
+     created_at bigint NOT NULL,
      PRIMARY KEY (provider, subject),
      UNIQUE (account_id, provider)
-   ) STRICT;
-   -- Where everything of a closed account went. Payments may still arrive for it.
-   ALTER TABLE accounts ADD COLUMN moved_to TEXT REFERENCES accounts (id);
-   CREATE INDEX accounts_by_moved_to ON accounts (moved_to);
-   -- The key it had, for a browser that didn't hear back and tries to move it again.
-   ALTER TABLE accounts ADD COLUMN moved_key_hash TEXT;
-   CREATE INDEX accounts_by_moved_key ON accounts (moved_key_hash);
-   -- Credits to give back if it fails, if that isn't what it cost.
-   ALTER TABLE renders ADD COLUMN refundable INTEGER;`,
-  `-- How much was sent to everyone. Days are counted from 1970, in UTC.
-   CREATE TABLE sent (
-     day INTEGER PRIMARY KEY,
-     bytes INTEGER NOT NULL
-   ) STRICT;`,
-  `-- How much room the video takes, for as long as it is there.
-   ALTER TABLE renders ADD COLUMN bytes INTEGER;
-   CREATE INDEX renders_stored ON renders (account_id, bytes) WHERE expires_at IS NOT NULL;`,
+   )`,
+  // How much was sent to everyone. Days are counted from 1970, in UTC.
+  `CREATE TABLE IF NOT EXISTS sent (
+     day bigint PRIMARY KEY,
+     bytes bigint NOT NULL
+   )`,
+  // See Store.lock.
+  `CREATE TABLE IF NOT EXISTS locks (
+     name text PRIMARY KEY,
+     taken_at bigint NOT NULL
+   )`,
 ];

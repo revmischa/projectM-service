@@ -1,122 +1,29 @@
-import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { openDatabase } from '../../../src/service/database.ts';
+import {
+  connect,
+  type Database,
+  forDsql,
+  migrate,
+  openDatabase,
+  openInMemory,
+  versionOf,
+} from '../../../src/service/database.ts';
 import { MIGRATIONS } from '../../../src/service/migrations.ts';
 import { Store } from '../../../src/service/store.ts';
+import { testDatabase } from './database.ts';
 
-let dir: string;
-let path: string;
-beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'store-'));
-  path = join(dir, 'db.sqlite');
-});
-afterEach(() => rm(dir, { recursive: true, force: true }));
-
-const ONE = 'CREATE TABLE counter (n INTEGER) STRICT; INSERT INTO counter VALUES (1);';
-const TIMES_TEN = 'UPDATE counter SET n = n * 10;';
-
-function read(sql: string, file = path) {
-  const db = new DatabaseSync(file);
-  try {
-    return db.prepare(sql).get();
-  } finally {
-    db.close();
-  }
-}
-
-/** Opens the database from several processes at the same moment. */
-async function openTogether(file: string, migrations?: string[]) {
-  const script = join(import.meta.dirname, 'open-store.ts');
-  const args = [script, file, String(Date.now() + 400)];
-  if (migrations) args.push(JSON.stringify(migrations));
-  await Promise.all([1, 2, 3].map(() => promisify(execFile)(process.execPath, args)));
-}
-
-it('gives up on a database that cannot use WAL', async () => {
-  const script = join(import.meta.dirname, 'open-store.ts');
-  await expect(
-    promisify(execFile)(process.execPath, [script, ':memory:'], { timeout: 15_000 }),
-  ).rejects.toThrow('needs WAL');
-}, 20_000);
-
-describe('the tries of renders from before they had a time', () => {
-  it('still count toward the limits', async () => {
-    const before = MIGRATIONS.slice(0, 5);
-    await (await openDatabase(path, before)).close();
-    const db = new DatabaseSync(path);
-    db.exec(`INSERT INTO accounts VALUES ('a', 'hash', 0, '', 1, 0);
-      INSERT INTO uploads VALUES ('u', 'a', 1, NULL, '');`);
-    const insert = db.prepare(`INSERT INTO renders
-      (id, account_id, upload_id, spec, selection, credits, ip, created_at, finished_at, tries)
-      VALUES (?, 'a', 'u', '{}', '{}', 0, '', 10, ?, ?)`);
-    insert.run('waiting', null, 0);
-    insert.run('once', null, 1);
-    insert.run('often', 20, 3);
-    db.close();
-    const store = new Store(await openDatabase(path));
-    expect([await store.triesSince(10), await store.triesSince(11)]).toEqual([4, 3]);
-    await store.close();
-  });
-});
-
-describe('a dispute from before each had a row of its own', () => {
-  it('still holds the credits, and gives them back when it is won', async () => {
-    await (await openDatabase(path, MIGRATIONS.slice(0, 6))).close();
-    const db = new DatabaseSync(path);
-    db.exec(`INSERT INTO accounts VALUES ('a', 'hash', 0, '', 1, 0);
-      INSERT INTO purchases VALUES ('pi_1', 'a', 5, 0, 1, 1000);`);
-    db.close();
-    const store = new Store(await openDatabase(path));
-    const dispute = { type: 'dispute', dispute: 'd', payment: 'pi_1' } as const;
-    expect(await store.returnPayment({ ...dispute, id: '1', held: true, at: 1000 }, 1)).toBe(false);
-    expect(await store.returnPayment({ ...dispute, id: '2', held: false, at: 2000 }, 1)).toBe(true);
-    expect(await store.account('a')).toMatchObject({ credits: 5, creditsOwed: 0 });
-    await store.close();
-  });
-});
-
-describe('an account from before there were sign-ins', () => {
-  it('keeps its key, credits and videos, and can get a sign-in', async () => {
-    // The first eight were released before sessions were added.
-    await (await openDatabase(path, MIGRATIONS.slice(0, 8))).close();
-    const db = new DatabaseSync(path);
-    db.exec(`INSERT INTO accounts VALUES ('a', 'hash', 4, '', 1, 0);
-      INSERT INTO purchases VALUES ('pi_1', 'a', 5, 0, 0, 0, 500);
-      INSERT INTO uploads VALUES ('u', 'a', 1, NULL, '');
-      INSERT INTO renders (id, account_id, upload_id, spec, selection, credits, ip, created_at)
-        VALUES ('r', 'a', 'u', '{}', '{}', 1, '', 10);`);
-    db.close();
-    const store = new Store(await openDatabase(path));
-    expect(await store.accountByKeyHash('hash')).toEqual({ id: 'a', credits: 4, creditsOwed: 0 });
-    expect(await store.hasKey('a')).toBe(true);
-    expect([
-      await store.signIns('a'),
-      await store.currentAccount('a'),
-      await store.isClosed('a'),
-    ]).toEqual([[], 'a', false]);
-    await store.createAccount({ id: 'b', keyHash: null, ip: '', createdAt: 2 });
-    await store.addIdentity('google', 'someone', 'b', 2);
-    await store.moveAccount('a', 'b', 3);
-    expect(await store.account('b')).toMatchObject({ credits: 4 });
-    // What it cost was paid for, so it comes back in full.
-    const render = await store.render('r', 'b');
-    expect(render && (await store.cancelRender(render, 4))).toBe(true);
-    expect(await store.account('b')).toMatchObject({ credits: 5 });
-    await store.close();
-    expect(read('PRAGMA user_version')).toEqual({ user_version: MIGRATIONS.length });
-  });
-});
+const COUNTER = 'CREATE TABLE IF NOT EXISTS counter (n bigint)';
+const ONE = 'INSERT INTO counter VALUES (1)';
+const TIMES_TEN = 'UPDATE counter SET n = n * 10';
 
 describe('transactions', () => {
   let store: Store;
   beforeEach(async () => {
-    store = new Store(await openDatabase(path));
+    store = new Store(await testDatabase());
   });
   afterEach(() => store.close());
   const add = (id: string) => store.createAccount({ id, keyHash: null, ip: '', createdAt: 1 });
@@ -143,41 +50,82 @@ describe('transactions', () => {
     await expect(late).rejects.toThrow('not awaited');
     expect(await store.accountsSince('', 0)).toBe(0);
   });
+
+  it('are needed for a lock', async () => {
+    await expect(store.lock(['a'], 1)).rejects.toThrow('needs a transaction');
+  });
 });
 
 describe('migrations', () => {
+  let database: Database;
+  beforeEach(async () => {
+    database = await openInMemory();
+  });
+  afterEach(() => database.close());
+  const count = async () => (await database.query('SELECT n FROM counter')).rows;
+
   it('run in order, and only the ones that are new', async () => {
-    await (await openDatabase(path, [ONE])).close();
-    await (await openDatabase(path, [ONE, TIMES_TEN, 'UPDATE counter SET n = n + 1;'])).close();
-    expect(read('SELECT n FROM counter')).toEqual({ n: 11 });
-    expect(read('PRAGMA user_version')).toEqual({ user_version: 3 });
+    expect(await versionOf(database)).toBeNull();
+    await migrate(database, [COUNTER, ONE]);
+    await migrate(database, [COUNTER, ONE, TIMES_TEN, 'UPDATE counter SET n = n + 1']);
+    expect(await count()).toEqual([{ n: 11 }]);
+    expect(await versionOf(database)).toBe(4);
   });
 
-  it('leave nothing behind when one fails', async () => {
-    await (await openDatabase(path, [ONE])).close();
-    await expect(openDatabase(path, [ONE, TIMES_TEN, 'nonsense'])).rejects.toThrow('syntax error');
-    expect(read('SELECT n FROM counter')).toEqual({ n: 1 });
-    expect(read('PRAGMA user_version')).toEqual({ user_version: 1 });
-  });
-
-  it('run once when several processes start together', { timeout: 30_000 }, async () => {
-    for (let round = 0; round < 6; round++) {
-      const file = join(dir, `${round}.sqlite`);
-      await (await openDatabase(file, [ONE])).close();
-      await openTogether(file, [ONE, TIMES_TEN]);
-      expect(read('SELECT n FROM counter', file)).toEqual({ n: 10 });
-    }
-  });
-
-  it('work when several processes create the database', { timeout: 30_000 }, async () => {
-    for (let round = 0; round < 6; round++) await openTogether(join(dir, `${round}.sqlite`));
+  it('stop at one that fails', async () => {
+    await migrate(database, [COUNTER, ONE]);
+    await expect(migrate(database, [COUNTER, ONE, TIMES_TEN, 'nonsense'])).rejects.toThrow(
+      'syntax error',
+    );
+    expect(await count()).toEqual([{ n: 10 }]);
+    expect(await versionOf(database)).toBe(3);
   });
 
   it('refuse a database from newer code, and leave it alone', async () => {
-    await (await openDatabase(path, [ONE, TIMES_TEN])).close();
-    await expect(openDatabase(path, [ONE])).rejects.toThrow(
-      'at version 2, and this code only knows 1',
+    await migrate(database, [COUNTER, ONE, TIMES_TEN]);
+    await expect(migrate(database, [COUNTER])).rejects.toThrow(
+      'at version 3, and this code only knows 1',
     );
-    expect(read('PRAGMA user_version')).toEqual({ user_version: 2 });
+    expect(await versionOf(database)).toBe(3);
+  });
+
+  it('only use what Aurora DSQL has', () => {
+    for (const sql of MIGRATIONS) {
+      expect(sql).toMatch(/^CREATE (TABLE|INDEX) IF NOT EXISTS /);
+      expect(sql).not.toMatch(/;|serial|jsonb?\b|TRIGGER|SEQUENCE/);
+    }
+    expect(forDsql('CREATE INDEX IF NOT EXISTS a ON b (c)')).toBe(
+      'CREATE INDEX ASYNC IF NOT EXISTS a ON b (c)',
+    );
+    expect(forDsql(COUNTER)).toBe(COUNTER);
+  });
+});
+
+it('knows the address of an Aurora DSQL cluster, and connects when it is needed', async () => {
+  const url = 'postgres://admin@abc.dsql.us-east-1.on.aws/postgres';
+  await (await connect({ url, dataDir: '' })).close();
+});
+
+describe('a database in a folder', { timeout: 30_000 }, () => {
+  let dataDir: string;
+  beforeEach(async () => {
+    dataDir = await mkdtemp(join(tmpdir(), 'store-'));
+  });
+  afterEach(() => rm(dataDir, { recursive: true, force: true }));
+
+  it('belongs to one at a time, and the next one waits for it', async () => {
+    const first = await openDatabase({ dataDir }, [COUNTER, ONE]);
+    await expect(openDatabase({ dataDir, waitMs: 0 })).rejects.toThrow('Another process is using');
+    const next = openDatabase({ dataDir }, [COUNTER, ONE, TIMES_TEN]);
+    await sleep(200);
+    await first.close();
+    const { rows } = await (await next).query('SELECT n FROM counter');
+    expect(rows).toEqual([{ n: 10 }]);
+    await (await next).close();
+  });
+
+  it('is free again after it could not be updated', async () => {
+    await expect(openDatabase({ dataDir }, ['nonsense'])).rejects.toThrow('syntax error');
+    await (await openDatabase({ dataDir, waitMs: 0 }, [COUNTER])).close();
   });
 });

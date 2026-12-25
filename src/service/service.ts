@@ -5,9 +5,9 @@ import type { RenderSpec } from '../render/spec.ts';
 import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
 import { ServiceError } from './errors.ts';
-import { isAtStoredLimit } from './network.ts';
+import { isAtStoredLimit, limitsFor } from './network.ts';
 import { newSeed, type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
-import type { Account, Render, Store } from './store.ts';
+import { type Account, lockOf, type Render, type Store } from './store.ts';
 import {
   ACCOUNTS_PER_DAY_PER_IP,
   creditCost,
@@ -111,6 +111,7 @@ export class RenderService {
   async createWebAccount(ip: string, keyHash: string | null = null): Promise<Account> {
     const id = newId('acc');
     return this.#store.transaction(async () => {
+      await this.#store.lock(networkLocks(ip), this.#now());
       if (await this.#hasMadeAccounts(ip, ACCOUNTS_PER_DAY_PER_IP)) {
         throw new ServiceError('rate_limited', 'Too many new accounts from this address today');
       }
@@ -137,6 +138,7 @@ export class RenderService {
       if (!(await this.#store.account(accountId))) {
         throw new ServiceError('not_found', 'No such account');
       }
+      await this.#store.lock([lockOf.account(accountId)], this.#now());
       const isClosed = await this.#store.isClosed(accountId);
       // Written down without credits then, so that its refund is known and this is logged once.
       const bought = { ...purchase, accountId, ...(isClosed ? { credits: 0 } : {}) };
@@ -154,6 +156,7 @@ export class RenderService {
     // The account may have been moved or deleted while the page was being made.
     const isClosed = await this.#store.transaction(async () => {
       const accountId = await this.#store.currentAccount(buyer);
+      await this.#store.lock([lockOf.account(accountId)], this.#now());
       if (await this.#store.isClosed(accountId)) return true;
       await this.#store.addCheckout(checkout, accountId, this.#now());
       return false;
@@ -195,6 +198,7 @@ export class RenderService {
     const since = now - DAY_MS;
     const id = newId('upl');
     await this.#store.transaction(async () => {
+      await this.#store.lock([lockOf.account(account.id), ...networkLocks(ip)], now);
       await this.#checkOpen(account);
       if (
         (await this.#store.uploadsSince({ accountId: account.id }, since)) >= UPLOADS_PER_DAY ||
@@ -233,11 +237,15 @@ export class RenderService {
     const id = newId('ren');
     const credits = creditCost(request.spec);
     return this.#store.transaction(async () => {
+      const locks = [lockOf.account(account.id), ...networkLocks(ip), lockOf.renders];
+      await this.#store.lock(locks, this.#now());
       // Again, since another request may have got here while the file was checked.
       const raced = await this.#findRepeat(caller, asked);
       if (raced) return raced;
       // The upload may be gone too, on its own or with the whole account.
-      await this.#checkUpload(account, request.uploadId);
+      if (!(await this.#store.useUpload(request.uploadId, account.id, this.#now()))) {
+        throw uploadMissing();
+      }
       await this.#checkLimits(account.id, ip, credits);
       const createdAt = this.#now();
       await this.#store.createRender({
@@ -257,7 +265,7 @@ export class RenderService {
     asked: string,
   ): Promise<Render | undefined> {
     const first = key ? await this.#store.renderByIdempotencyKey(account.id, key) : undefined;
-    if (first && first.requestHash !== null && first.requestHash !== asked) {
+    if (first && first.requestHash !== asked) {
       throw new ServiceError(
         'idempotency_key_reused',
         'This idempotency key was used for a different request. Use a new one',
@@ -267,12 +275,7 @@ export class RenderService {
   }
 
   async #checkUpload(account: Account, id: string): Promise<void> {
-    if (!(await this.#store.upload(id, account.id))) {
-      throw new ServiceError(
-        'not_found',
-        'No such upload, or it has been deleted. Upload it again',
-      );
-    }
+    if (!(await this.#store.upload(id, account.id))) throw uploadMissing();
   }
 
   #checkSelection(selection: PresetSelection): void {
@@ -416,13 +419,14 @@ export class RenderService {
    */
   async deleteAccount(account: Account, { confirmed = false } = {}): Promise<void> {
     const { uploads, videos, checkouts } = await this.#store.transaction(async () => {
+      await this.#store.lock([lockOf.account(account.id)], this.#now());
       await this.#checkOpen(account);
       if (!confirmed && (await this.#store.signIns(account.id)).length > 0) {
         const message =
           'This account has a sign-in, so only its owner can delete it, on the website';
         throw new ServiceError('website_only', message);
       }
-      const renders = await this.#store.renders(account.id, -1);
+      const renders = await this.#store.unfinishedRenders(account.id);
       if (renders.some(({ status }) => status === 'rendering')) {
         throw new ServiceError('conflict', 'A video is being rendered. Try again when it is done');
       }
@@ -476,6 +480,11 @@ export class RenderService {
     );
   }
 }
+
+const uploadMissing = () =>
+  new ServiceError('not_found', 'No such upload, or it has been deleted. Upload it again');
+
+const networkLocks = (ip: string) => limitsFor(ip, 0).map(({ network }) => lockOf.network(network));
 
 /** Only a hash is stored, so a leaked database doesn't leak keys. */
 export function newApiKey(prefix = 'pm') {

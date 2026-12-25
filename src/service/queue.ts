@@ -4,7 +4,7 @@ import { maxVideoBytes } from '../render/spec.ts';
 import type { Storage } from '../storage/storage.ts';
 import { uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
-import type { Render, RenderFailure, Store } from './store.ts';
+import { lockOf, type Render, type RenderFailure, type Store } from './store.ts';
 import { tierFor } from './tiers.ts';
 
 /** How often a render is started when the process dies halfway, or Docker fails. */
@@ -162,14 +162,18 @@ export class LocalQueue implements Queue {
     }
   }
 
-  async claim(owner: string) {
+  /** With `alone`, there is no job while any worker has one. */
+  async claim(owner: string, { alone = false } = {}) {
     const now = this.#now();
     const abandoned = await this.#store.releaseAbandoned(now, MAX_ATTEMPTS, internalError);
     for (const { id } of abandoned) this.#log('took over a render', { id });
     if (abandoned.length > 0) return { tookOver: true };
     // What waits stays in the queue until there is room for it again.
     if ((await this.#budget.refusal(now)) || !(await this.#hasRoom(0))) return {};
-    return { job: await this.#store.claimRender(owner, now + this.#leaseMs) };
+    const leaseUntil = now + this.#leaseMs;
+    return {
+      job: await this.#store.claimRender(owner, leaseUntil, { aloneAt: alone ? now : undefined }),
+    };
   }
 
   async renew(id: string, owner: string) {
@@ -193,6 +197,7 @@ export class LocalQueue implements Queue {
     }
     return this.#store.transaction(async () => {
       const now = this.#now();
+      await this.#store.lock([lockOf.renders], now);
       const refusal = await this.#budget.refusal(now);
       if (refusal) throw new LimitReachedError(refusal);
       return this.#store.startTry(id, owner, chosen, now);

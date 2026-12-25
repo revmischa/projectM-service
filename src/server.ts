@@ -47,7 +47,7 @@ export async function startServer(
     'presets/screened-out.json',
   ]);
   await mkdir(config.dataDir, { recursive: true });
-  const store = new Store(await openDatabase(join(config.dataDir, 'service.sqlite')));
+  const store = new Store(await openDatabase(config.database));
   const workDir = join(config.dataDir, 'work');
   const copies = config.workerToken ? 1 : 2;
   const storage: LocalStorage = new LocalStorage({

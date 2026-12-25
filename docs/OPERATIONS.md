@@ -1,13 +1,26 @@
 # Running the service
 
-One process on one machine, with everything it stores in `DATA_DIR`. A second copy may run on the same
+One process on one machine, with uploads, videos and presets in `DATA_DIR`. A second copy may run on the same
 machine and folder for a moment, while a deploy replaces the first. More copies, or copies on different
-machines, are not supported: SQLite needs a local disk.
+machines, are not supported, since they need the same files.
+
+## The database
+
+It is Postgres. There are two ways to run it:
+
+- **Without any settings**, it runs inside the service ([PGlite](https://pglite.dev)) and is stored in
+  `DATA_DIR/database`. Only one process can use it. Another one waits up to 20 seconds for it, and then gives up.
+  It survives when the process is killed. A power cut can damage it, since it doesn't wait for the disk, so
+  back it up.
+- **With `DATABASE_URL`**, it is a server of yours, such as `postgres://user:password@host/name?sslmode=verify-full`,
+  and two copies can use it at once. The user has to be allowed to create tables. The address of an Aurora DSQL
+  cluster, `postgres://admin@<cluster>.dsql.<region>.on.aws/postgres`, works without a password: it signs in with
+  the AWS credentials of the machine. All queries keep to what DSQL has, but the tests only run on Postgres.
 
 ## Deploying, stopping and restarting
 
-Start the new copy, wait until its `/health` answers 200, then send the old one SIGTERM. Stopping the old
-one first works too, with the site gone for a few seconds. Links to files are signed, so both copies need the
+With a `DATABASE_URL`, start the new copy, wait until its `/health` answers 200, then send the old one SIGTERM.
+With the database in `DATA_DIR`, stop the old one first. The site is gone for a few seconds then. Links to files are signed, so both copies need the
 same `LINK_SECRET`.
 
 - **SIGTERM** stops the current render and puts it back in the queue, which doesn't count as an attempt.
@@ -178,7 +191,7 @@ deleted files that are still open, so only a disk of a fixed size is a real limi
 `DATA_DIR`, so that a full one doesn't stop the machine, and set an alert on the free space.
 
 `MAX_STORED_GB` keeps finished videos from filling the disk. Leave 30 GB of it for making the longest video, uploads
-and the database. Videos from before this setting existed aren't counted.
+and the database.
 
 Once the length of a song is known, and before anything is rendered, the most that its video can take has to be
 free: twice where it is made, once in `DATA_DIR/files`, and 1 GB to spare on both. What uploads on their way may still
@@ -238,8 +251,7 @@ Set an alert on `"level":"error"`, and refund the payment in Stripe's dashboard.
 
 ## Database updates
 
-The database is updated when the service starts. If two copies start together, one does it and the
-other waits.
+The tables are updated when the service starts, also if two copies start together.
 
 The service refuses to start on a database from newer code. So after an update that changed the
 database, going back to the old code means restoring a backup from before it. Fixing the problem in a new
@@ -248,31 +260,26 @@ version is usually better.
 A copy that is still running keeps working while a newer one updates the database, as long as
 migrations only add things. `src/service/migrations.ts` has the rules.
 
-The version that adds signing in is an exception. Stop the old copy first, and wait until it has exited, since
-it may still be finishing a video. An old copy doesn't know that
-accounts can move into another one: credits it returns or adds would go to the closed account, and accounts it
-deletes would keep their passkeys.
-
-Credits that were bought before there was a `purchases` table don't move with an account. None had been sold.
+Versions before Postgres kept everything in `service.sqlite`. Nothing reads that anymore, so accounts start anew.
 
 ## Backup and restore
 
 ```shell
-pnpm backup /backups/$(date +%F)                    # everything in DATA_DIR, except work in progress
+pnpm backup /backups/$(date +%F)                    # the database and DATA_DIR, except work in progress
 pnpm backup /backups/db-$(date +%FT%H%M) --database-only
 ```
 
-It needs `DATA_DIR` and none of the other settings, and so does `pnpm restore`.
+It needs `DATA_DIR`, `DATABASE_URL` if there is one, and none of the other settings. So does `pnpm restore`.
 
-The service can keep running. The folder only gets its final name once the backup is complete and its database
-has been checked. Don't copy `service.sqlite` yourself while the service runs: recent changes are in
-`service.sqlite-wal`, so the copy would miss them.
+With a `DATABASE_URL`, the service can keep running. Otherwise stop it first, or the backup is refused. The folder
+only gets its final name once the backup is complete. The database is a text file in there, `database.jsonl`, that
+can be restored to either kind.
 
 Nothing runs these on its own. Schedule them, copy the result to another machine, and delete old ones. Accounts,
 keys, passkeys and credits are all in the database, and it is small, so back that up often. What was written after the last
 backup is lost.
 
-To restore, stop the service, move the old `DATA_DIR` away and run:
+To restore, stop the service, move the old `DATA_DIR` away, create an empty database if you use a server, and run:
 
 ```shell
 DATA_DIR=/new/data pnpm restore /backups/2027-01-31
@@ -291,8 +298,8 @@ After that:
   added are gone. Someone who saved their account since then can't get into it anymore, and neither to its
   credits. Nobody else can tell whose it is, so back up the database at least every hour once people buy.
 - Accounts, uploads and videos that people deleted since the backup are back, and nothing deletes them
-  again. If the old database can still be read, this lists the accounts:
-  `sqlite3 service.sqlite "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%' AND moved_to IS NULL"`. Don't keep backups for
+  again. If the old database can still be read, back it up too, and this lists the accounts:
+  `grep '"closed:' database.jsonl | grep '"moved_to":null'`. Don't keep backups for
   longer than you need them, since deleted files stay in there too.
 
 `pnpm test:processes` backs up a running service, restores it to an empty folder and starts it there. Still, try

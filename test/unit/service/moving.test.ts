@@ -1,5 +1,3 @@
-import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { hash } from '../../../src/service/service.ts';
 import type { Account } from '../../../src/service/store.ts';
@@ -35,18 +33,16 @@ const render = async (account: Account, spec = PAID_SPEC) =>
 const move = async (from: Account, to: Account) => h.store.moveAccount(from.id, to.id, h.clock.now);
 
 /** Accounts whose credits aren't the sum of their entries. */
-function wrongBooks() {
-  const db = new DatabaseSync(join(h.dir, 'db.sqlite'), { readOnly: true });
+async function wrongBooks() {
   const sum = 'SELECT coalesce(sum(amount), 0) FROM credit_entries WHERE account_id = accounts.id';
-  const rows = db.prepare(`SELECT id FROM accounts WHERE credits - credits_owed != (${sum})`).all();
-  db.close();
-  return rows;
+  const sql = `SELECT id FROM accounts WHERE credits - credits_owed != (${sum})`;
+  return (await h.database.query(sql)).rows;
 }
 
 /** A refund that failed stays that way. */
 const failed = new Set<string>();
 async function cancelAll(account: Account) {
-  for (const { id, status } of await h.store.renders(account.id, -1)) {
+  for (const { id, status } of await h.store.renders(account.id, 1000)) {
     if (status === 'queued') await h.service.deleteVideo(account, id);
   }
 }
@@ -74,7 +70,7 @@ it.each([
   }
   expect(await credits(saved)).toBe(left);
   expect(await credits(before)).toBe(0);
-  expect(wrongBooks()).toEqual([]);
+  expect(await wrongBooks()).toEqual([]);
 });
 
 it('ends with what was paid and not returned, whatever happened before', {
@@ -121,7 +117,7 @@ it('ends with what was paid and not returned, whatever happened before', {
     let total = 0;
     for (const account of all) total += await credits(account);
     const paid = 5 * (payments.length - returned.size);
-    expect({ round, steps, total, wrong: wrongBooks() }).toEqual({
+    expect({ round, steps, total, wrong: await wrongBooks() }).toEqual({
       ...{ round, steps, total: paid, wrong: [] },
     });
   }
@@ -177,9 +173,7 @@ it('takes the session of a closed account for signed out', async () => {
   const token = await h.signIn.start(undefined, 'ip');
   const account = await h.signIn.account(token);
   expect(account).toBeDefined();
-  const db = new DatabaseSync(join(h.dir, 'db.sqlite'));
-  db.prepare("UPDATE accounts SET key_hash = 'closed:' || id WHERE id = ?").run(account?.id ?? '');
-  db.close();
+  await h.database.query("UPDATE accounts SET key_hash = 'closed:' || id");
   expect(await h.signIn.account(token)).toBeUndefined();
   await expect(h.signIn.createKey(token)).rejects.toThrow('not signed in');
 });

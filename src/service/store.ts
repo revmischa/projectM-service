@@ -78,17 +78,34 @@ export interface RenderFailure {
   message: string;
 }
 
-const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
+const ACCOUNT = 'SELECT id, credits, credits_owed AS "creditsOwed" FROM accounts';
+
+/** Of the 3000 rows that a transaction in DSQL can change. */
+const ROWS_AT_ONCE = 1000;
+
+/**
+ * What a transaction locks, see `Store.lock`. An account when it adds something to it, counts what
+ * it has or depends on how to get into it. A network when it counts what came from there.
+ */
+export const lockOf = {
+  account: (id: string) => `account ${id}`,
+  network: (ip: string) => `network ${ip}`,
+  payment: (id: string) => `payment ${id}`,
+  /** What everybody may render, and how many wait. */
+  renders: 'renders',
+};
 
 /** Limits are counted by account and by address, see `limitsFor`. */
 type Whose = { accountId: string } | { ip: string };
 /** A condition, and its values. */
 function whose(by: Whose): [string, ...string[]] {
   if ('accountId' in by) return ['account_id = ?', by.accountId];
-  if (!by.ip.endsWith('/')) return ['ip = ?', by.ip];
-  // Everything that starts with it. The next character after a slash is a zero.
-  return ['ip >= ? AND ip < ?', by.ip, by.ip.replace(/\/$/, '0')];
+  // One that ends in a slash stands for everything that starts with it.
+  return [by.ip.endsWith('/') ? 'area = ?' : 'ip = ?', by.ip];
 }
+
+/** The network around a home, or nothing if only the home counts. */
+const areaOf = (ip: string) => ip.slice(0, ip.indexOf('/') + 1);
 
 /**
  * Queries are here and nowhere else. What reads something and then changes it because of that has to
@@ -108,7 +125,12 @@ export class Store {
 
   /**
    * Everything that is awaited in here belongs to it, also in other methods and classes. Can be
-   * nested: only the outermost one commits. Files and other servers have to wait until after it.
+   * nested: only the outermost one commits. It may run several times, see `Database`, so files,
+   * other servers and logs have to wait until after it.
+   *
+   * Two at once don't see each other. That is noticed if they change the same row, and one of them
+   * runs again. If one only reads what the other changes, or both count something and add to it, they
+   * have to `lock` the same name.
    */
   async transaction<T>(work: () => Promise<T>): Promise<T> {
     if (this.#transaction.getStore()) return work();
@@ -122,10 +144,29 @@ export class Store {
     });
   }
 
+  /**
+   * Of all transactions with the same name at the same time, one gets through and the others run
+   * again. Reading a row with FOR UPDATE would only do in some databases, so this changes one.
+   */
+  async lock(names: string[], now: number): Promise<void> {
+    if (!this.#transaction.getStore()) throw new Error('A lock needs a transaction');
+    // In the same order everywhere, or two could wait for each other.
+    for (const name of [...new Set(names)].sort()) {
+      await this.#run(
+        `INSERT INTO locks (name, taken_at) VALUES (?, ?)
+         ON CONFLICT (name) DO UPDATE SET taken_at = excluded.taken_at`,
+        ...[name, now],
+      );
+    }
+  }
+
   async #query(sql: string, values: Value[]) {
     const transaction = this.#transaction.getStore();
     if (transaction?.isOver) throw new Error('This was not awaited in its transaction');
-    return (transaction?.queries ?? this.#database).query(sql, values);
+    // Postgres numbers its values.
+    let n = 0;
+    const numbered = sql.replace(/\?/g, () => `$${++n}`);
+    return (transaction?.queries ?? this.#database).query(numbered, values);
   }
 
   async #get(sql: string, ...values: Value[]): Promise<Row | undefined> {
@@ -145,6 +186,14 @@ export class Store {
     return Number((await this.#get(`SELECT count(*) AS n FROM ${sql}`, ...values))?.n);
   }
 
+  /** Changes many rows, but not all at once, since DSQL has a limit. */
+  async #inParts(change: string, key: string, where: string, value: number): Promise<void> {
+    const table = change.replace(/^(UPDATE|DELETE FROM) (\w+).*/, '$2');
+    const sql = `${change} WHERE ${key} IN
+      (SELECT ${key} FROM ${table} WHERE ${where} LIMIT ${ROWS_AT_ONCE})`;
+    while ((await this.transaction(() => this.#run(sql, value))) === ROWS_AT_ONCE);
+  }
+
   // Accounts
 
   /** Without a key hash, it can only be used on the website. */
@@ -156,8 +205,8 @@ export class Store {
   }): Promise<void> {
     const { id, keyHash, ip, createdAt } = account;
     await this.#run(
-      'INSERT INTO accounts (id, key_hash, ip, created_at) VALUES (?, ?, ?, ?)',
-      ...[id, keyHash ?? noKey(id), ip, createdAt],
+      'INSERT INTO accounts (id, key_hash, ip, area, created_at) VALUES (?, ?, ?, ?, ?)',
+      ...[id, keyHash ?? noKey(id), ip, areaOf(ip), createdAt],
     );
   }
 
@@ -192,11 +241,11 @@ export class Store {
   /** Limits look back one day, so nothing needs them after that. */
   async forgetAddresses(createdBefore: number): Promise<void> {
     for (const table of ['accounts', 'uploads', 'renders']) {
-      await this.#run(
-        `UPDATE ${table} SET ip = '' WHERE ip != '' AND created_at < ?`,
-        createdBefore,
-      );
+      const isOld = "ip != '' AND created_at < ?";
+      await this.#inParts(`UPDATE ${table} SET ip = '', area = ''`, 'id', isOld, createdBefore);
     }
+    // Some of these are named after an address.
+    await this.#inParts('DELETE FROM locks', 'name', 'taken_at < ?', createdBefore);
   }
 
   async isClosed(id: string): Promise<boolean> {
@@ -217,6 +266,7 @@ export class Store {
    */
   async moveAccount(from: string, to: string, now: number): Promise<void> {
     await this.transaction(async () => {
+      await this.lock([lockOf.account(from), lockOf.account(to)], now);
       const account = await this.account(from);
       const isClosed = (await this.isClosed(from)) || (await this.isClosed(to));
       if (!account || from === to || isClosed || (await this.signIns(from)).length > 0) {
@@ -279,7 +329,10 @@ export class Store {
     return this.transaction(async () => {
       await this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', closedKey(id), id);
       await this.#run('UPDATE accounts SET moved_key_hash = NULL WHERE moved_to = ?', id);
-      await this.#run('UPDATE renders SET idempotency_key = NULL WHERE account_id = ?', id);
+      await this.#run(
+        'UPDATE renders SET idempotency_key = NULL WHERE account_id = ? AND idempotency_key IS NOT NULL',
+        id,
+      );
       for (const table of ['sessions', 'passkeys', 'identities']) {
         await this.#run(`DELETE FROM ${table} WHERE account_id = ?`, id);
       }
@@ -313,7 +366,8 @@ export class Store {
   ): Promise<boolean> {
     return this.transaction(async () => {
       const added = await this.#run(
-        'INSERT OR IGNORE INTO credit_entries (reference, account_id, amount, created_at) VALUES (?, ?, ?, ?)',
+        `INSERT INTO credit_entries (reference, account_id, amount, created_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
         ...[reference, accountId, amount, now],
       );
       if (added === 0) return false;
@@ -325,8 +379,8 @@ export class Store {
         );
       } else {
         await this.#run(
-          `UPDATE accounts SET credits = credits + max(0, ? - credits_owed),
-             credits_owed = max(0, credits_owed - ?) WHERE id = ?`,
+          `UPDATE accounts SET credits = credits + greatest(0, ? - credits_owed),
+             credits_owed = greatest(0, credits_owed - ?) WHERE id = ?`,
           ...[amount, amount, accountId],
         );
       }
@@ -348,7 +402,7 @@ export class Store {
 
   async session(tokenHash: string, now: number): Promise<Session | undefined> {
     return (await this.#get(
-      `SELECT account_id AS accountId, expires_at AS expiresAt, signed_in_at AS signedInAt
+      `SELECT account_id AS "accountId", expires_at AS "expiresAt", signed_in_at AS "signedInAt"
        FROM sessions WHERE token_hash = ? AND expires_at > ?`,
       ...[tokenHash, now],
     )) as Session | undefined;
@@ -375,7 +429,7 @@ export class Store {
   }
 
   async forgetSessions(now: number): Promise<void> {
-    await this.#run('DELETE FROM sessions WHERE expires_at <= ?', now);
+    await this.#inParts('DELETE FROM sessions', 'token_hash', 'expires_at <= ?', now);
   }
 
   async setChallenge(tokenHash: string, challenge: string, expiresAt: number): Promise<void> {
@@ -405,10 +459,10 @@ export class Store {
 
   async signIns(accountId: string): Promise<SignInMethod[]> {
     return (await this.#all(
-      `SELECT id, 'passkey' AS provider, created_at AS createdAt FROM passkeys WHERE account_id = ?
+      `SELECT id, 'passkey' AS provider, created_at AS "createdAt" FROM passkeys WHERE account_id = ?
        UNION ALL
        SELECT provider, provider, created_at FROM identities WHERE account_id = ?
-       ORDER BY createdAt, id`,
+       ORDER BY "createdAt", id`,
       ...[accountId, accountId],
     )) as unknown as SignInMethod[];
   }
@@ -432,9 +486,16 @@ export class Store {
   ): Promise<boolean> {
     return (
       (await this.#run(
-        `INSERT OR IGNORE INTO passkeys (id, account_id, public_key, counter, transports, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        ...[id, accountId, publicKey, counter, JSON.stringify(transports), now],
+        `INSERT INTO passkeys (id, account_id, public_key, counter, transports, created_at)
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+        ...[
+          id,
+          accountId,
+          Buffer.from(publicKey).toString('base64url'),
+          counter,
+          JSON.stringify(transports),
+          now,
+        ],
       )) > 0
     );
   }
@@ -445,7 +506,7 @@ export class Store {
       row && {
         id,
         accountId: String(row.account_id),
-        publicKey: new Uint8Array(row.public_key as Uint8Array),
+        publicKey: new Uint8Array(Buffer.from(String(row.public_key), 'base64url')),
         counter: Number(row.counter),
         transports: JSON.parse(String(row.transports)),
       }
@@ -483,12 +544,17 @@ export class Store {
     now: number,
   ): Promise<boolean> {
     return this.transaction(async () => {
+      await this.lock([lockOf.payment(payment)], now);
       if (!(await this.addCredits(accountId, credits, reference, now))) return false;
       await this.#run(
         'INSERT INTO purchases (payment, account_id, credits, amount) VALUES (?, ?, ?, ?)',
         ...[payment, accountId, credits, amount],
       );
-      // Messages come in any order, so it may have been refunded or disputed already.
+      // Messages come in any order, so it may have been refunded or disputed already. Changing
+      // those keeps `forgetUnknownPayments` from deleting them at the same time.
+      for (const table of ['refunds', 'disputes']) {
+        await this.#run(`UPDATE ${table} SET heard_at = ? WHERE payment = ?`, now, payment);
+      }
       await this.#takeCredits(accountId, await this.#returned(payment), `returned:${payment}`, now);
       return true;
     });
@@ -504,6 +570,7 @@ export class Store {
   ): Promise<boolean> {
     return this.transaction(async () => {
       const { payment } = event;
+      await this.lock([lockOf.payment(payment)], now);
       const before = await this.#returned(payment);
       if (event.type === 'refund') await this.#saveRefund(event, now);
       else await this.#saveDispute(event, now);
@@ -520,19 +587,19 @@ export class Store {
   async #saveRefund(event: PaymentEvent & { type: 'refund' }, now: number): Promise<void> {
     await this.#run(
       `INSERT INTO refunds (id, payment, amount, failed, heard_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET failed = max(failed, excluded.failed)`,
-      ...[event.refund, event.payment, event.amount, Number(event.failed), now],
+       ON CONFLICT (id) DO UPDATE SET failed = refunds.failed OR excluded.failed`,
+      ...[event.refund, event.payment, event.amount, event.failed, now],
     );
   }
 
   /** An older message changes nothing. In the same second, giving back comes after taking. */
   async #saveDispute(event: PaymentEvent & { type: 'dispute' }, now: number): Promise<void> {
-    await this.#run('UPDATE purchases SET disputed = 0 WHERE payment = ?', event.payment);
     await this.#run(
-      `INSERT INTO disputes (id, payment, held, at, heard_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET held = excluded.held, at = excluded.at
-       WHERE excluded.at > at OR (excluded.at = at AND NOT excluded.held)`,
-      ...[event.dispute, event.payment, Number(event.held), event.at, now],
+      `INSERT INTO disputes (id, payment, held, said_at, heard_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET held = excluded.held, said_at = excluded.said_at
+       WHERE excluded.said_at > disputes.said_at
+         OR (excluded.said_at = disputes.said_at AND NOT excluded.held)`,
+      ...[event.dispute, event.payment, event.held, event.at, now],
     );
   }
 
@@ -543,12 +610,12 @@ export class Store {
   async #returned(payment: string): Promise<number> {
     const row = await this.#get(
       `SELECT CASE
-         WHEN disputed OR EXISTS (SELECT 1 FROM disputes WHERE payment = purchases.payment AND held)
+         WHEN EXISTS (SELECT 1 FROM disputes WHERE payment = purchases.payment AND held)
          THEN credits
-         ELSE min(credits, max(refunded, (credits * (
-           SELECT coalesce(sum(refunds.amount), 0) FROM refunds
+         ELSE least(credits, (credits * (
+           SELECT coalesce(sum(refunds.amount), 0)::bigint FROM refunds
            WHERE refunds.payment = purchases.payment AND NOT failed
-         ) + amount - 1) / amount))
+         ) + amount - 1) / amount)
        END AS returned FROM purchases WHERE payment = ?`,
       payment,
     );
@@ -568,8 +635,8 @@ export class Store {
       ...[reference, accountId, -taken, now],
     );
     await this.#run(
-      `UPDATE accounts SET credits = max(0, credits - ?),
-         credits_owed = credits_owed + max(0, ? - credits) WHERE id = ?`,
+      `UPDATE accounts SET credits = greatest(0, credits - ?),
+         credits_owed = credits_owed + greatest(0, ? - credits) WHERE id = ?`,
       ...[taken, taken, accountId],
     );
     return true;
@@ -578,10 +645,8 @@ export class Store {
   /** Most of these belong to other things that are sold with the same Stripe account. */
   async forgetUnknownPayments(heardBefore: number): Promise<void> {
     for (const table of ['refunds', 'disputes']) {
-      await this.#run(
-        `DELETE FROM ${table} WHERE heard_at < ? AND payment NOT IN (SELECT payment FROM purchases)`,
-        heardBefore,
-      );
+      const isUnknown = 'heard_at < ? AND payment NOT IN (SELECT payment FROM purchases)';
+      await this.#inParts(`DELETE FROM ${table}`, 'id', isUnknown, heardBefore);
     }
   }
 
@@ -593,15 +658,15 @@ export class Store {
   }
 
   async forgetCheckouts(createdBefore: number): Promise<void> {
-    await this.#run('DELETE FROM checkouts WHERE created_at < ?', createdBefore);
+    await this.#inParts('DELETE FROM checkouts', 'id', 'created_at < ?', createdBefore);
   }
 
   // Uploads
 
   async createUpload({ id, accountId, ip, createdAt }: Upload & { ip: string }): Promise<void> {
     await this.#run(
-      'INSERT INTO uploads (id, account_id, ip, created_at) VALUES (?, ?, ?, ?)',
-      ...[id, accountId, ip, createdAt],
+      'INSERT INTO uploads (id, account_id, ip, area, created_at) VALUES (?, ?, ?, ?, ?)',
+      ...[id, accountId, ip, areaOf(ip), createdAt],
     );
   }
 
@@ -620,22 +685,23 @@ export class Store {
 
   /**
    * Marks uploads as deleted that are past their time and that nothing in the queue still needs.
-   * Their files have to go after this, so that no new render can take one of them.
+   * Their files have to go after this, so that no new render can take one of them. If there are very
+   * many, the rest waits for the next time.
    */
   async deleteStaleUploads(
     created: { usedBefore: number; unusedBefore: number },
     now: number,
   ): Promise<string[]> {
-    return (
-      await this.#all(
-        `UPDATE uploads SET deleted_at = ? WHERE deleted_at IS NULL AND (
-         (created_at < ? AND NOT EXISTS (
-           SELECT 1 FROM renders WHERE upload_id = uploads.id AND status IN ('queued', 'rendering')))
-         OR (created_at < ? AND NOT EXISTS (SELECT 1 FROM renders WHERE upload_id = uploads.id)))
-       RETURNING id`,
-        ...[now, created.usedBefore, created.unusedBefore],
-      )
-    ).map((row) => String(row.id));
+    const sql = `UPDATE uploads SET deleted_at = ? WHERE id IN (
+         SELECT id FROM uploads WHERE deleted_at IS NULL AND (
+           (created_at < ? AND NOT EXISTS (
+             SELECT 1 FROM renders WHERE upload_id = uploads.id AND status IN ('queued', 'rendering')))
+           OR (created_at < ? AND NOT EXISTS (SELECT 1 FROM renders WHERE upload_id = uploads.id)))
+         LIMIT ${ROWS_AT_ONCE}
+       ) RETURNING id`;
+    const values = [now, created.usedBefore, created.unusedBefore];
+    const rows = await this.transaction(() => this.#all(sql, ...values));
+    return rows.map((row) => String(row.id));
   }
 
   /** Whether a stored file belongs to an upload or a video that hasn't been deleted. */
@@ -663,8 +729,19 @@ export class Store {
   /** Returns the day's total with these. */
   async addSent(day: number, bytes: number): Promise<number> {
     const sql = `INSERT INTO sent (day, bytes) VALUES (?, ?)
-      ON CONFLICT (day) DO UPDATE SET bytes = bytes + excluded.bytes RETURNING bytes`;
+      ON CONFLICT (day) DO UPDATE SET bytes = sent.bytes + excluded.bytes RETURNING bytes`;
     return Number((await this.#get(sql, day, bytes))?.bytes);
+  }
+
+  /**
+   * Called for each new render, since this and deleting the upload change the same row. Returns false
+   * if there is no such upload anymore.
+   */
+  async useUpload(id: string, accountId: string, now: number): Promise<boolean> {
+    const isTheirs = 'id = ? AND account_id = ? AND deleted_at IS NULL';
+    return (
+      (await this.#run(`UPDATE uploads SET used_at = ? WHERE ${isTheirs}`, now, id, accountId)) > 0
+    );
   }
 
   async isUploadInUse(id: string): Promise<boolean> {
@@ -683,12 +760,18 @@ export class Store {
   async createRender(render: NewRender): Promise<void> {
     await this.#run(
       `INSERT INTO renders
-         (id, account_id, upload_id, spec, selection, credits, ip, idempotency_key, request_hash,
-          created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, account_id, upload_id, spec, selection, credits, ip, area, idempotency_key,
+          request_hash, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ...[render.id, render.accountId, render.uploadId],
       ...[JSON.stringify(render.spec), JSON.stringify(render.selection), render.credits],
-      ...[render.ip, render.idempotencyKey, render.requestHash, render.createdAt],
+      ...[
+        render.ip,
+        areaOf(render.ip),
+        render.idempotencyKey,
+        render.requestHash,
+        render.createdAt,
+      ],
     );
   }
 
@@ -708,17 +791,15 @@ export class Store {
     return row && toRender(row);
   }
 
-  /** The hash is null for a render from before it was stored. */
   async renderByIdempotencyKey(
     accountId: string,
     key: string,
-  ): Promise<{ render: Render; requestHash: string | null } | undefined> {
+  ): Promise<{ render: Render; requestHash: string } | undefined> {
     const row = await this.#get(
       'SELECT * FROM renders WHERE account_id = ? AND idempotency_key = ?',
       ...[accountId, key],
     );
-    const hash = row?.request_hash;
-    return row && { render: toRender(row), requestHash: hash == null ? null : String(hash) };
+    return row && { render: toRender(row), requestHash: String(row.request_hash) };
   }
 
   async renders(accountId: string, limit: number): Promise<Render[]> {
@@ -728,6 +809,11 @@ export class Store {
         ...[accountId, limit],
       )
     ).map(toRender);
+  }
+
+  async unfinishedRenders(accountId: string): Promise<Render[]> {
+    const sql = "SELECT * FROM renders WHERE account_id = ? AND status IN ('queued', 'rendering')";
+    return (await this.#all(sql, accountId)).map(toRender);
   }
 
   async activeRenders(accountId: string): Promise<number> {
@@ -759,7 +845,7 @@ export class Store {
     const [isTheirs, ...values] = whose(by);
     return this.#count(
       `renders WHERE ${isTheirs} AND status = 'failed' AND created_at > ?
-         AND json_extract(error, '$.code') NOT IN ('internal', 'canceled', 'busy', 'no_room')`,
+         AND error::jsonb ->> 'code' NOT IN ('internal', 'canceled', 'busy', 'no_room')`,
       ...[...values, since],
     );
   }
@@ -768,7 +854,7 @@ export class Store {
   async rendersWithoutRoom(accountId: string, since: number): Promise<number> {
     return this.#count(
       `renders WHERE account_id = ? AND status = 'failed' AND created_at > ?
-         AND json_extract(error, '$.code') = 'no_room'`,
+         AND error::jsonb ->> 'code' = 'no_room'`,
       ...[accountId, since],
     );
   }
@@ -810,7 +896,7 @@ export class Store {
     return this.#count(
       `renders WHERE status = 'queued'
          AND ((credits > 0) > ? OR ((credits > 0) = ? AND created_at < ?))`,
-      ...[Number(credits > 0), Number(credits > 0), createdAt],
+      ...[credits > 0, credits > 0, createdAt],
     );
   }
 
@@ -825,30 +911,38 @@ export class Store {
 
   /**
    * Hands the next render to a worker, paid ones first. It belongs to that worker
-   * until the lease runs out, and only the owner can change it.
+   * until the lease runs out, and only the owner can change it. With
+   * `aloneAt`, there is none if any worker is rendering at that time.
    */
-  async claimRender(owner: string, leaseUntil: number): Promise<Render | undefined> {
-    // Looking first keeps an idle worker from taking the write lock all the time.
+  async claimRender(
+    owner: string,
+    leaseUntil: number,
+    { aloneAt }: { aloneAt?: number | undefined } = {},
+  ): Promise<Render | undefined> {
+    // Looking first keeps an idle worker from changing something all the time.
     if ((await this.queuedRenders()) === 0) return undefined;
-    const row = await this.#get(
-      `UPDATE renders SET status = 'rendering', attempts = attempts + 1, owner = ?, lease_until = ?
-       WHERE id = (
-         SELECT id FROM renders WHERE status = 'queued'
-         ORDER BY credits > 0 DESC, created_at, id LIMIT 1
-       ) RETURNING *`,
-      ...[owner, leaseUntil],
-    );
-    return row && toRender(row);
+    // Two that take the same one change the same row.
+    return this.transaction(async () => {
+      if (aloneAt !== undefined) {
+        await this.lock([lockOf.renders], aloneAt);
+        if ((await this.activeOwners(aloneAt)).length > 0) return undefined;
+      }
+      const row = await this.#get(
+        `UPDATE renders SET status = 'rendering', attempts = attempts + 1, owner = ?,
+           lease_until = ?
+         WHERE id = (
+           SELECT id FROM renders WHERE status = 'queued'
+           ORDER BY credits > 0 DESC, created_at, id LIMIT 1
+         ) RETURNING *`,
+        ...[owner, leaseUntil],
+      );
+      return row && toRender(row);
+    });
   }
 
   /** Changes a render if the owner still has it, and returns whether it did. */
-  async #updateOwned(
-    id: string,
-    owner: string | null,
-    set: string,
-    ...values: Value[]
-  ): Promise<boolean> {
-    const sql = `UPDATE renders SET ${set} WHERE id = ? AND owner IS ? AND status = 'rendering'`;
+  async #updateOwned(id: string, owner: string, set: string, ...values: Value[]): Promise<boolean> {
+    const sql = `UPDATE renders SET ${set} WHERE id = ? AND owner = ? AND status = 'rendering'`;
     return (await this.#run(sql, ...values, id, owner)) > 0;
   }
 
@@ -884,7 +978,8 @@ export class Store {
 
   /** What the videos that are still there take, of everybody or of one account. */
   async storedBytes(accountId?: string): Promise<number> {
-    const sql = 'SELECT coalesce(sum(bytes), 0) AS bytes FROM renders WHERE expires_at IS NOT NULL';
+    const sql =
+      'SELECT coalesce(sum(bytes), 0)::bigint AS bytes FROM renders WHERE expires_at IS NOT NULL';
     const row = accountId
       ? await this.#get(`${sql} AND account_id = ?`, accountId)
       : await this.#get(sql);
@@ -903,7 +998,7 @@ export class Store {
   /** Marks it failed and gives the credits back. */
   async failRender(
     render: Render,
-    owner: string | null,
+    owner: string,
     error: RenderFailure,
     now: number,
   ): Promise<boolean> {
@@ -933,7 +1028,7 @@ export class Store {
   /** Puts it back in the queue. An attempt that was only interrupted doesn't count. */
   async requeueRender(
     id: string,
-    owner: string | null,
+    owner: string,
     { countAttempt }: { countAttempt: boolean },
   ): Promise<boolean> {
     const attempts = countAttempt ? 'attempts' : 'attempts - 1';
@@ -949,19 +1044,15 @@ export class Store {
     maxAttempts: number,
     error: RenderFailure,
   ): Promise<Render[]> {
-    // The version before leases doesn't set one, or an owner.
     const abandoned = async () =>
-      this.#all(
-        `SELECT * FROM renders WHERE status = 'rendering' AND coalesce(lease_until, 0) < ?`,
-        now,
-      );
+      this.#all(`SELECT * FROM renders WHERE status = 'rendering' AND lease_until < ?`, now);
     if ((await abandoned()).length === 0) return [];
     // Again under the lock, since another worker may be doing the same.
     return this.transaction(async () => {
       const released: Render[] = [];
       for (const row of await abandoned()) {
         const render = toRender(row);
-        const owner = row.owner === null ? null : String(row.owner);
+        const owner = String(row.owner);
         if (render.attempts >= maxAttempts) await this.failRender(render, owner, error, now);
         else await this.requeueRender(render.id, owner, { countAttempt: true });
         released.push(render);

@@ -129,7 +129,7 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     }
     return inTurn(async () => {
       if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
-      const { job, tookOver = false } = await queue.claim(owner);
+      const { job, tookOver = false } = await queue.claim(owner, { alone: true });
       if (job) current = { id: job.id, since: now(), tries: new Set() };
       return c.json({ job: job ? toJob(job) : null, tookOver });
     });

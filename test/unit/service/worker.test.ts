@@ -1,7 +1,6 @@
 import { once } from 'node:events';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
 import { SandboxBrokenError } from '../../../src/render/sandbox.ts';
@@ -177,17 +176,6 @@ describe('a render whose worker died', () => {
     expect(await h.store.renewLease(renderId, 'slow', 1)).toBe(false);
     expect(await fresh(renderId)).toEqual(done);
     expect(await credits()).toBe(2);
-  });
-});
-
-describe('a render without a lease', () => {
-  it('is taken over, since a version before leases may have left it', async () => {
-    const renderId = await start(PAID_SPEC);
-    const db = new DatabaseSync(join(h.dir, 'db.sqlite'));
-    db.exec("UPDATE renders SET status = 'rendering', attempts = 1");
-    db.close();
-    await h.worker.runOnce();
-    expect(await fresh(renderId)).toMatchObject({ status: 'done', attempts: 2 });
   });
 });
 

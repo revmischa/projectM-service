@@ -11,7 +11,7 @@ import {
 import { ServiceError } from './errors.ts';
 import type { OpenIdProvider, OpenIdRequest } from './openid.ts';
 import { hash, newApiKey, type RenderService } from './service.ts';
-import type { Account, SignInMethod, Store } from './store.ts';
+import { type Account, lockOf, type SignInMethod, type Store } from './store.ts';
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -120,6 +120,7 @@ export class SignIn {
         all[i] !== undefined && Boolean(keys[i]?.startsWith(`${SCRIPT_KEY}_`));
       const accounts = all.filter((_, i) => !isForScripts(i));
       const known = [...new Set(accounts.filter((id) => id !== undefined))];
+      await this.#lock(...known);
       const saved = new Set<string>();
       for (const id of known) {
         if ((await this.#store.signIns(id)).length > 0) saved.add(id);
@@ -191,6 +192,7 @@ export class SignIn {
     await this.#store.transaction(async () => {
       await this.checkConfirmed(token);
       const account = await this.#need(token);
+      await this.#lock(account.id);
       const signIns = await this.signIns(account);
       if (!signIns.some((signIn) => signIn.provider === provider && signIn.id === id)) {
         throw new ServiceError('not_found', 'There is no such way to sign in');
@@ -238,6 +240,7 @@ export class SignIn {
     const { id, publicKey, counter } = registrationInfo.credential;
     const transports = response.response.transports ?? [];
     return this.#store.transaction(async () => {
+      await this.#lock(accountId);
       // Something else may have happened to the account while this was checked.
       if ((await this.#need(token)).id !== accountId) this.#failed('another account');
       await this.checkConfirmed(token);
@@ -342,6 +345,7 @@ export class SignIn {
         await this.checkConfirmed(token);
       }
       const id = current?.id ?? (await this.#service.createWebAccount(ip)).id;
+      await this.#lock(id);
       await this.#endOthersOnFirstSave(id);
       await this.#store.addIdentity(google.name, subject, id, this.#now());
       return this.#open(token, id, { signedIn: true });
@@ -357,6 +361,7 @@ export class SignIn {
   async createKey(token: string | undefined, { replace = false } = {}): Promise<string> {
     return this.#store.transaction(async () => {
       const account = await this.#need(token);
+      await this.#lock(account.id);
       if ((await this.hasKey(account)) && !replace) {
         throw new ServiceError('conflict', 'There is a key already. Revoke that one first');
       }
@@ -372,6 +377,7 @@ export class SignIn {
   async revokeKey(token: string | undefined): Promise<void> {
     await this.#store.transaction(async () => {
       const account = await this.#need(token);
+      await this.#lock(account.id);
       await this.#store.setKey(account.id, null);
       if ((await this.signIns(account)).length === 0) {
         await this.#store.deleteSessions(account.id, { except: hash(token ?? '') });
@@ -383,6 +389,11 @@ export class SignIn {
   async #endOthersOnFirstSave(accountId: string): Promise<void> {
     if ((await this.#store.signIns(accountId)).length > 0) return;
     await this.#store.deleteSessions(accountId);
+  }
+
+  /** Before going by the ways into an account, or adding a session to it. */
+  async #lock(...accountIds: string[]): Promise<void> {
+    await this.#store.lock(accountIds.map(lockOf.account), this.#now());
   }
 
   async #need(token: string | undefined): Promise<Account> {
@@ -413,8 +424,9 @@ export class SignIn {
 
   /** After someone has proved whose account it is. What this browser has so far comes along. */
   async #enter(token: string | undefined, accountId: string): Promise<string> {
-    if (await this.#store.isClosed(accountId)) this.#failed('the account is closed');
     const current = await this.account(token);
+    await this.#lock(accountId, ...(current ? [current.id] : []));
+    if (await this.#store.isClosed(accountId)) this.#failed('the account is closed');
     if (current && current.id !== accountId && (await this.signIns(current)).length === 0) {
       await this.#store.moveAccount(current.id, accountId, this.#now());
     }

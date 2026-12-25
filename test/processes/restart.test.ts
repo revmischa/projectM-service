@@ -1,30 +1,42 @@
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { client, killServices, startService } from './client.ts';
+import pg from 'pg';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { startPostgres } from '../postgres.ts';
+import { client, killServices, startService as startProcess } from './client.ts';
+
+let postgres: Awaited<ReturnType<typeof startPostgres>>;
+beforeAll(async () => {
+  postgres = await startPostgres();
+});
+afterAll(() => postgres?.stop());
 
 let dir: string;
+let url: string;
+/** For what the API doesn't show, and to get in the way of the service. */
+let database: pg.Client;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'processes-'));
+  url = await postgres.createDatabase();
+  database = new pg.Client(url);
+  await database.connect();
 });
 afterEach(async () => {
   await killServices();
+  await database.end();
   await rm(dir, { recursive: true, force: true });
 });
 
 const patient = { timeout: 20_000 };
 
-/** Reads around the service, for what the API doesn't show. */
-function attempts(id: string) {
-  const db = new DatabaseSync(join(dir, 'service.sqlite'), { readOnly: true });
-  try {
-    return db.prepare('SELECT status, attempts FROM renders WHERE id = ?').get(id);
-  } finally {
-    db.close();
-  }
+const startService = (dataDir: string, env: NodeJS.ProcessEnv = {}) =>
+  startProcess(dataDir, { DATABASE_URL: url, ...env });
+
+async function attempts(id: string) {
+  const sql = 'SELECT status, attempts::int FROM renders WHERE id = $1';
+  return (await database.query(sql, [id])).rows[0];
 }
 
 /** One service with a 4K video under way. */
@@ -54,7 +66,7 @@ describe('two copies during a deploy', () => {
     expect(await old.stop('SIGTERM')).toBe(0);
     user.service = next;
     await expect.poll(async () => (await user.video(id)).status, patient).toBe('done');
-    expect(attempts(id)).toEqual({ status: 'done', attempts: 1 });
+    expect(await attempts(id)).toEqual({ status: 'done', attempts: 1 });
     expect(await user.credits()).toBe(2);
   });
 
@@ -83,7 +95,7 @@ describe('a restart', () => {
       const started = Date.now();
       expect(await service.stop('SIGTERM')).toBe(0);
       expect(Date.now() - started).toBeLessThan(5000);
-      expect(attempts(id)).toEqual({ status: 'queued', attempts: 0 });
+      expect(await attempts(id)).toEqual({ status: 'queued', attempts: 0 });
       expect(await readdir(join(dir, 'work'))).toEqual([]);
       const last = i === 2;
       service = await startService(dir, { RENDER_MS: last ? '0' : '30000' });
@@ -98,7 +110,7 @@ describe('a restart', () => {
     const { service, user, id } = await rendering({ RENDER_MS: '30000' });
     await service.stop('SIGKILL');
     const [owner] = await readdir(join(dir, 'work'));
-    expect(attempts(id)).toEqual({ status: 'rendering', attempts: 1 });
+    expect(await attempts(id)).toEqual({ status: 'rendering', attempts: 1 });
     user.service = await startService(dir);
     await expect.poll(async () => (await user.video(id)).status, patient).toBe('done');
     expect(user.service.logged('killed containers')).toBe(1);
@@ -108,15 +120,32 @@ describe('a restart', () => {
   });
 });
 
+describe('the database in DATA_DIR', () => {
+  it('survives a kill, and goes to the next copy once the first one stops', async () => {
+    const builtIn = { DATABASE_URL: '' };
+    const { service, user, id } = await rendering({ ...builtIn, RENDER_MS: '30000' });
+    await service.stop('SIGKILL');
+    const second = await startService(dir, builtIn);
+    user.service = second;
+    await expect.poll(async () => (await user.video(id)).status, patient).toBe('done');
+    const third = startService(dir, builtIn);
+    await sleep(1000);
+    expect((await user.video(id)).status).toBe('done');
+    expect(await second.stop('SIGTERM')).toBe(0);
+    user.service = await third;
+    expect((await user.video(id)).status).toBe('done');
+    expect(await user.credits()).toBe(2);
+  });
+});
+
 describe('a locked database', () => {
   it('delays the worker but does not end it or lose its work', async () => {
     const { service, user, id } = await rendering({ RENDER_MS: '1500' });
-    const db = new DatabaseSync(join(dir, 'service.sqlite'));
     // Longer than one write waits, and long enough for the render to end meanwhile.
-    db.exec('BEGIN IMMEDIATE');
+    await database.query('BEGIN');
+    await database.query('LOCK TABLE renders');
     await sleep(9000);
-    db.exec('COMMIT');
-    db.close();
+    await database.query('COMMIT');
     await expect.poll(async () => (await user.video(id)).status, patient).toBe('done');
     expect(service.logged('rendering')).toBe(1);
     expect(service.child.exitCode).toBeNull();
@@ -139,12 +168,14 @@ describe('/health', () => {
     await expect.poll(async () => (await health()).status, patient).toBe(200);
     expect((await health()).body).toMatchObject({ ok: true, commit: 'abc123' });
     await user.signUp();
-    const db = new DatabaseSync(join(dir, 'service.sqlite'));
-    db.exec("CREATE TRIGGER broken BEFORE UPDATE ON renders BEGIN SELECT raise(ABORT, 'no'); END");
+    await database.query(`CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql
+      AS $$ BEGIN RAISE 'no'; END $$`);
+    await database.query(
+      'CREATE TRIGGER broken BEFORE UPDATE ON renders FOR EACH ROW EXECUTE FUNCTION fail()',
+    );
     const id = await user.render();
     await expect.poll(async () => (await health()).status, patient).toBe(503);
-    db.exec('DROP TRIGGER broken');
-    db.close();
+    await database.query('DROP TRIGGER broken ON renders');
     await expect.poll(async () => (await user.video(id)).status, patient).toBe('done');
     expect((await health()).status).toBe(200);
   });
