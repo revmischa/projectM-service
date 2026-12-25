@@ -157,6 +157,9 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   CloudFront for 15 minutes. Only the day's total is shared between copies of the service. The page loads the start of
   each video when it is near, which would count too, so it should wait until someone presses play. And its Download
   button needs a link that says `attachment`, or browsers open a video from another host and don't save it.
+  Before launch: first copies need a limit per address too, since opening a link is all it takes to count a whole video,
+  and the day's limit needs room for one more video. Try one of more than 15 minutes in Chrome, Safari and Firefox, as
+  its second link ends before the video does.
 - **Downloads** go through CloudFront, never straight from S3, where a GB costs $0.09 after the first 100 GB a
   month. Only the worker reads songs there directly, a few MB each.
 - **To try early** on the test stage: a request with a key, one with a body, a webhook from Stripe, an MCP call, and one

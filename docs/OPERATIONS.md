@@ -160,6 +160,10 @@ whole video and then sends the visitor on to a link that works for 15 minutes. A
 video in that time are one download, also if only a part of it is played. Someone could use the second link more often
 in those 15 minutes, and that isn't counted.
 
+**A public service with a bucket needs its CloudFront distribution on the flat-rate plan.** There, more traffic costs
+nothing extra. Without the plan, it is charged by the GB with no upper limit, see [Hosting](HOSTING.md). The service
+can't tell which one it is. The `dev` stage never has the plan, so don't open the service to the public there.
+
 Start with a new database. The service doesn't move files, so songs and videos from before would be missing.
 
 ## Signing in with Google
