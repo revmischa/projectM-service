@@ -344,6 +344,40 @@ it('shows how far a video is, and says when it is done', async () => {
   expect(await page.title()).not.toContain('Done');
 });
 
+it.each(['is missing', 'does not play'])('plays a sample in H.264 if HEVC %s', async (what) => {
+  const dir = join(h.dir, 'samples');
+  await mkdir(dir);
+  const samples = [{ id: 'a', title: 'Song a', video: 'a-1', presets: [] }];
+  await writeFile(join(dir, 'index.json'), JSON.stringify({ by: { name: 'A Band' }, samples }));
+  const list = (codec: string, name: string) =>
+    `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="${codec}"\n${name}-720.m3u8\n`;
+  await writeFile(join(dir, 'a-1.m3u8'), list('avc1.64001f', 'a-1'));
+  if (what === 'does not play') {
+    const video = 'a-1-hevc-720.mp4';
+    const one = `#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI="${video}"\n#EXTINF:4,\n${video}\n`;
+    await writeFile(join(dir, 'a-1-hevc.m3u8'), list('hvc1.1.6.L93.B0', 'a-1-hevc'));
+    await writeFile(join(dir, 'a-1-hevc-720.m3u8'), `${one}#EXT-X-ENDLIST\n`);
+    await writeFile(join(dir, video), 'not a video');
+  }
+  const other = await browser.newPage();
+  // Says that it plays HEVC, which it doesn't.
+  await other.addInitScript(`
+    const isSupported = MediaSource.isTypeSupported.bind(MediaSource);
+    MediaSource.isTypeSupported = (type) => type.includes('hvc1') || isSupported(type);
+    const info = { supported: true, smooth: true, powerEfficient: true, configuration: {} };
+    navigator.mediaCapabilities.decodingInfo = async () => info;
+  `);
+  const asked: string[] = [];
+  other.on('request', (request) => asked.push(new URL(request.url()).pathname));
+  await other.goto(url);
+  await other.getByRole('button', { name: 'Song a', exact: true }).click();
+  await expect.poll(() => asked).toContain('/samples/a-1.m3u8');
+  expect(asked.indexOf('/samples/a-1-hevc.m3u8')).toBeLessThan(asked.indexOf('/samples/a-1.m3u8'));
+  expect(asked).toContain('/samples/a-1-hevc.m3u8');
+  expect(asked.includes('/samples/a-1-hevc-720.mp4')).toBe(what === 'does not play');
+  await other.close();
+});
+
 it('shows samples and nothing to upload before it opens', async () => {
   const dir = join(h.dir, 'samples');
   await mkdir(dir);
