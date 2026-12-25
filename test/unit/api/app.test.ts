@@ -311,6 +311,21 @@ describe('API', () => {
     }
   });
 
+  it('keeps most of the daily downloads for videos', async () => {
+    start(100);
+    const { body } = await call('POST', '/v1/renders', { uploadId: await upload() });
+    await h.worker.runOnce();
+    const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;
+    await mkdir(join(h.dir, 'samples'));
+    await writeFile(join(h.dir, 'samples/a.mp4'), '0123456789');
+    const sample = async () => (await app.request('/samples/a.mp4')).text();
+    expect([await sample(), await sample()]).toEqual(['0123456789', '0123456789']);
+    expect(await sample()).toContain('busy');
+    expect(await (await app.request(videoUrl)).text()).toBe('video of song');
+    h.clock.now += DAY;
+    expect(await sample()).toBe('0123456789');
+  });
+
   it('searches presets', async () => {
     const { body } = await call('GET', '/v1/presets?category=A,B&search=p1&limit=2&offset=1');
     expect(body.total).toBe(11);

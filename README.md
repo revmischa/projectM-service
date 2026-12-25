@@ -90,7 +90,7 @@ set these as well when it runs on a public address:
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
   came out black fails and is refunded.
 - `MAX_DOWNLOAD_GB_PER_DAY` limits everyone's downloads together. A single video can be downloaded 10
-  times a day.
+  times a day. The samples get at most a fifth of the total.
 
 Uploads are refused when less than 5 GB of disk is free. One that no video is made from is deleted after
 two hours, the others after three days.
@@ -132,7 +132,8 @@ if one of them is in `presets/removed.json`.
 
 People without a song at hand can try one of ours, and watch what came out of it. `pnpm samples list.json`
 makes those from songs and finished videos and puts them in `data/samples`, which isn't in this repository.
-Without that folder the page leaves them out. The list looks like this:
+Without that folder the page leaves them out. You need the rights to publish and hand out these songs: anyone
+can download them, and make videos from them. The list looks like this:
 
 ```json
 {

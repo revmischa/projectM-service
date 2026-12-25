@@ -13,6 +13,8 @@ const missing = () => new ServiceError('not_found', 'No such file');
 
 /** How often a video can be downloaded in full each day. Playing parts of it counts as parts. */
 export const COPIES_PER_DAY = 10;
+/** Samples need no account, so without a limit of their own they could use up everyone's downloads. */
+const SAMPLES_SHARE = 0.2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface FileOptions {
@@ -32,45 +34,62 @@ const SAMPLE_TYPES: Record<string, string> = {
   jpg: 'image/jpeg',
 };
 
+interface Limits {
+  /** All files together. */
+  maxBytes?: number | undefined;
+  /** How often each file can be sent in full. */
+  copies?: number;
+  /** What this is a part of, and counts toward as well. */
+  within?: Downloads;
+}
+
 /** Counts what is sent, for each file and in total. Starts again every day and on a restart. */
 class Downloads {
-  readonly #maxBytes: number;
+  readonly #limits: Limits;
   #day = 0;
   #total = 0;
   #byKey = new Map<string, number>();
 
-  constructor(maxBytes = Number.POSITIVE_INFINITY) {
-    this.#maxBytes = maxBytes;
+  constructor(limits: Limits) {
+    this.#limits = limits;
   }
 
   /** Throws if this file, or everyone together, is at the limit. */
-  check(key: string, size: number, now: number, copies = COPIES_PER_DAY): void {
+  check(key: string, size: number, now: number): void {
+    const { maxBytes, copies, within } = this.#limits;
+    within?.check(key, size, now);
     const day = Math.floor(now / DAY_MS);
     if (day !== this.#day) {
       this.#day = day;
       this.#total = 0;
       this.#byKey.clear();
     }
-    if (this.#total >= this.#maxBytes) {
+    if (maxBytes !== undefined && this.#total >= maxBytes) {
       throw new ServiceError('busy', 'We have sent all we can today. Try again tomorrow');
     }
-    if ((this.#byKey.get(key) ?? 0) >= size * copies) {
-      const message = `A video can be downloaded ${COPIES_PER_DAY} times a day. Try again tomorrow`;
+    if (copies !== undefined && (this.#byKey.get(key) ?? 0) >= size * copies) {
+      const message = `A video can be downloaded ${copies} times a day. Try again tomorrow`;
       throw new ServiceError('rate_limited', message);
     }
   }
 
+  #add(key: string, bytes: number): void {
+    const { within } = this.#limits;
+    if (within) within.#add(key, bytes);
+    this.#total += bytes;
+    this.#byKey.set(key, (this.#byKey.get(key) ?? 0) + bytes);
+  }
+
   /** Counts as the data goes out, so downloads at the same moment share the limit. */
-  counter(key: string, size: number, now: () => number, copies = COPIES_PER_DAY): Transform {
+  counter(key: string, size: number, now: () => number): Transform {
     return new Transform({
       transform: (chunk: Buffer, _encoding, done) => {
         try {
-          this.check(key, size, now(), copies);
+          this.check(key, size, now());
         } catch (error) {
           return done(error as Error);
         }
-        this.#total += chunk.length;
-        this.#byKey.set(key, (this.#byKey.get(key) ?? 0) + chunk.length);
+        this.#add(key, chunk.length);
         done(null, chunk);
       },
     });
@@ -80,14 +99,20 @@ class Downloads {
 /** Stands in for a bucket's signed URLs when files are on the local disk. */
 export function fileRoutes(storage: LocalStorage, options: FileOptions) {
   const now = options.now ?? Date.now;
-  const downloads = new Downloads(options.maxBytesPerDay);
+  const maxBytes = options.maxBytesPerDay;
+  const everything = new Downloads({ maxBytes });
+  const videos = new Downloads({ copies: COPIES_PER_DAY, within: everything });
+  const samples = new Downloads({
+    maxBytes: maxBytes && maxBytes * SAMPLES_SHARE,
+    within: everything,
+  });
   /** Counts a file on its way out. Asking for its size alone is free. */
-  const counted = (method: string, key: string, copies?: number) =>
+  const counted = (method: string, downloads: Downloads, key: string) =>
     method === 'HEAD'
       ? undefined
       : (size: number) => {
-          downloads.check(key, size, now(), copies);
-          return downloads.counter(key, size, now, copies);
+          downloads.check(key, size, now());
+          return downloads.counter(key, size, now);
         };
   return new Hono()
     .get('/samples/:name{[\\w-]+\\.(json|mp3|mp4|jpg)}', async (c) => {
@@ -99,7 +124,7 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
       }
       const type = SAMPLE_TYPES[name.split('.')[1] ?? ''] ?? '';
       const headers = { 'cache-control': 'public, max-age=3600' };
-      const through = counted(c.req.method, `samples/${name}`, Number.POSITIVE_INFINITY);
+      const through = counted(c.req.method, samples, name);
       return sendFile(path, type, c.req.header('range'), headers, through);
     })
     .put('/files/*', async (c) => {
@@ -125,7 +150,7 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
         'cache-control': 'private, max-age=3600',
         'content-disposition': `inline; filename="${extra}"`,
       };
-      const through = counted(c.req.method, key);
+      const through = counted(c.req.method, videos, key);
       return sendFile(storage.path(key), 'video/mp4', c.req.header('range'), headers, through);
     });
 }

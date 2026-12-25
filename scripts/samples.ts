@@ -1,5 +1,6 @@
 // Puts songs and finished videos on the website, for people without a song at hand.
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { rmSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { loadCatalog } from '../src/presets/pack.ts';
@@ -10,6 +11,8 @@ if (!listFile) {
   console.error('Usage: pnpm samples <list.json> [folder, default data/samples]');
   process.exit(2);
 }
+
+const FILE_TYPES = ['.mp3', '.mp4', '.jpg'];
 
 const listSchema = z.strictObject({
   by: z.strictObject({ name: z.string(), url: z.url({ protocol: /^https$/ }).optional() }),
@@ -29,16 +32,37 @@ const listSchema = z.strictObject({
   ),
 });
 const { by, samples } = listSchema.parse(JSON.parse(await readFile(listFile, 'utf8')));
+const out = resolve(outDir);
+
+/** The old samples get deleted in the end, so nothing else may be in their folder. */
+async function checkReplaceable() {
+  const files = await readdir(out).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  if (files.length === 0) return;
+  const oldSchema = z.object({ by: z.object({}), samples: z.array(z.object({ id: z.string() })) });
+  const index = await readFile(join(out, 'index.json'), 'utf8').catch(() => 'null');
+  const old = oldSchema.safeParse(JSON.parse(index)).data?.samples;
+  const ours = new Set([
+    'index.json',
+    ...(old ?? []).flatMap(({ id }) => FILE_TYPES.map((t) => id + t)),
+  ]);
+  const other = old ? files.find((file) => !ours.has(file)) : files[0];
+  if (other) throw new Error(`${out} has other files in it, such as ${other}. Pick another folder`);
+}
+await checkReplaceable();
+
 const catalog = await loadCatalog('data/presets/index.json', [
   'presets/removed.json',
   'presets/screened-out.json',
 ]);
 const sandbox = new DockerSandbox({ image: 'projectm-renderer', cpus: 8 });
 const from = dirname(resolve(listFile));
-const out = resolve(outDir);
-const work = `${out}.new`;
-await rm(work, { recursive: true, force: true });
-await mkdir(work, { recursive: true });
+await mkdir(dirname(out), { recursive: true });
+const work = await mkdtemp(`${out}.`);
+// Nothing is left of it if this fails halfway.
+process.on('exit', () => rmSync(work, { recursive: true, force: true }));
 
 async function ffmpeg(...args: string[]) {
   const { exitCode, stderr } = await sandbox.run({
@@ -74,5 +98,6 @@ for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of
 
 await writeFile(join(work, 'index.json'), `${JSON.stringify({ by, samples: list }, null, 2)}\n`);
 // The old ones stay up until the new ones are done.
+await checkReplaceable();
 await rm(out, { recursive: true, force: true });
 await rename(work, out);
