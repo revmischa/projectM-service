@@ -215,8 +215,10 @@ The service writes [its log](OPERATIONS.md#logs) already. Sending the worker's a
   come from that.
 - **Visits**: the free plan has no access logs. CloudFront's totals of requests, bytes and errors have to do at first.
 
-There are two stages, one to try things on and the real one, and they share nothing. Migrations run on the first one before
-the other. What Alchemy knows about them is kept in AWS, not here or on one computer, and holds no readable secrets.
+There are two stages, one to try things on and the real one, and they share only the
+[bucket with the files](HOSTING.md#one-bucket-for-both). Migrations run on the first one before
+the other. What Alchemy knows about the real one is kept in AWS, encrypted. For the other it is on the computer that deploys
+it, until the API brings secrets there.
 The database can keep a week of its past, for cents, which has to be switched on. A copy goes to S3 every night, as a second way.
 Going back also loses the purchases and credits since then, a minute's worth or up to a day's, so afterwards the
 service goes through Stripe's events for that time. Restoring from both has to have worked once before credits cost money.

@@ -1,8 +1,16 @@
 import { z } from 'zod';
 
+const account = z.string().regex(/^\d{12}$/, 'the 12 digits of the account');
+
 const settingsSchema = z.object({
-  SITE_AWS_ACCOUNT_ID: z.string().regex(/^\d{12}$/, 'the 12 digits of the account'),
+  SITE_AWS_ACCOUNT_ID: account,
   SITE_AWS_REGION: z.string().regex(/^[a-z]{2}(?:-[a-z]+)+-\d$/, 'a region like us-west-2'),
+  /** Where `prod` is, and with it the files of both stages. The same account if it isn't set. */
+  SITE_PROD_ACCOUNT_ID: account.optional(),
+  /** Where `dev` is, for the policy of the bucket. The same account if it isn't set. */
+  SITE_DEV_ACCOUNT_ID: account.optional(),
+  /** For `dev`: a folder that stays, for what Alchemy knows about it. */
+  SITE_STATE_DIR: z.string().startsWith('/', 'the full path of a folder').optional(),
   SITE_ALERT_EMAIL: z.email('the address for alerts about spending'),
 });
 export type Settings = z.infer<typeof settingsSchema>;

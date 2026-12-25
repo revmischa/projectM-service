@@ -123,7 +123,7 @@ export class Bucket implements Files {
     });
   }
 
-  /** The files never change, so CloudFront can keep them. */
+  /** The files never change, so CloudFront can keep them, and none is ever replaced. */
   async send(folder: string): Promise<void> {
     const from = join(this.#from, folder);
     const names = await this.names(folder);
@@ -132,7 +132,7 @@ export class Bucket implements Files {
       await must(
         [
           ...['aws', 's3', 'cp', from, this.#url(folder), '--recursive', '--only-show-errors'],
-          ...['--exclude', '*', '--include', `*.${ending}`],
+          ...['--no-overwrite', '--exclude', '*', '--include', `*.${ending}`],
           ...['--content-type', contentType(`.${ending}`)],
           ...['--cache-control', 'public, max-age=31536000, immutable'],
         ],
