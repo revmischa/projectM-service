@@ -19,9 +19,7 @@ const checkout = `- \`POST /v1/checkout\` returns a page where a person can buy 
 const notForSale =
   '- Credits are not for sale at the moment. `GET /v1/account` says how many you have.';
 
-export const llmsTxt = ({
-  creditsForSale,
-}: Pick<RenderService, 'creditsForSale'>) => `# projectM service
+export const llmsTxt = ({ creditsForSale }: Pick<RenderService, 'creditsForSale'>) => `# Trackmelt
 
 > Turns an audio file into a projectM (Milkdrop) music visualization video, as MP4.
 

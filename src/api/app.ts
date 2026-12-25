@@ -392,7 +392,7 @@ export function createApp(options: AppOptions) {
   app.doc31('/openapi.json', {
     openapi: '3.1.0',
     info: {
-      title: 'projectM service',
+      title: 'Trackmelt',
       version: '1',
       description: 'Turns an audio file into a projectM music visualization video.',
     },
