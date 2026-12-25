@@ -481,7 +481,7 @@ async function submit() {
       throw new Error(`${file.name} can not be read anymore. Choose it again`);
     });
     if (!uploaded || !isSame(uploaded.print, print)) {
-      const { id, url } = await call('POST', '/v1/uploads');
+      const { id, url } = await call('POST', '/v1/uploads', { bytes: file.size });
       await put(url, file, (share) => {
         button.textContent = `Uploading, ${Math.round(share * 100)}%`;
       });

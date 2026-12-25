@@ -38,7 +38,8 @@ async function run({ argv, mounts, signal, owner }: SandboxCommand) {
     const frames = Array.from({ length: 30 }, (_, i) => Buffer.alloc(64 * 36, 20 + i * 7));
     return answer(Buffer.concat(frames));
   }
-  await writeFile(join(output, 'audio.wav'), 'sound');
+  // The commands that only print something get no folder.
+  if (output) await writeFile(join(output, 'audio.wav'), 'sound');
   return answer();
 }
 

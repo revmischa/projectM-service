@@ -129,7 +129,7 @@ it('refuses requests that came in before the account was moved', async () => {
   const { uploadId } = await render(before, FREE_SPEC);
   await move(before, saved);
   const closed = { code: 'conflict' };
-  await expect(h.service.createUpload({ account: before, ip: '' })).rejects.toThrow(
+  await expect(h.service.createUpload({ account: before, ip: '' }, 4)).rejects.toThrow(
     'moved into another',
   );
   await expect(h.service.deleteAccount(before)).rejects.toMatchObject(closed);

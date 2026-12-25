@@ -77,7 +77,7 @@ describe('the session cookie', () => {
     expect(setCookie).not.toContain('Domain');
     const { account } = await session();
     expect((await call('GET', '/v1/account')).body).toEqual(account);
-    expect((await call('POST', '/v1/uploads')).status).toBe(201);
+    expect((await call('POST', '/v1/uploads', { bytes: 4 })).status).toBe(201);
     await call('POST', '/v1/session');
     expect((await session()).account.id).toBe(account.id);
   });
@@ -125,7 +125,7 @@ describe('the session cookie', () => {
     await call('POST', '/v1/session');
     const withKey = { authorization: `Bearer ${apiKey}`, origin: 'https://example.com' };
     expect((await call('GET', '/v1/account', undefined, withKey)).body.id).toBe(account.id);
-    expect((await call('POST', '/v1/uploads', undefined, withKey)).status).toBe(201);
+    expect((await call('POST', '/v1/uploads', { bytes: 4 }, withKey)).status).toBe(201);
     const wrongKey = { authorization: 'Bearer pm_wrong' };
     expect((await call('GET', '/v1/account', undefined, wrongKey)).status).toBe(401);
     expect((await call('POST', '/mcp', {})).status).toBe(401);

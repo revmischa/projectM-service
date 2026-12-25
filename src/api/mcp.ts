@@ -7,6 +7,7 @@ import { ServiceError } from '../service/errors.ts';
 import type { Caller, RenderService } from '../service/service.ts';
 import {
   createRenderSchema,
+  createUploadSchema,
   presetQuerySchema,
   retrySchema,
   toAccountView,
@@ -68,8 +69,12 @@ export async function handleMcp(
   );
   server.registerTool(
     'create_upload',
-    { description: 'Get a URL to PUT an audio file to, as the raw request body' },
-    () => answer('create_upload', async () => toUploadView(await service.createUpload(caller))),
+    {
+      description: 'Get a URL to PUT an audio file to, as the raw request body',
+      inputSchema: createUploadSchema,
+    },
+    ({ bytes }) =>
+      answer('create_upload', async () => toUploadView(await service.createUpload(caller, bytes))),
   );
   server.registerTool(
     'search_presets',

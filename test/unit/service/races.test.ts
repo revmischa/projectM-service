@@ -106,7 +106,7 @@ const newAccount = async (credits = 0, ip = 'a home') => {
   return { ...account, credits, apiKey };
 };
 const newUpload = async (account: Account, ip = 'x') =>
-  (await copies[0].service.createUpload({ account, ip })).id;
+  (await copies[0].service.createUpload({ account, ip }, 4)).id;
 const ask = (
   copy: Copy,
   account: Account,
@@ -144,7 +144,7 @@ describe('two copies at the same moment', { timeout: 60_000 }, () => {
     const account = await newAccount();
     for (let i = 3; i < UPLOADS_PER_DAY; i++) await newUpload(account, `ip${i}`);
     const { done, errors } = await atOnce(8, ({ service }, i) =>
-      service.createUpload({ account, ip: `other${i}` }),
+      service.createUpload({ account, ip: `other${i}` }, 4),
     );
     expect([done.length, errors]).toEqual([3, repeat('rate_limited', 5)]);
   });

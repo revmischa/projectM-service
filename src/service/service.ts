@@ -222,7 +222,12 @@ export class RenderService {
     throw new ServiceError('conflict', 'This account was deleted, or moved into another one');
   }
 
-  async createUpload({ account, ip }: Pick<Caller, 'account' | 'ip'>) {
+  /** For a file of exactly this size. */
+  async createUpload({ account, ip }: Pick<Caller, 'account' | 'ip'>, bytes: number) {
+    if (bytes > MAX_UPLOAD_BYTES) {
+      const most = MAX_UPLOAD_BYTES / 1024 / 1024;
+      throw new ServiceError('upload_too_large', `Files can have up to ${most} MB`);
+    }
     const now = this.#now();
     const since = now - DAY_MS;
     const id = newId('upl');
@@ -240,9 +245,9 @@ export class RenderService {
       await this.#store.createUpload({ id, accountId: account.id, ip, createdAt: now });
     });
     const expiresAt = now + LINK_MS;
-    const url = this.#storage.uploadUrl(uploadKey(id), { maxBytes: MAX_UPLOAD_BYTES, expiresAt });
+    const url = this.#storage.uploadUrl(uploadKey(id), { bytes, expiresAt });
     this.#log('upload made', { id, accountId: account.id });
-    return { id, url, expiresAt, maxBytes: MAX_UPLOAD_BYTES };
+    return { id, url, expiresAt };
   }
 
   async createRender(caller: Caller, request: RenderRequest): Promise<Render> {

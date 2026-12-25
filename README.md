@@ -30,7 +30,8 @@ api=http://localhost:8080
 key=$(curl -s -X POST $api/v1/accounts | jq -r .apiKey)
 auth="Authorization: Bearer $key"
 
-upload=$(curl -s -X POST -H "$auth" $api/v1/uploads)
+upload=$(curl -s -H "$auth" -H 'content-type: application/json' $api/v1/uploads \
+  -d "{\"bytes\": $(wc -c <song.mp3)}")
 curl -T song.mp3 "$(jq -r .url <<<"$upload")"
 
 curl -s -H "$auth" -H 'content-type: application/json' $api/v1/renders \

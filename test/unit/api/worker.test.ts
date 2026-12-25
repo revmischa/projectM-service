@@ -15,9 +15,8 @@ import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts'
 import { LogSender } from '../../../src/service/log-sender.ts';
 import { type Job, LEASE_MS, LocalQueue } from '../../../src/service/queue.ts';
 import { PROTOCOL, RemoteQueue } from '../../../src/service/remote-queue.ts';
-import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
 import { Worker } from '../../../src/service/worker.ts';
-import { DAY, FREE_SPEC, harness, PAID_SPEC } from '../service/harness.ts';
+import { DAY, FREE_SPEC, harness, PAID_SPEC, SONG_BYTES } from '../service/harness.ts';
 
 const token = 'a-token-for-the-worker-of-40-characters!';
 let h: Awaited<ReturnType<typeof harness>>;
@@ -316,7 +315,7 @@ describe('a worker on another machine', () => {
       await post(`renders/${id}/tries`, { owner, ...chosen });
       const MiB = 1024 ** 2;
       const video = maxVideoBytes(PAID_SPEC, 90);
-      h.disk.free = 5e9 + MAX_UPLOAD_BYTES + video - MiB;
+      h.disk.free = 5e9 + SONG_BYTES + video - MiB;
       expect(await upload()).toContain('no room');
 
       let more: ReadableStreamDefaultController | undefined;

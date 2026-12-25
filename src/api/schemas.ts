@@ -66,10 +66,17 @@ export const uploadSchema = z
   .object({
     id: z.string(),
     url: z.url().openapi({ description: 'PUT the audio file here, as the raw request body' }),
-    maxBytes: z.number().int(),
     expiresAt: time,
   })
   .openapi('Upload');
+
+export const createUploadSchema = z
+  .strictObject({
+    bytes: z.number().int().min(1).openapi({
+      description: 'The size of the file. The URL only takes one of exactly this size',
+    }),
+  })
+  .openapi('NewUpload');
 
 export const createRenderSchema = z
   .strictObject({

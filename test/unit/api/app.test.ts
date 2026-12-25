@@ -5,6 +5,7 @@ import { createApp } from '../../../src/api/app.ts';
 import { type DownloadLimits, Downloads } from '../../../src/api/downloads.ts';
 import { fileRoutes, presetFileRoutes } from '../../../src/api/files.ts';
 import { FakePayments } from '../../../src/payments/fake.ts';
+import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
 import { uploadKey } from '../../../src/storage/storage.ts';
 import { DAY, harness, id } from '../service/harness.ts';
 
@@ -59,7 +60,7 @@ async function call(method: string, path: string, body?: unknown, headers = {}) 
 }
 
 async function upload() {
-  const { body } = await call('POST', '/v1/uploads');
+  const { body } = await call('POST', '/v1/uploads', { bytes: 4 });
   const put = await app.request(body.url, { method: 'PUT', body: 'song' });
   expect(put.status).toBe(204);
   return body.id as string;
@@ -321,7 +322,7 @@ describe('API', () => {
 
   it('does not keep a file whose upload has been deleted, before or while it arrives', async () => {
     const send = async (deleted: 'before' | 'during') => {
-      const { id, url } = (await call('POST', '/v1/uploads')).body;
+      const { id, url } = (await call('POST', '/v1/uploads', { bytes: 4 })).body;
       const remove = async () => call('DELETE', `/v1/uploads/${id}`);
       if (deleted === 'before') await remove();
       const body = new ReadableStream({
@@ -418,6 +419,9 @@ describe('API', () => {
     ['GET', '/v1/renders/x', undefined, { authorization: 'Bearer no' }, 401, 'unauthorized'],
     ['GET', '/v1/renders/x', undefined, {}, 404, 'not_found'],
     ['GET', '/nope', undefined, {}, 404, 'not_found'],
+    ['POST', '/v1/uploads', undefined, {}, 400, 'invalid_request'],
+    ['POST', '/v1/uploads', { bytes: 0 }, {}, 400, 'invalid_request'],
+    ['POST', '/v1/uploads', { bytes: MAX_UPLOAD_BYTES + 1 }, {}, 413, 'upload_too_large'],
     ['POST', '/v1/renders', {}, {}, 400, 'invalid_request'],
     ['POST', '/v1/renders', { uploadId: 'x', quality: '8k' }, {}, 400, 'invalid_request'],
     ['POST', '/v1/renders', { uploadId: 'x'.repeat(2_000_000) }, {}, 400, 'invalid_request'],

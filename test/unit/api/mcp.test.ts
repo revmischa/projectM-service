@@ -60,8 +60,8 @@ it('lists its tools', async () => {
 });
 
 it('makes, retries and deletes a video', async () => {
-  const upload = await call('create_upload');
-  await h.storage.receive(uploadKey(upload.id), new Blob(['song']).stream(), upload.maxBytes);
+  const upload = await call('create_upload', { bytes: 4 });
+  await h.storage.receive(uploadKey(upload.id), new Blob(['song']).stream(), 4);
   expect(Date.parse(upload.expiresAt)).toBe(h.clock.now + 60 * 60 * 1000);
   expect(upload.expiresAt).toMatch(/Z$/);
   const { presets, total } = await call('search_presets', { category: 'A', limit: 2 });
@@ -98,7 +98,7 @@ it('refuses options it does not know', async () => {
 });
 
 it('deletes an upload, then the account', async () => {
-  const { id } = await call('create_upload');
+  const { id } = await call('create_upload', { bytes: 4 });
   expect(await call('delete_upload', { id })).toEqual({ isError: false, deleted: id });
   expect(await call('delete_upload', { id })).toMatchObject({ error: { code: 'not_found' } });
   expect(await call('delete_account')).toMatchObject({ isError: false });

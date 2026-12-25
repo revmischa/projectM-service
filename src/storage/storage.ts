@@ -1,7 +1,7 @@
 /** Where uploads and videos live: a directory locally, an S3-style bucket when deployed. */
 export interface Storage {
-  /** A URL the client can PUT the file to, without other credentials. */
-  uploadUrl(key: string, options: { maxBytes: number; expiresAt: number }): string;
+  /** A URL the client can PUT a file of exactly this size to, without other credentials. */
+  uploadUrl(key: string, options: { bytes: number; expiresAt: number }): string;
   downloadUrl(key: string, options: { filename: string; expiresAt: number }): string;
   exists(key: string): Promise<boolean>;
   /** In bytes. 0 if it doesn't exist. */

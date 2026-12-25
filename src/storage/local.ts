@@ -31,9 +31,12 @@ export interface SignedRequest {
   method: 'GET' | 'PUT';
   key: string;
   expiresAt: number;
-  /** Size limit for uploads, file name for downloads. */
+  /** Size in bytes for uploads, file name for downloads. */
   extra: string;
 }
+
+const otherSize = (size: number) =>
+  new ServiceError('invalid_request', `The file has to have ${size} bytes, as you said before`);
 
 /** Files in a directory, behind signed URLs that work like a bucket's. */
 export class LocalStorage implements Storage {
@@ -43,8 +46,8 @@ export class LocalStorage implements Storage {
   readonly #keepFreeBytes: number;
   readonly #reservedBytes: () => Promise<number>;
   readonly #freeBytes: () => Promise<number>;
-  /** The files that are arriving, how large each may get, and how much of it is here. */
-  readonly #receiving = new Map<string, { maxBytes: number; bytes: number }>();
+  /** The files that are arriving, how large each gets, and how much of it is here. */
+  readonly #receiving = new Map<string, { size: number; bytes: number }>();
 
   constructor(options: LocalStorageOptions) {
     this.#dir = options.dir;
@@ -66,9 +69,9 @@ export class LocalStorage implements Storage {
     return join(this.#dir, key);
   }
 
-  uploadUrl(key: string, options: { maxBytes: number; expiresAt: number }): string {
-    const { maxBytes, expiresAt } = options;
-    return this.#sign({ method: 'PUT', key, expiresAt, extra: String(maxBytes) });
+  uploadUrl(key: string, options: { bytes: number; expiresAt: number }): string {
+    const { bytes, expiresAt } = options;
+    return this.#sign({ method: 'PUT', key, expiresAt, extra: String(bytes) });
   }
 
   downloadUrl(key: string, options: { filename: string; expiresAt: number }): string {
@@ -101,12 +104,12 @@ export class LocalStorage implements Storage {
     return KEY.test(key) && expiresAt > now ? request : null;
   }
 
-  /** Streams a request body to storage. It only becomes visible once complete. */
-  async receive(key: string, body: ReadableStream<Uint8Array>, maxBytes: number): Promise<void> {
+  /** Streams a request body of this size to storage. It only becomes visible once complete. */
+  async receive(key: string, body: ReadableStream<Uint8Array>, size: number): Promise<void> {
     if (this.#receiving.has(key)) {
       throw new ServiceError('conflict', 'This file is already being uploaded');
     }
-    const arriving = { maxBytes, bytes: 0 };
+    const arriving = { size, bytes: 0 };
     this.#receiving.set(key, arriving);
     try {
       await this.#receive(key, body, arriving);
@@ -118,7 +121,7 @@ export class LocalStorage implements Storage {
   async #receive(
     key: string,
     body: ReadableStream<Uint8Array>,
-    arriving: { maxBytes: number; bytes: number },
+    arriving: { size: number; bytes: number },
   ): Promise<void> {
     const path = this.path(key);
     const partial = `${path}.${randomUUID()}.partial`;
@@ -131,9 +134,10 @@ export class LocalStorage implements Storage {
     const limit = new Transform({
       transform(chunk: Buffer, _encoding, done) {
         arriving.bytes += chunk.length;
-        const { maxBytes, bytes } = arriving;
-        if (bytes <= maxBytes) return done(null, chunk);
-        done(new ServiceError('upload_too_large', `Files can be up to ${maxBytes} bytes`));
+        done(arriving.bytes > arriving.size ? otherSize(arriving.size) : null, chunk);
+      },
+      flush(done) {
+        done(arriving.bytes === arriving.size ? null : otherSize(arriving.size));
       },
     });
     try {
@@ -150,15 +154,15 @@ export class LocalStorage implements Storage {
     const free = await this.#freeBytes();
     // After that, so that what was let in meanwhile counts too.
     return [...this.#receiving.values()].reduce(
-      (left, { maxBytes, bytes }) => left - Math.max(0, maxBytes - bytes),
+      (left, { size, bytes }) => left - Math.max(0, size - bytes),
       free,
     );
   }
 
-  /** The size of a file, or how large it may get if it is still arriving. 0 if there is none. */
+  /** The size of a file, or how large it gets if it is still arriving. 0 if there is none. */
   async size(key: string): Promise<number> {
     const arriving = this.#receiving.get(key);
-    if (arriving) return arriving.maxBytes;
+    if (arriving) return arriving.size;
     return stat(this.path(key)).then(
       ({ size }) => size,
       () => 0,
