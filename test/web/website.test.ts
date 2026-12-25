@@ -1394,6 +1394,8 @@ it('keeps the picture behind the page until the next one is there', async () => 
   await expect.poll(() => name.textContent()).not.toBe('');
   const shown = () =>
     page.evaluate("['stage-loop', 'example'].map((id) => document.getElementById(id).src)");
+  // The loop comes after its name.
+  await expect.poll(shown).toEqual([expect.stringMatching(/^blob:/), expect.anything()]);
   const [before, title] = [await shown(), await name.textContent()];
   const refused: string[] = [];
   await page.route('**/backdrop/*', (route) => {
