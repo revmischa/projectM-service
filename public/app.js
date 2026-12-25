@@ -1310,63 +1310,14 @@ addEventListener('drop', (event) => {
 
 const samplePresets = [];
 let sample;
-
-/** The player for browsers that can't switch between qualities themselves, or null for the others. */
-const player = import('/vendor/hls.js').then(({ default: Hls }) => {
-  if (!Hls.isSupported()) return null;
-  const { MANIFEST_PARSED, ERROR } = Hls.Events;
-  const hls = new Hls({
-    // Nothing of a video is loaded before someone plays it.
-    autoStartLoad: false,
-    // The page may only run scripts from files, and a worker would start from text.
-    enableWorker: false,
-    // No more pixels than are shown, and fewer if the computer can't keep up.
-    capLevelToPlayerSize: true,
-    capLevelOnFPSDrop: true,
-  });
-  hls.on(ERROR, (_, { fatal, type }) => {
-    if (fatal && type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-  });
-  let isListed = false;
-  let isStarted = false;
-  const start = () => {
-    if (!isListed || isStarted) return;
-    isStarted = true;
-    hls.startLoad();
-  };
-  return (video, url, plays) => {
-    [isListed, isStarted] = [false, false];
-    if (!hls.media) {
-      hls.attachMedia(video);
-      video.addEventListener('play', start);
-    }
-    hls.once(MANIFEST_PARSED, () => {
-      isListed = true;
-      if (plays || !video.paused) {
-        start();
-        video.play().catch(() => {});
-      }
-    });
-    hls.loadSource(url);
-  };
-});
-
-/** Shows a video that is there in several qualities. The connection decides which one plays. */
-async function stream(video, url, plays) {
-  const show = await player.catch(() => null);
-  // Another one may have been chosen while the player was loading.
-  if (url !== `/samples/${sample.id}.m3u8`) return;
-  if (show) return show(video, url, plays);
-  video.src = url;
-  if (plays) video.play().catch(() => {});
-}
+let playSample;
 
 function showSample(chosen, plays = false) {
   sample = chosen;
   samplePresets.splice(0, Infinity, ...chosen.presets);
   const video = $('sample');
   video.poster = `/samples/${chosen.id}.jpg`;
-  stream(video, `/samples/${chosen.id}.m3u8`, plays);
+  playSample(`/samples/${chosen.video}.m3u8`, plays);
   for (const button of $('sample-names').children) {
     button.setAttribute('aria-pressed', button.value === chosen.id);
   }
@@ -1399,6 +1350,10 @@ async function showSamples() {
   $('sample-credit').replaceChildren('Music by ', artist, '. ');
   const video = el('video', { id: 'sample', controls: true, playsInline: true, preload: 'none' });
   $('sample-player').replaceChildren(video);
+  const { createPlayer } = await import('/player.js');
+  playSample = await createPlayer(video, (isProblem) => {
+    $('sample-problem').hidden = !isProblem;
+  });
   showSample(samples[0]);
   follow(video, samplePresets);
   $('samples').hidden = false;

@@ -1,8 +1,9 @@
 /** What a sample is offered in. Players pick one by the connection and by how large the video is shown. */
 export const STREAMS = [
-  { height: 2160, width: 3840, fps: 60, codec: 'avc1.640034', level: '5.2', mbit: 40 },
-  { height: 1080, width: 1920, fps: 60, codec: 'avc1.64002a', level: '4.2', mbit: 12 },
+  // Some players start with the first one.
   { height: 720, width: 1280, fps: 30, codec: 'avc1.64001f', level: '3.1', mbit: 5 },
+  { height: 1080, width: 1920, fps: 60, codec: 'avc1.64002a', level: '4.2', mbit: 12 },
+  { height: 2160, width: 3840, fps: 60, codec: 'avc1.640034', level: '5.2', mbit: 40 },
 ] as const;
 export type Stream = (typeof STREAMS)[number];
 

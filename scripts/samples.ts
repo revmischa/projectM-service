@@ -47,12 +47,15 @@ async function checkReplaceable() {
     throw error;
   });
   if (files.length === 0) return;
-  const oldSchema = z.object({ by: z.object({}), samples: z.array(z.object({ id: z.string() })) });
+  const oldSample = z.object({ id: z.string(), video: z.string().optional() });
+  const oldSchema = z.object({ by: z.object({}), samples: z.array(oldSample) });
   const index = await readFile(join(out, 'index.json'), 'utf8').catch(() => 'null');
   const old = oldSchema.safeParse(JSON.parse(index)).data?.samples;
   const ours = new Set([
     'index.json',
-    ...(old ?? []).flatMap(({ id }) => FILE_ENDINGS.map((t) => id + t)),
+    ...(old ?? []).flatMap(({ id, video = id }) =>
+      FILE_ENDINGS.flatMap((ending) => [id + ending, video + ending]),
+    ),
   ]);
   const other = old ? files.find((file) => !ours.has(file)) : files[0];
   if (other) throw new Error(`${out} has other files in it, such as ${other}. Pick another folder`);
@@ -83,12 +86,15 @@ async function ffmpeg(...args: string[]) {
   if (exitCode !== 0) throw new Error(stderr);
 }
 
+// Browsers keep playlists for a while, and an old one would point to the wrong places in a new video.
+const version = Date.now().toString(36);
 const list = [];
 for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of samples) {
   await ffmpeg('-i', `/from/${audio}`, '-vn', '-b:a', '256k', `/to/${id}.mp3`);
-  for (const stream of STREAMS) await ffmpeg(...streamArgs(`/from/${video}`, '/to', id, stream));
-  const playlists = STREAMS.map((s) => readFile(join(work, `${streamName(id, s)}.m3u8`), 'utf8'));
-  await writeFile(join(work, `${id}.m3u8`), mainPlaylist(id, await Promise.all(playlists)));
+  const name = `${id}-${version}`;
+  for (const stream of STREAMS) await ffmpeg(...streamArgs(`/from/${video}`, '/to', name, stream));
+  const playlists = STREAMS.map((s) => readFile(join(work, `${streamName(name, s)}.m3u8`), 'utf8'));
+  await writeFile(join(work, `${name}.m3u8`), mainPlaylist(name, await Promise.all(playlists)));
   const still = ['-ss', String(posterSeconds), '-i', `/from/${video}`, '-frames:v', '1'];
   await ffmpeg(...still, '-vf', 'scale=1280:-2', '-q:v', '4', `/to/${id}.jpg`);
   const shown = presets.map((preset, i) => {
@@ -96,7 +102,7 @@ for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of
     if (!name) throw new Error(`${id} shows ${preset}, which isn't in the catalog`);
     return { id: preset, name, startSeconds: i * presetSeconds };
   });
-  list.push({ id, title, presets: shown });
+  list.push({ id, title, video: name, presets: shown });
   console.log(title);
 }
 
