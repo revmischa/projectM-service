@@ -683,3 +683,25 @@ it('deletes everything after asking twice, also what belongs to earlier keys', a
   expect(() => h.service.authenticate(earlier)).toThrow('Unknown API key');
   expect(() => h.service.authenticate(String(before))).toThrow('Unknown API key');
 });
+
+it('keeps the picture behind the page until the next one is there', async () => {
+  const name = page.locator('#stage-name');
+  await expect.poll(() => name.textContent()).not.toBe('');
+  const shown = () =>
+    page.evaluate("['stage-loop', 'example'].map((id) => document.getElementById(id).src)");
+  const [before, title] = [await shown(), await name.textContent()];
+  const refused: string[] = [];
+  await page.route('**/backdrop/*', (route) => {
+    refused.push(route.request().url());
+    return route.abort();
+  });
+  await page.click('#stage-next');
+  await expect.poll(() => refused.length).toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+  expect([await shown(), await name.textContent()]).toEqual([before, title]);
+
+  await page.unroute('**/backdrop/*');
+  await page.click('#stage-next');
+  await expect.poll(() => name.textContent()).not.toBe(title);
+  expect(await shown()).not.toEqual(before);
+});
