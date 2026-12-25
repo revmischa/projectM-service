@@ -1,7 +1,4 @@
-import { once } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { type Browser, type CDPSession, chromium, type Page } from 'playwright-core';
@@ -13,6 +10,7 @@ import { FakePayments } from '../../src/payments/fake.ts';
 import { RenderError } from '../../src/render/render.ts';
 import type { RenderServiceOptions } from '../../src/service/service.ts';
 import type { SignInOptions } from '../../src/service/sign-in.ts';
+import { freePort } from '../port.ts';
 import { harness, inOrder } from '../unit/service/harness.ts';
 import { fakeProvider } from '../unit/service/provider.ts';
 
@@ -39,10 +37,7 @@ beforeAll(async () => {
 afterAll(() => browser?.close());
 
 beforeEach(async () => {
-  const probe = createServer().listen(0);
-  await once(probe, 'listening');
-  ({ port } = probe.address() as AddressInfo);
-  await new Promise((done) => probe.close(done));
+  port = await freePort();
   url = `http://localhost:${port}`;
 
   await start({ creditsForSale: true });
