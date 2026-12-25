@@ -158,6 +158,8 @@ if one of them is in `presets/removed.json`.
 
 People without a song at hand can try one of ours, and watch what came out of it. `pnpm samples list.json`
 makes those from songs and finished videos and puts them in `data/samples`, which isn't in this repository.
+Each video is there twice, in AV1 and in H.264 for browsers without it. Making both takes
+several times as long as the video itself.
 Without that folder the page leaves them out. You need the rights to publish and hand out these songs: anyone
 can download them, and make videos from them. The list looks like this:
 

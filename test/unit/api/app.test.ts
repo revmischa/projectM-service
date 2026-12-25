@@ -324,16 +324,24 @@ describe('API', () => {
     await h.worker.runOnce();
     const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;
     await mkdir(join(h.dir, 'samples'));
-    await writeFile(join(h.dir, 'samples/a.mp4'), Buffer.alloc(100_000));
+    const files = ['a.mp4', 'a.webm'];
+    for (const name of files) await writeFile(join(h.dir, 'samples', name), Buffer.alloc(100_000));
     await writeFile(join(h.dir, 'samples/index.json'), '{"samples":["a"]}');
-    const sample = async () => (await app.request('/samples/a.mp4')).status;
-    const read = async () => (await (await app.request('/samples/a.mp4')).arrayBuffer()).byteLength;
-    expect([await read(), await read()]).toEqual([100_000, 100_000]);
-    expect(await sample()).toBe(503);
+    const each = async <T>(get: (file: Response) => T, method = 'GET') =>
+      Promise.all(
+        files.map(async (name) => get(await app.request(`/samples/${name}`, { method }))),
+      );
+    const type = (file: Response) => file.headers.get('content-type');
+    const size = async (file: Response) => (await file.arrayBuffer()).byteLength;
+    const status = (file: Response) => file.status;
+    expect(await each(type, 'HEAD')).toEqual(['video/mp4', 'video/webm']);
+    // Both formats count together.
+    expect(await each(size)).toEqual([100_000, 100_000]);
+    expect(await each(status)).toEqual([503, 503]);
     expect((await call('GET', '/samples/index.json')).body).toEqual({ samples: ['a'] });
     expect(await (await app.request(videoUrl)).text()).toBe('video of song');
     h.clock.now += DAY;
-    expect(await sample()).toBe(200);
+    expect(await each(status)).toEqual([200, 200]);
   });
 
   it('searches presets', async () => {
