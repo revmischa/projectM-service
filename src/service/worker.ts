@@ -144,7 +144,8 @@ export class Worker {
         this.#allow(0);
       } catch (error) {
         failed = true;
-        this.#canWork = false;
+        // Rendering still works while the service doesn't answer.
+        if (!(error instanceof UnreachableError)) this.#canWork = false;
         this.#options.log('worker failed, trying again', { level: 'error', ...describe(error) });
       }
       if (worked) continue;

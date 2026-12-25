@@ -7,7 +7,7 @@ import { RenderError } from '../../../src/render/render.ts';
 import { SandboxBrokenError } from '../../../src/render/sandbox.ts';
 import { maxVideoBytes } from '../../../src/render/spec.ts';
 import type { RenderLimits } from '../../../src/service/budget.ts';
-import { LocalQueue } from '../../../src/service/queue.ts';
+import { LocalQueue, UnreachableError } from '../../../src/service/queue.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
 import { RenderService } from '../../../src/service/service.ts';
 import { Worker, type WorkerOptions } from '../../../src/service/worker.ts';
@@ -627,6 +627,44 @@ it('notices that Docker has stopped while there is nothing to do', {
   h.clock.now += 5 * 60_000;
   await expect.poll(() => worker.canWork()).toBe(false);
   works = true;
+  await expect.poll(() => worker.canWork()).toBe(true);
+  stop.abort();
+  await running;
+});
+
+it('can still work while the service does not answer, unless Docker has stopped too', {
+  timeout: 20_000,
+}, async () => {
+  let isUp = true;
+  let works = true;
+  let looks = 0;
+  const now = () => h.clock.now;
+  const queue = new LocalQueue({ store: h.store, storage: h.storage, copies: 1, now });
+  const claim = queue.claim.bind(queue);
+  vi.spyOn(queue, 'claim').mockImplementation(async (owner) => {
+    looks++;
+    if (!isUp) throw new UnreachableError('no answer');
+    return claim(owner);
+  });
+  const { worker } = other({
+    queue,
+    checkSandbox: async () => {
+      if (!works) throw new Error('no Docker');
+    },
+  });
+  const stop = new AbortController();
+  const running = worker.run(stop.signal, 1);
+  await expect.poll(() => worker.canWork()).toBe(true);
+  isUp = false;
+  const before = looks;
+  await expect.poll(() => looks).toBeGreaterThan(before + 3);
+  expect(worker.canWork()).toBe(true);
+  works = false;
+  await expect.poll(() => worker.canWork()).toBe(false);
+  works = true;
+  await new Promise((done) => setTimeout(done, 50));
+  expect(worker.canWork()).toBe(false);
+  isUp = true;
   await expect.poll(() => worker.canWork()).toBe(true);
   stop.abort();
   await running;

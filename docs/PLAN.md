@@ -135,8 +135,10 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   the page has to go by the alarm, since a worker that listens now calls the service rarely.
 - **Its sign of life** is that open request, also while it renders. It doesn't listen while it can't render, such as when
   Docker has stopped or the disk is full. An idle worker checks that whenever it looks for work. SQS counts the requests,
-  and an alarm goes off when there are none for 15 minutes. That works without the functions, for as long as its login lasts. No data counts as
-  bad, and the all-clear can come 15 minutes late. The alarm also tells the database, which the page goes by. Each worker has a
+  and an alarm goes off when there are none for 15 minutes. If Docker stops while there is nothing to do, that takes about
+  25 minutes. It works without the functions, for as long as its login lasts. No data counts as bad, and the
+  all-clear can come 15 minutes late. If Docker answers but every render breaks, the worker still listens for moments, so
+  several broken renders in a row need an alarm of their own, from the log. The alarm also tells the database, which the page goes by. Each worker has a
   sign of life of its own.
 - **What has to be measured** on the first stage: how long the function stays up after the last request, since its memory is
   paid for until then, and how long the first request after that waits. AWS gives no number for either. If ten minutes aren't
