@@ -145,6 +145,7 @@ h1 span,
 
 .example figcaption span {
   flex: 1;
+  overflow-wrap: anywhere;
 }
 
 h2 {

@@ -713,6 +713,16 @@ it('asks for a song first, and fits on a phone', async () => {
   expect(width).toBeLessThanOrEqual(360);
 });
 
+it('breaks a long preset name on a phone', async () => {
+  await page.setViewportSize({ width: 360, height: 700 });
+  // Page and name in one go, since the next example changes it.
+  const right = await page.evaluate(`(() => {
+    document.querySelector('#example-name').textContent = 'long_'.repeat(20);
+    return document.querySelector('.example').getBoundingClientRect().right;
+  })()`);
+  expect(right).toBeLessThanOrEqual(360);
+});
+
 it('turns the keys it used to keep into a session, without losing a video', async () => {
   const accounts = await inOrder([1, 2], () => h.service.createAccount('192.0.2.1'));
   for (const { account } of accounts) {
