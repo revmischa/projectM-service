@@ -156,12 +156,13 @@ An environment with 2 vCPUs and 2 GB that is busy all day costs $5.42 **a day**,
 lowest maximum that can be set is two of them. Together they are $10.84 a day, or about $325 a month if nothing stops them.
 
 That is a maximum, and not how many always run. If AWS keeps two up, the function costs about $5.80 a month without any
-traffic, and otherwise $2.90. This has to be measured on `dev`.
+traffic, and otherwise $2.90. It costs next to nothing if it can sleep, see the [plan](PLAN.md#hosting). This has to be
+measured on `dev`.
 
 **Conditions before the API goes live:**
 
-- a low `rateLimit` from its first deploy on,
-- and an alarm that has really turned the function off once, on `dev`. `rateLimit: 0` does that, and it then answers 429.
+- the lowest `rateLimit`, which is 100 a second, from its first deploy on,
+- and an alarm that has really turned the function off once, on `dev`. `rateLimit: 0` does that, and it then answers 503.
 
 The page, loops and samples keep coming from S3 in that step, so they stay up while the function is off.
 
