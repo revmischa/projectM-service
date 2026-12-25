@@ -31,7 +31,7 @@ let postgres: Pick<Awaited<ReturnType<typeof startPostgres>>, 'createDatabase' |
 beforeAll(async () => {
   postgres = await (TEST_DSQL_URL ? useDsql(TEST_DSQL_URL) : startPostgres());
 }, 60_000 * PATIENCE);
-afterAll(() => postgres?.stop());
+afterAll(() => postgres?.stop(), 60_000 * PATIENCE);
 
 const NOW = 1_800_000_000_000;
 const DEAD = { code: 'internal', message: '' };

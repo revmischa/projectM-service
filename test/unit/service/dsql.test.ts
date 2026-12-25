@@ -98,15 +98,16 @@ describe('takeOver', () => {
 
 describe('dsqlLogin', () => {
   const host = 'abc.dsql.us-east-1.on.aws';
+  const ssl = { rejectUnauthorized: true };
 
   it('always checks who answers before it sends a password', () => {
     const login = dsqlLogin(new URL(`postgres://me:a%2Fb@${host}/postgres?sslmode=disable`));
-    expect(login).toEqual({ host, user: 'me', password: 'a/b', database: 'postgres', ssl: true });
+    expect(login).toEqual({ host, user: 'me', password: 'a/b', database: 'postgres', ssl });
   });
 
   it('is an admin without a password if the address says nothing else', () => {
     expect(dsqlLogin(new URL(`postgres://${host}`))).toEqual({
-      ...{ host, user: 'admin', database: 'postgres', ssl: true },
+      ...{ host, user: 'admin', database: 'postgres', ssl },
     });
   });
 });

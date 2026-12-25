@@ -126,7 +126,8 @@ export function dsqlLogin({ hostname, username, password, pathname }: URL) {
     user: decodeURIComponent(username) || 'admin',
     ...(password && { password: decodeURIComponent(password) }),
     database: pathname.slice(1) || 'postgres',
-    ssl: true,
+    // Not `true`, which an environment variable of Node can weaken.
+    ssl: { rejectUnauthorized: true },
   };
 }
 
