@@ -16,12 +16,13 @@ import { renderVideo } from './render/render.ts';
 import { type Sandbox, sandboxFor } from './render/sandbox.ts';
 import { RenderBudget } from './service/budget.ts';
 import { OpenIdProvider } from './service/openid.ts';
-import { LocalQueue } from './service/queue.ts';
+import { LocalQueue, reservedBytes, writtenIn } from './service/queue.ts';
 import { RenderService } from './service/service.ts';
 import { SignIn } from './service/sign-in.ts';
 import { Store } from './service/store.ts';
 import { Worker } from './service/worker.ts';
 import { LocalStorage } from './storage/local.ts';
+import { pendingVideoKey } from './storage/storage.ts';
 
 const CLEAN_UP_MS = 10 * 60 * 1000;
 const SAVE_SENT_MS = 60 * 1000;
@@ -46,10 +47,16 @@ export async function startServer(
   ]);
   await mkdir(config.dataDir, { recursive: true });
   const store = new Store(join(config.dataDir, 'service.sqlite'));
-  const storage = new LocalStorage({
+  const workDir = join(config.dataDir, 'work');
+  const copies = config.workerToken ? 1 : 2;
+  const storage: LocalStorage = new LocalStorage({
     dir: join(config.dataDir, 'files'),
     baseUrl: config.publicUrl,
     secret: config.linkSecret,
+    reservedBytes: () =>
+      reservedBytes(store, Date.now(), copies, ({ id, owner }) =>
+        copies === 1 ? storage.size(pendingVideoKey(id, owner)) : writtenIn(workDir, owner),
+      ),
   });
   const budget = new RenderBudget(store, config.renderLimits);
   const fake = config.payments === 'fake' ? new FakePayments(config.publicUrl) : undefined;
@@ -104,7 +111,7 @@ export async function startServer(
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
-  const queue = new LocalQueue({ store, storage, budget, log, ...times });
+  const queue = new LocalQueue({ store, storage, copies, budget, log, ...times });
   const remoteWorker = token ? new RemoteWorker() : undefined;
   if (token) {
     app.route('/', workerRoutes({ queue, store, storage, catalog, token }, remoteWorker));
@@ -113,7 +120,7 @@ export async function startServer(
     ...{ catalog, log, queue, ...times },
     render: (input, job) => renderVideo(sandboxFor(sandbox, job), input),
     presetPath: (path) => join(presets, 'pack', path),
-    workDir: join(config.dataDir, 'work'),
+    workDir,
     checkSandbox: async () => sandbox.check?.(),
     killOwned: async (owner) => sandbox.killOwned?.(owner),
   });

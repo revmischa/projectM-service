@@ -118,8 +118,9 @@ set these as well when it runs on a public address:
   exact, so set a spending cap or a limit in the firewall at your provider as well. See
   [Downloads](docs/OPERATIONS.md#downloads).
 
-Uploads are refused when less than 5 GB of disk is free. One that no video is made from is deleted after
-two hours, the others after three days.
+Uploads are refused when less than 5 GB of disk is free, on top of what the video that is being made can
+still take. One that no video is made from is deleted after two hours, the others after three days. A video
+that might not fit on the disk is refunded before it is rendered. See [Disk space](docs/OPERATIONS.md#disk-space).
 
 ### Operating it
 

@@ -29,6 +29,18 @@ export function videoFormat({ quality, fps }: Pick<RenderSpec, 'quality' | 'fps'
   return { width, height, fps, maxKbps: maxKbps[fps] };
 }
 
+const AUDIO_KBPS = 192;
+
+/** The most a video of this length can take. Most take less. */
+export function maxVideoBytes(
+  spec: Pick<RenderSpec, 'quality' | 'fps'>,
+  durationSeconds: number,
+): number {
+  // A little on top for the container.
+  const kbps = (videoFormat(spec).maxKbps + AUDIO_KBPS) * 1.02;
+  return Math.ceil((kbps * 1000 * durationSeconds) / 8);
+}
+
 /** How many presets a song of this length gets through. */
 export function presetCount(durationSeconds: number, presetSeconds: number): number {
   return Math.max(1, Math.ceil(durationSeconds / presetSeconds));

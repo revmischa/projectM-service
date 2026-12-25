@@ -878,9 +878,34 @@ export class Store {
     const [isTheirs, ...values] = whose(by);
     return this.#count(
       `renders WHERE ${isTheirs} AND status = 'failed' AND created_at > ?
-         AND json_extract(error, '$.code') NOT IN ('internal', 'canceled', 'busy')`,
+         AND json_extract(error, '$.code') NOT IN ('internal', 'canceled', 'busy', 'no_room')`,
       ...[...values, since],
     );
+  }
+
+  /** Renders that failed because we had no room for the video. */
+  rendersWithoutRoom(accountId: string, since: number): number {
+    return this.#count(
+      `renders WHERE account_id = ? AND status = 'failed' AND created_at > ?
+         AND json_extract(error, '$.code') = 'no_room'`,
+      ...[accountId, since],
+    );
+  }
+
+  /**
+   * The videos that are being made, once it is known how long they are. Not the ones whose worker is
+   * gone, which nobody may ever go on with.
+   */
+  rendering(now: number): { id: string; owner: string; spec: RenderSpec; seconds: number }[] {
+    return this.#all(
+      `SELECT id, owner, spec, duration_seconds FROM renders
+       WHERE status = 'rendering' AND duration_seconds IS NOT NULL AND lease_until >= ?`,
+      now,
+    ).map((row) => ({
+      ...{ id: String(row.id), owner: String(row.owner) },
+      spec: JSON.parse(String(row.spec)),
+      seconds: Number(row.duration_seconds),
+    }));
   }
 
   /** How many renders are ahead of this one. */

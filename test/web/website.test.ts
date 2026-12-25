@@ -245,7 +245,11 @@ it('offers songs of ours to those without one', async () => {
   await page.reload();
   await page.getByRole('link', { name: 'A Band' }).waitFor();
   await page.getByRole('button', { name: /^No song at hand/ }).waitFor();
+  const paused = () =>
+    page.locator('#sample').evaluate((video) => 'paused' in video && video.paused);
+  expect(await paused()).toBe(true);
   await page.getByRole('button', { name: 'Song b', exact: true }).click();
+  expect(await paused()).toBe(false);
   const sources = await page
     .locator('#sample source')
     .evaluateAll((all) => all.map((one) => one.getAttribute('src')));

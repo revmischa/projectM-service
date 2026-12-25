@@ -14,11 +14,12 @@ import {
   type Job,
   LimitReachedError,
   type LocalQueue,
+  NoRoomError,
 } from '../service/queue.ts';
-import { PROTOCOL } from '../service/remote-queue.ts';
+import { NO_ROOM, PROTOCOL } from '../service/remote-queue.ts';
 import type { Store } from '../service/store.ts';
 import type { LocalStorage } from '../storage/local.ts';
-import { uploadKey, videoKey } from '../storage/storage.ts';
+import { pendingVideoKey, uploadKey, videoKey } from '../storage/storage.ts';
 
 /** The longest video in the best quality is about 9 GB. */
 const MAX_VIDEO_BYTES = 12 * 1024 ** 3;
@@ -68,9 +69,6 @@ export class RemoteWorker {
   }
 }
 
-/** Until it is finished, a video belongs to one worker, so that another can't replace it. */
-const pendingKey = (id: string, owner: string) => videoKey(`${id}--${owner}`);
-
 /** Whether a request comes with this token. */
 export function hasToken(token: string) {
   const hash = (text: string) => createHash('sha256').update(text).digest();
@@ -96,6 +94,14 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   /** The render that is being made. Forgotten on a restart, which only makes this less strict. */
   let current: { id: string; since: number; tries: Set<string> } | undefined;
 
+  /** One at a time, since claims and tries look at something, wait for the disk, and then change it. */
+  let last: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
+    const done = last.then(work);
+    last = done.catch(() => {});
+    return done;
+  };
+
   const limit = bodyLimit({ maxSize: 1024 * 1024 });
   const read = async <T extends z.ZodType>(c: Context, schema: T): Promise<z.output<T>> => {
     const parsed = schema.safeParse(await c.req.json().catch(() => undefined));
@@ -118,10 +124,12 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     if (presets !== catalog.version) {
       throw new ServiceError('conflict', 'The worker has other presets than the service');
     }
-    if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
-    const { job, tookOver = false } = await queue.claim(owner);
-    if (job) current = { id: job.id, since: now(), tries: new Set() };
-    return c.json({ job: job ? toJob(job) : null, tookOver });
+    return inTurn(async () => {
+      if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
+      const { job, tookOver = false } = await queue.claim(owner);
+      if (job) current = { id: job.id, since: now(), tries: new Set() };
+      return c.json({ job: job ? toJob(job) : null, tookOver });
+    });
   });
   app.get('/worker/owners', async (c) => c.json({ owners: await queue.activeOwners() }));
   app.post('/worker/renders/:id/renew', limit, async (c) => {
@@ -131,20 +139,23 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   });
   app.post('/worker/renders/:id/tries', limit, async (c) => {
     const { owner, tryId, ...chosen } = await read(c, trySchema);
-    // It didn't get our answer.
-    if (current?.tries.has(tryId)) return c.json({ mine: Boolean(store.renderOf(id(c), owner)) });
-    try {
-      const mine = await queue.startTry(id(c), owner, chosen);
-      if (mine) current?.tries.add(tryId);
-      return c.json({ mine });
-    } catch (error) {
-      if (!(error instanceof LimitReachedError)) throw error;
-      return c.json({ limit: error.message });
-    }
+    return inTurn(async () => {
+      // It didn't get our answer.
+      if (current?.tries.has(tryId)) return c.json({ mine: Boolean(store.renderOf(id(c), owner)) });
+      try {
+        const mine = await queue.startTry(id(c), owner, chosen);
+        if (mine) current?.tries.add(tryId);
+        return c.json({ mine });
+      } catch (error) {
+        if (error instanceof NoRoomError) return c.json({ noRoom: true });
+        if (!(error instanceof LimitReachedError)) throw error;
+        return c.json({ limit: error.message });
+      }
+    });
   });
   app.post('/worker/renders/:id/finish', limit, async (c) => {
     const { owner } = await read(c, onlyOwner);
-    const pending = pendingKey(id(c), owner);
+    const pending = pendingVideoKey(id(c), owner);
     if (store.renderOf(id(c), owner) && !(await isVideo(storage.path(pending)))) {
       throw new ServiceError('upload_missing', 'PUT the video first');
     }
@@ -189,12 +200,17 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
       throw new ServiceError('invalid_request', 'Send the video, with its size');
     }
     const body = c.req.raw.body as ReadableStream<Uint8Array>;
-    const key = pendingKey(owned(c).id, c.req.query('owner') ?? '');
-    await storage.receive(key, body, size).catch((error: unknown) => {
-      if (!(error instanceof ServiceError) || error.code !== 'conflict') throw error;
+    const key = pendingVideoKey(owned(c).id, c.req.query('owner') ?? '');
+    try {
+      await storage.receive(key, body, size);
+    } catch (error) {
+      const code = error instanceof ServiceError ? error.code : undefined;
+      // It tries again for a while, and doesn't make the video again if that never helps.
+      if (code === 'busy') return c.text('No room for this video', NO_ROOM);
+      if (code !== 'conflict') throw error;
       // The connection broke, and we haven't noticed yet.
       throw new ServiceError('busy', 'Still receiving this video. Try again in a moment');
-    });
+    }
     // It may have lost the render in the meantime.
     owned(c);
     return c.body(null, 204);
