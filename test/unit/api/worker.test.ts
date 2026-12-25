@@ -36,7 +36,7 @@ const atService: unknown[] = [];
 
 async function start(
   limits: RenderLimits = {},
-  { diskMs, ...disk }: { realDisk?: boolean; diskMs?: number } = {},
+  { diskMs, publicUrl, ...disk }: { realDisk?: boolean; diskMs?: number; publicUrl?: string } = {},
 ) {
   // First, since the links to files have its address in them.
   let app: Pick<ReturnType<typeof createApp>, 'fetch'>;
@@ -73,6 +73,7 @@ async function start(
     token,
     log,
     now,
+    publicUrl: publicUrl ?? url,
   };
   service.route('/', workerRoutes(options, remote));
   const { isFileKnown, ownerOf } = store;
@@ -328,7 +329,7 @@ describe('a worker on another machine', () => {
       const owner = 'worker-a';
       const upload = () => h.upload().then(() => 'ok', String);
       const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 90 };
-      await post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL });
+      await post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL, service: url });
       await post(`renders/${id}/tries`, { owner, ...chosen });
       const MiB = 1024 ** 2;
       const video = maxVideoBytes(PAID_SPEC, 90);
@@ -412,6 +413,30 @@ describe('a worker on another machine', () => {
     expect(await h.store.triesSince(0)).toBe(1);
   });
 
+  it('gets no work if links to files lead where it does not go', async () => {
+    server.close();
+    await h.close();
+    await start({}, { publicUrl: 'http://192.0.2.1' });
+    const id = await ask();
+    const lost = workerWith({ url, token, presets: h.catalog.version });
+    await expect(lost.runOnce()).rejects.toThrow('PUBLIC_URL');
+    expect((await h.store.render(id, h.account.id))?.status).toBe('queued');
+  });
+
+  it('asks for another link when one no longer works', async () => {
+    const id = await ask();
+    const refused = new Set<string>();
+    answer = (request) => {
+      const folder = /files\/(\w+)/.exec(request.url)?.[1];
+      if (!folder || refused.has(folder)) return undefined;
+      refused.add(folder);
+      return new Response('', { status: 401 });
+    };
+    await workerWith({ url, token, presets: h.catalog.version }, 3).runOnce();
+    expect([...refused]).toEqual(['uploads', 'videos']);
+    expect((await h.store.render(id, h.account.id))?.status).toBe('done');
+  });
+
   it('needs the token, and the same presets', async () => {
     const presets = h.catalog.version;
     await expect(workerWith({ url, token: 'wrong', presets }).runOnce()).rejects.toThrow('401');
@@ -428,7 +453,12 @@ describe('workerRoutes', () => {
     const upload = (owner: string) => send(`renders/${id}/upload?owner=${owner}`);
     expect((await upload('')).status).toBe(409);
     const { job } = (await (
-      await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL })
+      await post('claim', {
+        owner: 'worker-a',
+        presets: h.catalog.version,
+        protocol: PROTOCOL,
+        service: url,
+      })
     ).json()) as { job: object };
     expect(job).not.toHaveProperty('accountId');
     const { url: song } = (await (await upload('worker-a')).json()) as { url: string };
@@ -454,7 +484,12 @@ describe('workerRoutes', () => {
     expect((await post('claim', { owner: 'x' })).status).toBe(400);
     expect((await send('claim', { method: 'POST', body: 'nonsense' })).status).toBe(400);
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
+    await post('claim', {
+      owner: 'worker-a',
+      presets: h.catalog.version,
+      protocol: PROTOCOL,
+      service: url,
+    });
     expect(await sendVideo(id, 'worker-a', '')).toBe(400);
   });
 
@@ -462,7 +497,9 @@ describe('workerRoutes', () => {
     await ask(PAID_SPEC);
     await ask(PAID_SPEC);
     const claim = async (owner: string) =>
-      (await post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL })).json();
+      (
+        await post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL, service: url })
+      ).json();
     expect(await claim('worker-a')).toMatchObject({ job: { attempts: 1 } });
     expect(await claim('worker-b')).toEqual({ job: null, tookOver: false });
   });
@@ -477,7 +514,7 @@ describe('workerRoutes', () => {
     for (let round = 1; round <= 30; round++) {
       const claims = await Promise.all(
         owners.map(async (owner) => {
-          const claim = { owner, presets: h.catalog.version, protocol: PROTOCOL };
+          const claim = { owner, presets: h.catalog.version, protocol: PROTOCOL, service: url };
           const { job } = (await (await post('claim', claim)).json()) as { job: Job | null };
           return job ? [{ owner, id: job.id }] : [];
         }),
@@ -505,7 +542,7 @@ describe('workerRoutes', () => {
     vi.spyOn(h.storage, 'hasRoom').mockReturnValueOnce(never);
     const claims = await Promise.all(
       ['worker-a', 'worker-b'].map((owner) =>
-        post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL }),
+        post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL, service: url }),
       ),
     );
     expect(claims.map(({ status }) => status).sort()).toEqual([200, 500]);
@@ -513,7 +550,12 @@ describe('workerRoutes', () => {
     expect(owners).toHaveLength(1);
     await ask(PAID_SPEC);
     answerLate(true);
-    await post('claim', { owner: 'worker-c', presets: h.catalog.version, protocol: PROTOCOL });
+    await post('claim', {
+      owner: 'worker-c',
+      presets: h.catalog.version,
+      protocol: PROTOCOL,
+      service: url,
+    });
     expect(await h.store.activeOwners(h.clock.now)).toEqual(owners);
     expect(await h.store.queuedRenders()).toBe(1);
   });
@@ -522,7 +564,7 @@ describe('workerRoutes', () => {
     const id = await ask();
     const chosen = { presets: ['x'], durationSeconds: 1 };
     const claim = (owner: string) =>
-      post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL });
+      post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL, service: url });
     const video = (owner: string, body: string) => sendVideo(id, owner, body);
     await claim('worker-a');
     await video('worker-a', `${MP4} from a`);
@@ -571,7 +613,12 @@ describe('workerRoutes', () => {
 
   it('keeps the finished video when the database is locked for a moment', async () => {
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
+    await post('claim', {
+      owner: 'worker-a',
+      presets: h.catalog.version,
+      protocol: PROTOCOL,
+      service: url,
+    });
     const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
     await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
     await sendVideo(id, 'worker-a', MP4);
@@ -588,7 +635,12 @@ describe('workerRoutes', () => {
 
   it('keeps the finished video when the database cannot save', async () => {
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
+    await post('claim', {
+      owner: 'worker-a',
+      presets: h.catalog.version,
+      protocol: PROTOCOL,
+      service: url,
+    });
     const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
     await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
     await sendVideo(id, 'worker-a', MP4);
@@ -608,11 +660,12 @@ describe('workerRoutes', () => {
 
   it('sends a video in parts, goes on after a break, and gives its token to nobody else', async () => {
     const got: string[] = [];
-    let broken = 1;
+    const troubles = [503, 403];
     const bucket = await listen(
       async (request) => {
         const path = new URL(request.url).pathname;
-        if (path === '/2' && broken-- > 0) return new Response('', { status: 503 });
+        const status = path === '/2' ? troubles.shift() : undefined;
+        if (status) return new Response('', { status });
         got.push(`${path} ${await request.text()} ${request.headers.get('authorization')}`);
         return new Response('', { headers: { etag: `"${path}"` } });
       },
@@ -625,9 +678,16 @@ describe('workerRoutes', () => {
       return realFetch(String(input).replace('https://bucket', at), init);
     });
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: PROTOCOL });
+    await post('claim', {
+      owner: 'worker-a',
+      presets: h.catalog.version,
+      protocol: PROTOCOL,
+      service: url,
+    });
     const urls = ['https://bucket/1', 'https://bucket/2', 'https://bucket/3'];
-    const starting = vi.fn(async () => ({ id: 'transfer', partBytes: 4, urls }));
+    const starting = vi.fn(async (_key: string, _options: object) => ({
+      ...{ id: 'transfer', partBytes: 4, urls },
+    }));
     h.storage.startTransfer = starting;
     const finishing = vi.fn(async () => {});
     h.storage.finishTransfer = finishing;
@@ -638,9 +698,13 @@ describe('workerRoutes', () => {
     const { signal } = new AbortController();
     const store = () => queue.storeVideo(id, 'worker-a', path, signal);
     await expect(store()).rejects.toThrow('503');
+    await expect(store()).rejects.toThrow('403');
+    expect(starting).toHaveBeenCalledTimes(1);
     await store();
     expect(got).toEqual(['/1 0123 null', '/2 4567 null', '/3 89 null']);
-    expect(starting).toHaveBeenCalledTimes(1);
+    // New links for the same transfer, and only what was missing is sent.
+    expect(starting).toHaveBeenCalledTimes(2);
+    expect(starting.mock.lastCall?.[1]).toMatchObject({ bytes: 10, id: 'transfer' });
     const etags = ['"/1"', '"/2"', '"/3"'];
     expect(finishing.mock.calls).toEqual([[await h.videoOf(id), 'transfer', etags]]);
 

@@ -119,7 +119,13 @@ export async function startServer(
 
   const queue = new LocalQueue({ store, storage, copies, budget, log, ...times });
   if (token) {
-    app.route('/', workerRoutes({ queue, store, storage, catalog, token, log }, remoteWorker));
+    app.route(
+      '/',
+      workerRoutes(
+        { queue, store, storage, catalog, token, log, publicUrl: config.publicUrl },
+        remoteWorker,
+      ),
+    );
   }
   const worker = new Worker({
     ...{ catalog, log, queue, ...times },
