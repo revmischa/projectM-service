@@ -46,11 +46,13 @@ export type DownloadEnv = RequestEnv & {
   Variables: { startDownload?: (file: SentFile) => void };
 };
 
-/** Counts what is sent. Starts again every day and on a restart. */
+/** Counts what is sent. Starts again every day, and on a restart except for the total. */
 export class Downloads {
   readonly #limits: DownloadLimits;
   readonly #now: () => number;
   #day = 0;
+  /** What of the total has been saved. */
+  #saved = 0;
   /** What was sent today: in total, as samples, and by video, account and network. */
   readonly #sent = new Counts();
   /** How much of its first copies each video has used, on any day. */
@@ -65,6 +67,7 @@ export class Downloads {
     const day = Math.floor(this.#now() / DAY_MS);
     if (day !== this.#day) {
       this.#day = day;
+      this.#saved = 0;
       this.#sent.clear();
     }
     return this.#sent.get(name) ?? 0;
@@ -130,6 +133,16 @@ export class Downloads {
       if (file?.account) names.push(`account ${file.account}`);
     }
     for (const name of names) this.#sent.set(name, this.#today(name) + bytes);
+  }
+
+  /**
+   * Keeps the day's total elsewhere. `addSent` adds to what was sent on a day, also by another copy
+   * or before a restart, and returns the sum.
+   */
+  save(addSent: (day: number, bytes: number) => number): void {
+    const bytes = this.#today('total') - this.#saved;
+    this.#saved = addSent(this.#day, bytes);
+    this.#sent.set('total', this.#saved);
   }
 
   /** Goes around all routes, so that nothing is sent without being counted. */

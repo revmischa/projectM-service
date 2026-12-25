@@ -24,6 +24,7 @@ import { Worker } from './service/worker.ts';
 import { LocalStorage } from './storage/local.ts';
 
 const CLEAN_UP_MS = 10 * 60 * 1000;
+const SAVE_SENT_MS = 60 * 1000;
 /** Stopping takes at most the sum of these two. */
 const PUT_BACK_MS = 10_000;
 const FINISH_REQUESTS_MS = 3000;
@@ -123,6 +124,15 @@ export async function startServer(
   );
   app.route('/', pageRoutes());
 
+  const saveSent = () => {
+    try {
+      downloads.save((day, bytes) => store.addSent(day, bytes));
+    } catch (error) {
+      log('saving what was sent failed', { error: String(error) });
+    }
+  };
+  // Reads what was sent before this start.
+  saveSent();
   const server = await listen(app.fetch, config);
   log('listening', { url: config.publicUrl, presets: catalog.size, commit });
 
@@ -136,6 +146,7 @@ export async function startServer(
   const cleaning = setInterval(() => {
     cleanUp().catch((error: unknown) => log('clean up failed', { error: String(error) }));
   }, CLEAN_UP_MS);
+  const saving = setInterval(saveSent, SAVE_SENT_MS);
 
   /**
    * Puts the current render back in the queue while the site still answers, then
@@ -143,11 +154,13 @@ export async function startServer(
    */
   return async function stop() {
     clearInterval(cleaning);
+    clearInterval(saving);
     stopping.abort();
     await Promise.race([working, sleep(PUT_BACK_MS)]);
     const closed = new Promise((resolve) => server.close(resolve));
     await Promise.race([closed, sleep(FINISH_REQUESTS_MS)]);
     server.closeAllConnections();
+    saveSent();
     store.close();
   };
 }

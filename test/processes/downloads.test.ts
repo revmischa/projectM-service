@@ -84,3 +84,14 @@ it('goes on for the others when one address asks for too much', async () => {
   expect(bytes).toBeLessThan(4e6);
   expect(await status(service, '/health', '192.0.2.3')).toBe(200);
 });
+
+it('goes on counting after a restart', async () => {
+  const env = { MAX_DOWNLOAD_GB_PER_DAY: '0.01', PROXIES: '1' };
+  const before = await startService(dir, env);
+  for (let i = 1; i <= 6; i++) await askMany(before, '/app.js', `192.0.2.${i}`, 60);
+  expect(await status(before, '/', '192.0.2.10')).toBe(503);
+  await before.stop('SIGTERM');
+  const after = await startService(dir, env);
+  expect(await status(after, '/', '192.0.2.10')).toBe(503);
+  expect(await status(after, '/health', '192.0.2.10')).toBe(200);
+});

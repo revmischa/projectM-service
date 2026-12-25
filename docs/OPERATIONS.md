@@ -194,8 +194,9 @@ answers, also when that is an error. Days are in UTC.
 - `/health`, a worker with the right token and payments with a valid signature count toward the total, but are never
   refused. Anything else under `/worker/` and `/webhooks/` is a request like any other.
 - An address is what `PROXIES` makes of it, so set that right, or everyone shares one.
-- The counts are only in memory. They start again when the service does, and two copies during a deploy each have
-  their own.
+- The total is saved every minute and when the service stops. It goes on from there after a restart, and two copies
+  during a deploy hear of each other's part that way. The counts for accounts, addresses and videos are only in
+  memory, so each copy has its own, and they start again with it.
 
 This is a brake and not a guarantee. Headers are estimated, what is under way may send a little more, and what
 the network adds isn't counted. So set a spending cap or a limit in the firewall at your provider as well.

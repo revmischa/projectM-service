@@ -8,6 +8,7 @@ import { fileRoutes, pageRoutes } from '../../../src/api/files.ts';
 import { loadConfig } from '../../../src/config.ts';
 import { ServiceError } from '../../../src/service/errors.ts';
 import { joinNetworks, networksOf } from '../../../src/service/network.ts';
+import { Store } from '../../../src/service/store.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
 import { DAY } from '../service/harness.ts';
@@ -173,6 +174,46 @@ describe('download limits', () => {
     downloads.add(4 * GB, 'home', long);
     send(5 * GB, long);
     send(page);
+  });
+
+  it('go on after a restart, and are shared by two copies', () => {
+    const copies = [0, 1].map(() => {
+      const store = new Store(join(dir, 'service.sqlite'));
+      const downloads = new Downloads({ total: 10 * MB }, () => clock);
+      const save = () => downloads.save((day, bytes) => store.addSent(day, bytes));
+      return { downloads, save, close: () => store.close() };
+    });
+    const [before, after] = copies as [(typeof copies)[0], (typeof copies)[0]];
+    before.downloads.add(4 * MB, 'first');
+    before.save();
+    after.save();
+    after.downloads.add(5 * MB, 'second');
+    before.downloads.add(1 * MB, 'first');
+    before.save();
+    after.save();
+    expect(() => after.downloads.check('third')).toThrow('all we can today');
+    // This one hears of it the next time.
+    before.downloads.check('third');
+    before.save();
+    expect(() => before.downloads.check('third')).toThrow('all we can today');
+    clock += DAY;
+    after.save();
+    after.downloads.check('third');
+    for (const copy of copies) copy.close();
+  });
+
+  it('keep what could not be saved for the next time', () => {
+    const downloads = new Downloads({}, () => clock);
+    downloads.add(MB, 'someone');
+    expect(() =>
+      downloads.save(() => {
+        throw new Error('disk full');
+      }),
+    ).toThrow('disk full');
+    downloads.save((_, bytes) => {
+      expect(bytes).toBe(MB);
+      return bytes;
+    });
   });
 
   it('are never skipped for a video without an owner', async () => {
