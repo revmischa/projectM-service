@@ -12,7 +12,7 @@ import { joinNetworks, networksOf } from '../../../src/service/network.ts';
 import { Store } from '../../../src/service/store.ts';
 import { SignedLinks } from '../../../src/storage/links.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
-import { videoKey } from '../../../src/storage/storage.ts';
+import { type DownloadOptions, videoKey } from '../../../src/storage/storage.ts';
 import { testDatabase } from '../service/database.ts';
 import { DAY } from '../service/harness.ts';
 
@@ -233,8 +233,8 @@ describe('download limits', () => {
     const downloads = new Downloads({ total: 100 * MB }, () => clock);
     app.use(downloads.middleware((c) => c.req.header('from') ?? 'someone'));
     const options = { links, size: (of: string) => storage.size(of), now: () => clock };
-    const downloadUrl = (_key: string, { expiresAt }: { expiresAt: number }) =>
-      `https://videos.example/?for=${(expiresAt - clock) / 60_000}`;
+    const downloadUrl = (_key: string, { expiresAt, isSaved }: DownloadOptions) =>
+      `https://videos.example/?for=${(expiresAt - clock) / 60_000}${isSaved ? '&save' : ''}`;
     app.route('/', bucketFileRoutes({ ...options, downloadUrl, ownerOf: async () => 'ann' }));
     const open = async (url = link, init: RequestInit = {}) => {
       const response = await app.request(url, init);
@@ -254,6 +254,7 @@ describe('download limits', () => {
     expect(await open()).toBe(minutes(15));
     clock += 14 * 60_000;
     expect(await open()).toBe(minutes(1));
+    expect(await open(`${link}&save`)).toBe(`${minutes(1)}&save`);
     expect(await counted()).toBe(10);
     clock += 1000;
     expect(await open()).toBe(minutes(15));

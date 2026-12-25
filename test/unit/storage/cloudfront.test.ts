@@ -15,6 +15,10 @@ it('signs a link to one file, with its name and an end', () => {
   expect(link).toContain('My%20song.mp4');
   const name = url.searchParams.get('response-content-disposition');
   expect(name).toBe('inline; filename="My song.mp4"');
+  const saved = new URL(
+    links('videos/a.mp4', { filename: 'a.mp4', expiresAt: 1_800_000_000_000, isSaved: true }),
+  );
+  expect(saved.searchParams.get('response-content-disposition')).toMatch(/^attachment; /);
   expect(url.searchParams.get('Expires')).toBe('1800000000');
   expect(url.searchParams.get('Key-Pair-Id')).toBe('K123');
 

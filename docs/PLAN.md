@@ -154,12 +154,13 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   CloudFront needs the right to list the bucket, or a missing picture of a preset is a 403.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
 - **Limits on downloads**: a link to a video leads to the service, which counts all of it and sends the visitor on to
-  CloudFront for 15 minutes. Only the day's total is shared between copies of the service. The page loads the start of
-  each video when it is near, which would count too, so it should wait until someone presses play. And its Download
-  button needs a link that says `attachment`, or browsers open a video from another host and don't save it.
+  CloudFront for 15 minutes. Only the day's total is shared between copies of the service.
   Before launch: first copies need a limit per address too, since opening a link is all it takes to count a whole video,
-  and the day's limit needs room for one more video. Try one of more than 15 minutes in Chrome, Safari and Firefox, as
-  its second link ends before the video does.
+  and the day's limit needs room for one more video. Chrome keeps to the second link
+  for all parts of a video, so one of more than 15 minutes needs a new one on the way. Try that, also in Safari and Firefox.
+- **No caching for `/videos/*`**: use AWS's `CachingDisabled`, and an origin request policy that passes the query on. The
+  policy for the page ignores the query, so someone who wants to save a video could get the cached answer for playing
+  it. Few people watch the same video, S3 to CloudFront costs nothing, and a deleted video is gone at once.
 - **Downloads** go through CloudFront, never straight from S3, where a GB costs $0.09 after the first 100 GB a
   month. Only the worker reads songs there directly, a few MB each.
 - **To try early** on the test stage: a request with a key, one with a body, a webhook from Stripe, an MCP call, and one

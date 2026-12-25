@@ -8,11 +8,21 @@ export interface Transfer {
   urls: string[];
 }
 
+export interface DownloadOptions {
+  filename: string;
+  expiresAt: number;
+  /** For saving the file and not for playing it. */
+  isSaved?: boolean;
+}
+
+export const dispositionOf = ({ filename, isSaved }: Omit<DownloadOptions, 'expiresAt'>) =>
+  `${isSaved ? 'attachment' : 'inline'}; filename="${filename}"`;
+
 /** Where uploads and videos live: a directory locally, an S3-style bucket when deployed. */
 export interface Storage {
   /** A URL the client can PUT a file of exactly this size to, without other credentials. */
   uploadUrl(key: string, options: { bytes: number; expiresAt: number }): Promise<string>;
-  downloadUrl(key: string, options: { filename: string; expiresAt: number }): string;
+  downloadUrl(key: string, options: DownloadOptions): string;
   /** A URL for our own worker to get a file from. */
   sourceUrl(key: string, options: { expiresAt: number }): Promise<string>;
   /**

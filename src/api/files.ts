@@ -4,16 +4,20 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { z } from 'zod';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { ServiceError } from '../service/errors.ts';
 import { NO_ROOM } from '../service/remote-queue.ts';
 import type { LocalStorage } from '../storage/local.ts';
+import { dispositionOf } from '../storage/storage.ts';
 import type { DownloadEnv } from './downloads.ts';
 
 const expired = () => new ServiceError('unauthorized', 'This link is not valid or has expired');
 const missing = () => new ServiceError('not_found', 'No such file');
+
+/** Not signed, since anyone with the link may save the file as well. */
+export const isSaved = (c: Context) => c.req.query('save') !== undefined;
 
 export interface FileOptions {
   /** Whether a file belongs to something that hasn't been deleted. */
@@ -94,7 +98,7 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
       if (!account) throw missing();
       const headers = {
         'cache-control': 'private, max-age=3600',
-        'content-disposition': `inline; filename="${extra}"`,
+        'content-disposition': dispositionOf({ filename: extra, isSaved: isSaved(c) }),
       };
       const onSend = (size: number) => c.get('startDownload')?.({ key, size, account });
       return sendFile(storage.path(key), 'video/mp4', c.req.header('range'), headers, onSend);

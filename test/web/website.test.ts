@@ -166,7 +166,8 @@ it('only loads videos and covers that are near', async () => {
   await page.evaluate('new Promise((done) => setTimeout(done, 200))');
   expect(await loaded()).toEqual([null, 'none']);
   await last.scrollIntoViewIfNeeded();
-  await expect.poll(loaded).toEqual([expect.stringMatching(/frame\.jpg$/), 'metadata']);
+  // The cover is enough until someone presses play.
+  await expect.poll(loaded).toEqual([expect.stringMatching(/frame\.jpg$/), 'none']);
 });
 
 it('makes a video, replaces one visual and remembers both', async () => {
@@ -1500,7 +1501,10 @@ it('gets new links when the old ones have expired', async () => {
     page.getByText('Download').click(),
   ]);
   expect(await download.failure()).toBeNull();
-  expect(download.url()).not.toBe(old);
+  expect(download.url()).toMatch(/&save$/);
+  expect(download.url()).not.toContain(old);
+  const saved = await fetch(download.url());
+  expect(saved.headers.get('content-disposition')).toMatch(/^attachment; filename="projectm-/);
 
   // As if it had been playing. The fake renderer doesn't make a video that can.
   await page.evaluate('const later = Date.now() + 7_200_000; Date.now = () => later');

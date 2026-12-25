@@ -653,8 +653,9 @@ function loadWhenNear(video, cover) {
     (entries) => {
       if (!entries.some(({ isIntersecting }) => isIntersecting)) return;
       observer.disconnect();
+      // Without a cover there is only its first picture to show. Loading that can count as a download.
       if (cover) video.poster = cover;
-      video.preload = 'metadata';
+      else video.preload = 'metadata';
     },
     { rootMargin: '400px' },
   );
@@ -734,11 +735,15 @@ function finished(card, render) {
       card.remove();
       $('made').hidden = $('videos').children.length === 0;
     });
-  const download = el('a', { href: render.videoUrl, download: '', textContent: 'Download' });
+  // Browsers ignore `download` when a link leads to another host, so the link says it too.
+  const toSave = (url) => `${url}&save`;
+  const download = el('a', {
+    ...{ href: toSave(render.videoUrl), download: '', textContent: 'Download' },
+  });
   download.onclick = (event) => {
     event.preventDefault();
     run(download, async () => {
-      el('a', { href: await freshUrl(card, render), download: '' }).click();
+      el('a', { href: toSave(await freshUrl(card, render)), download: '' }).click();
     });
   };
   return [

@@ -3,6 +3,7 @@ import { ServiceError } from '../service/errors.ts';
 import type { SignedLinks } from '../storage/links.ts';
 import type { Storage } from '../storage/storage.ts';
 import type { DownloadEnv } from './downloads.ts';
+import { isSaved } from './files.ts';
 
 /** The rule for `/v1/*` brings requests for these to the service. */
 export const BUCKET_FILES = '/v1/files/';
@@ -39,7 +40,7 @@ export function bucketFileRoutes(options: BucketFileOptions) {
       return new Response(null, { headers: { ...headers, ...about } });
     }
     const expiresAt = c.get('countDownload')({ key, size: bytes, account });
-    const location = downloadUrl(key, { filename, expiresAt });
+    const location = downloadUrl(key, { filename, expiresAt, isSaved: isSaved(c) });
     return new Response(null, { status: 302, headers: { ...headers, location } });
   });
 }
