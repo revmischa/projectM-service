@@ -54,14 +54,16 @@ it('turns an upload into a video over HTTP', async () => {
   expect((await fetch(upload.url, { method: 'PUT', body: new Uint8Array(song) })).status).toBe(204);
   const { presets } = await call('GET', '/v1/presets?search=blue');
   const ids = [presets[0].id];
-  const { id } = await call('POST', '/v1/renders', {
+  const created = await call('POST', '/v1/renders', {
     uploadId: upload.id,
     presetSeconds: 3,
     presets: { mode: 'list', ids },
   });
+  expect(created).toMatchObject({ id: expect.any(String) });
+  const { id } = created;
   await expect
-    .poll(async () => (await call('GET', `/v1/renders/${id}`)).status, { timeout: 60_000 })
-    .toMatch(/done|failed/);
+    .poll(() => call('GET', `/v1/renders/${id}`), { timeout: 60_000, interval: 500 })
+    .toMatchObject({ status: expect.stringMatching(/done|failed/) });
 
   const render = await call('GET', `/v1/renders/${id}`);
   expect(render).toMatchObject({ status: 'done', error: null });

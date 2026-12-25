@@ -61,6 +61,28 @@ function drawControls() {
   $('stage-next').hidden = following !== null;
 }
 
+/** Where the loops are that have arrived. Both videos show the same one, and it is loaded once. */
+const arrived = new Map();
+async function load(id) {
+  if (!arrived.has(id)) {
+    const response = await fetch(`/backdrop/${id}.mp4`);
+    if (!response.ok) throw new Error(`No loop: ${response.status}`);
+    const url = URL.createObjectURL(await response.blob());
+    if (arrived.has(id)) URL.revokeObjectURL(url);
+    else arrived.set(id, url);
+  }
+  const url = arrived.get(id);
+  // The one that was shown last goes to the end, so the first is the one to forget.
+  arrived.delete(id);
+  arrived.set(id, url);
+  if (arrived.size > BY_ITSELF + 2) {
+    const [oldest, old] = arrived.entries().next().value;
+    arrived.delete(oldest);
+    URL.revokeObjectURL(old);
+  }
+  return url;
+}
+
 let wanted = 0;
 /** What is there stays until the next picture has arrived, or for good if it doesn't. */
 async function showLoop() {
@@ -73,15 +95,29 @@ async function showLoop() {
     () => false,
   );
   if (!loaded || turn !== wanted || following) return;
-  for (const video of loops) {
-    video.poster = picture.src;
-    // Someone who doesn't want movement shouldn't download it either.
-    video.preload = paused ? 'none' : 'auto';
-    video.src = `/backdrop/${id}.mp4`;
+  const show = (url) => {
+    for (const video of loops) {
+      video.poster = picture.src;
+      if (url) video.src = url;
+      else if (video.hasAttribute('src')) {
+        video.removeAttribute('src');
+        video.load();
+      }
+    }
+    $('example-name').textContent = name;
+  };
+  // Someone who doesn't want movement doesn't download it either. Others see the picture first.
+  const waits = paused || !loop.hasAttribute('src');
+  if (waits) {
+    show(null);
+    write(name, `/backdrop/${id}.milk`);
+    if (paused) return;
   }
-  $('example-name').textContent = name;
+  const url = await load(id).catch(() => null);
+  if (turn !== wanted || following) return;
+  show(url);
+  if (!waits) write(name, `/backdrop/${id}.milk`);
   if (!paused) play();
-  write(name, `/backdrop/${id}.milk`);
 }
 
 function play() {
@@ -141,7 +177,8 @@ $('stage-pause').onclick = () => {
   paused = !paused;
   if (paused) pause();
   if (paused && following) stopFollowing();
-  else if (!paused) play();
+  else if (!paused && loop.hasAttribute('src')) play();
+  else if (!paused && !following) showLoop();
   drawControls();
 };
 $('stage-next').onclick = () => next();

@@ -1401,5 +1401,37 @@ it('keeps the picture behind the page until the next one is there', async () => 
   await page.unroute('**/backdrop/*');
   await page.click('#stage-next');
   await expect.poll(() => name.textContent()).not.toBe(title);
-  expect(await shown()).not.toEqual(before);
+  await expect.poll(shown).not.toEqual(before);
+});
+
+it('loads each loop once, and shows its picture if it does not arrive', async () => {
+  const other = await page.context().newPage();
+  const asked: string[] = [];
+  let refuse = false;
+  await other.route('**/backdrop/*.mp4', (route) => {
+    asked.push(route.request().url());
+    return refuse ? route.fulfill({ status: 503 }) : route.continue();
+  });
+  await other.goto(page.url());
+  const sources = () =>
+    other.evaluate("['stage-loop', 'example'].map((id) => document.getElementById(id).src)");
+  await expect.poll(sources).toEqual([expect.stringMatching(/^blob:/), expect.anything()]);
+  const name = other.locator('#example-name');
+  const first = await name.textContent();
+  refuse = true;
+  await other.click('#stage-next');
+  await expect.poll(() => name.textContent()).not.toBe(first);
+  await expect.poll(sources).toEqual(['', '']);
+  refuse = false;
+  // Around once, and once more.
+  const count = 4;
+  for (let i = 0; i < count * 2; i++) {
+    const before = await name.textContent();
+    await other.click('#stage-next');
+    await expect.poll(() => name.textContent()).not.toBe(before);
+    await expect.poll(sources).toEqual([expect.stringMatching(/^blob:/), expect.anything()]);
+  }
+  // All of them once, and again the one that was refused.
+  expect(asked).toHaveLength(count + 1);
+  await other.close();
 });

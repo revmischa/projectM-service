@@ -29,7 +29,7 @@ it('counts the website and videos toward the limits on downloads', async () => {
     return response.status;
   };
   expect([await get('/'), await get(videoUrl)]).toEqual([200, 200]);
-  for (let i = 0; i < 3; i++) await get('/backdrop/1f349e9a1d41.mp4');
+  for (let i = 0; i < 50; i++) await get('/app.js');
   expect([await get('/'), await get('/openapi.json'), await get(videoUrl)]).toEqual([
     429, 429, 429,
   ]);
