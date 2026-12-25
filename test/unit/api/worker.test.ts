@@ -11,8 +11,9 @@ import { RemoteWorker, workerRoutes } from '../../../src/api/worker.ts';
 import { RenderError } from '../../../src/render/render.ts';
 import { maxVideoBytes } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
-import { type Job, LocalQueue } from '../../../src/service/queue.ts';
+import { type Job, LEASE_MS, LocalQueue } from '../../../src/service/queue.ts';
 import { RemoteQueue } from '../../../src/service/remote-queue.ts';
+import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
 import { Worker } from '../../../src/service/worker.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
 import { DAY, FREE_SPEC, harness, PAID_SPEC } from '../service/harness.ts';
@@ -32,10 +33,10 @@ let answer: (
 const logged: string[] = [];
 
 async function start(limits: RenderLimits = {}, disk: { realDisk?: boolean } = {}) {
-  h = await harness({ startingCredits: 100, ...disk });
+  h = await harness({ startingCredits: 100, remote: true, ...disk });
   const now = () => h.clock.now;
   const budget = new RenderBudget(h.store, limits);
-  const queue = new LocalQueue({ store: h.store, storage: h.storage, budget, now });
+  const queue = new LocalQueue({ store: h.store, storage: h.storage, copies: 1, budget, now });
   const app = createApp({
     service: h.service,
     signIn: h.signIn,
@@ -215,6 +216,50 @@ describe('a worker on another machine', () => {
       await worker.runOnce();
       expect(duringRender).toMatchObject({ code: 'busy' });
       await h.upload();
+    });
+
+    it('counts the part of the video that is here only once', async () => {
+      const id = await ask(PAID_SPEC);
+      const owner = 'worker-a';
+      const upload = () => h.upload().then(() => 'ok', String);
+      const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 90 };
+      await post('claim', { owner, presets: h.catalog.version, protocol: 2 });
+      await post(`renders/${id}/tries`, { owner, ...chosen });
+      const MiB = 1024 ** 2;
+      const video = maxVideoBytes(PAID_SPEC, 90);
+      h.disk.free = 5e9 + MAX_UPLOAD_BYTES + video - MiB;
+      expect(await upload()).toContain('no room');
+
+      let more: ReadableStreamDefaultController | undefined;
+      const body = new ReadableStream({
+        start: (controller) => {
+          more = controller;
+        },
+      });
+      const receiving = h.storage.receive(`videos/${id}--${owner}.mp4`, body, 4 * MiB);
+      more?.enqueue(Buffer.alloc(2 * MiB));
+      await expect.poll(upload).toBe('ok');
+      more?.enqueue(Buffer.alloc(2 * MiB));
+      more?.close();
+      await receiving;
+      expect(await upload()).toBe('ok');
+      h.disk.free -= 4 * MiB;
+      expect(await upload()).toContain('no room');
+    });
+
+    it('keeps no room for a worker that is gone', async () => {
+      await ask(PAID_SPEC);
+      h.disk.free = 5e9 + maxVideoBytes(PAID_SPEC, 90);
+      let whileGone: unknown;
+      worker = workerWith({ url, token, presets: h.catalog.version }, 1, async (input) => {
+        const result = await renderMp4(input);
+        await expect(h.upload()).rejects.toThrow('no room');
+        h.clock.now += LEASE_MS + 1;
+        whileGone = await h.upload().catch(String);
+        return result;
+      });
+      await worker.runOnce();
+      expect(whileGone).toMatch(/^upl_/);
     });
 
     it('waits with a finished video, and does not make it again if that never helps', async () => {

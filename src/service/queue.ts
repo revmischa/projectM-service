@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { folderSize } from '../render/size.ts';
 import { maxVideoBytes } from '../render/spec.ts';
 import type { Storage } from '../storage/storage.ts';
 import { uploadKey, videoKey } from '../storage/storage.ts';
@@ -66,11 +68,32 @@ export class NoRoomError extends Error {
   override name = 'NoRoomError';
 }
 
-/** What the videos that are being made can take, each of them `copies` times. */
-export const reservedBytes = (store: Store, copies: number): number =>
-  store
-    .rendering()
-    .reduce((sum, { spec, seconds }) => sum + maxVideoBytes(spec, seconds) * copies, 0);
+/**
+ * How often a video is written to the service's disk. Rendering writes it once, and then again with its
+ * index at the start. From another machine, it arrives once.
+ */
+export type Copies = 1 | 2;
+
+/** More than one render has, with a preset every few seconds. */
+const MAX_WORK_FILES = 5000;
+
+/** How much there is of a video that is made here. With its song, which is small next to a video. */
+export const writtenIn = (workDir: string, owner: string): Promise<number> =>
+  folderSize(join(workDir, owner), MAX_WORK_FILES).then(({ bytes }) => bytes);
+
+/** What the videos that are being made may still take. `written` is how much of one there is. */
+export async function reservedBytes(
+  store: Store,
+  now: number,
+  copies: Copies,
+  written: (render: { id: string; owner: string }) => Promise<number>,
+): Promise<number> {
+  const left = store.rendering(now).map(async (render) => {
+    const most = maxVideoBytes(render.spec, render.seconds) * copies;
+    return Math.max(0, most - (await written(render)));
+  });
+  return (await Promise.all(left)).reduce((sum, bytes) => sum + bytes, 0);
+}
 
 export const FAILURES = {
   bad_audio: 'We could not find any audio in that file',
@@ -90,6 +113,7 @@ const internalError: RenderFailure = { code: 'internal', message: FAILURES.inter
 export interface LocalQueueOptions {
   store: Store;
   storage: Storage;
+  copies: Copies;
   budget?: RenderBudget;
   leaseMs?: number;
   log?: (message: string, details: Record<string, unknown>) => void;
@@ -100,6 +124,7 @@ export interface LocalQueueOptions {
 export class LocalQueue implements Queue {
   readonly #store: Store;
   readonly #storage: Storage;
+  readonly #copies: Copies;
   readonly #budget: RenderBudget;
   readonly #leaseMs: number;
   readonly #log: NonNullable<LocalQueueOptions['log']>;
@@ -108,6 +133,7 @@ export class LocalQueue implements Queue {
   constructor(options: LocalQueueOptions) {
     this.#store = options.store;
     this.#storage = options.storage;
+    this.#copies = options.copies;
     this.#budget = options.budget ?? new RenderBudget(options.store);
     this.#leaseMs = options.leaseMs ?? LEASE_MS;
     this.#log = options.log ?? (() => {});
@@ -139,7 +165,8 @@ export class LocalQueue implements Queue {
   ) {
     const render = this.#store.renderOf(id, owner);
     if (!render) return false;
-    if (!(await this.#storage.hasRoom(maxVideoBytes(render.spec, chosen.durationSeconds)))) {
+    const most = maxVideoBytes(render.spec, chosen.durationSeconds) * this.#copies;
+    if (!(await this.#storage.hasRoom(most))) {
       throw new NoRoomError('The service has no room for this video');
     }
     return this.#store.transaction(() => {

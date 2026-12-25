@@ -20,3 +20,6 @@ export const VIDEOS_KEEP_FREE_BYTES = 1e9;
 
 export const uploadKey = (uploadId: string) => `uploads/${uploadId}`;
 export const videoKey = (renderId: string) => `videos/${renderId}.mp4`;
+/** Until it is finished, a video belongs to one worker, so that another can't replace it. */
+export const pendingVideoKey = (renderId: string, owner: string) =>
+  videoKey(`${renderId}--${owner}`);

@@ -19,7 +19,7 @@ import {
 import { NO_ROOM, PROTOCOL } from '../service/remote-queue.ts';
 import type { Store } from '../service/store.ts';
 import type { LocalStorage } from '../storage/local.ts';
-import { uploadKey, videoKey } from '../storage/storage.ts';
+import { pendingVideoKey, uploadKey, videoKey } from '../storage/storage.ts';
 
 /** The longest video in the best quality is about 9 GB. */
 const MAX_VIDEO_BYTES = 12 * 1024 ** 3;
@@ -68,9 +68,6 @@ export class RemoteWorker {
     return this.#seenAt === null ? null : Math.round((now - this.#seenAt) / 1000);
   }
 }
-
-/** Until it is finished, a video belongs to one worker, so that another can't replace it. */
-const pendingKey = (id: string, owner: string) => videoKey(`${id}--${owner}`);
 
 /**
  * For one worker on another machine. It only calls us, so that machine needs no open port. Its
@@ -154,7 +151,7 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   });
   app.post('/worker/renders/:id/finish', limit, async (c) => {
     const { owner } = await read(c, onlyOwner);
-    const pending = pendingKey(id(c), owner);
+    const pending = pendingVideoKey(id(c), owner);
     if (store.renderOf(id(c), owner) && !(await isVideo(storage.path(pending)))) {
       throw new ServiceError('upload_missing', 'PUT the video first');
     }
@@ -199,7 +196,7 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
       throw new ServiceError('invalid_request', 'Send the video, with its size');
     }
     const body = c.req.raw.body as ReadableStream<Uint8Array>;
-    const key = pendingKey(owned(c).id, c.req.query('owner') ?? '');
+    const key = pendingVideoKey(owned(c).id, c.req.query('owner') ?? '');
     try {
       await storage.receive(key, body, size);
     } catch (error) {

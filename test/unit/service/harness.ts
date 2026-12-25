@@ -6,13 +6,13 @@ import type { RenderInput, RenderResult } from '../../../src/render/render.ts';
 import type { RenderSpec } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import type { OpenIdProvider } from '../../../src/service/openid.ts';
-import { LocalQueue, reservedBytes } from '../../../src/service/queue.ts';
+import { LocalQueue, reservedBytes, writtenIn } from '../../../src/service/queue.ts';
 import { RenderService, type RenderServiceOptions } from '../../../src/service/service.ts';
 import { SignIn } from '../../../src/service/sign-in.ts';
 import { Store } from '../../../src/service/store.ts';
 import { Worker } from '../../../src/service/worker.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
-import { uploadKey } from '../../../src/storage/storage.ts';
+import { pendingVideoKey, uploadKey } from '../../../src/storage/storage.ts';
 
 export const id = (n: number) => n.toString(16).padStart(12, '0');
 export const FREE_SPEC: RenderSpec = { quality: '720p', fps: 30, presetSeconds: 30 };
@@ -33,20 +33,27 @@ export async function harness(
     google?: OpenIdProvider | undefined;
     /** Asks the disk for its free space, which takes a moment, instead of going by `disk`. */
     realDisk?: boolean;
+    /** Has its worker on another machine. */
+    remote?: boolean;
   } & Partial<RenderServiceOptions> = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'service-'));
-  const { baseUrl = 'http://x', limits, google, realDisk, ...serviceOptions } = options;
+  const { baseUrl = 'http://x', limits, google, realDisk, remote, ...serviceOptions } = options;
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
   const store = new Store(join(dir, 'db.sqlite'));
   /** Room on the disk that has everything. */
   const disk = { free: 1e12 };
   const freeBytes = async () => disk.free;
-  const storage = new LocalStorage({
+  const workDir = join(dir, 'work');
+  const copies = remote ? 1 : 2;
+  const storage: LocalStorage = new LocalStorage({
     ...{ dir: join(dir, 'files'), baseUrl, secret: 's' },
     ...(realDisk ? {} : { freeBytes }),
-    reservedBytes: () => reservedBytes(store, 2),
+    reservedBytes: () =>
+      reservedBytes(store, clock.now, copies, ({ id, owner }) =>
+        remote ? storage.size(pendingVideoKey(id, owner)) : writtenIn(workDir, owner),
+      ),
   });
   const catalog = new PresetCatalog(presets);
   const budget = new RenderBudget(store, limits);
@@ -69,10 +76,10 @@ export async function harness(
     return { durationSeconds, renderSeconds: 1 };
   };
   const worker = new Worker({
-    queue: new LocalQueue({ store, storage, budget, now }),
+    queue: new LocalQueue({ store, storage, copies, budget, now }),
     ...{ catalog, render, now, freeBytes },
     presetPath: (path) => path,
-    workDir: join(dir, 'work'),
+    workDir,
     log: () => {},
   });
 

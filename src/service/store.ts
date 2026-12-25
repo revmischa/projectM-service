@@ -873,12 +873,17 @@ export class Store {
     );
   }
 
-  /** The videos that are being made, once it is known how long they are. */
-  rendering(): { spec: RenderSpec; seconds: number }[] {
+  /**
+   * The videos that are being made, once it is known how long they are. Not the ones whose worker is
+   * gone, which nobody may ever go on with.
+   */
+  rendering(now: number): { id: string; owner: string; spec: RenderSpec; seconds: number }[] {
     return this.#all(
-      `SELECT spec, duration_seconds FROM renders
-       WHERE status = 'rendering' AND duration_seconds IS NOT NULL`,
+      `SELECT id, owner, spec, duration_seconds FROM renders
+       WHERE status = 'rendering' AND duration_seconds IS NOT NULL AND lease_until >= ?`,
+      now,
     ).map((row) => ({
+      ...{ id: String(row.id), owner: String(row.owner) },
       spec: JSON.parse(String(row.spec)),
       seconds: Number(row.duration_seconds),
     }));

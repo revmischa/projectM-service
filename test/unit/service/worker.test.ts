@@ -1,6 +1,6 @@
 import { once } from 'node:events';
-import { mkdir, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
@@ -10,6 +10,7 @@ import type { RenderLimits } from '../../../src/service/budget.ts';
 import { LocalQueue } from '../../../src/service/queue.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
 import { RenderService } from '../../../src/service/service.ts';
+import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
 import { Worker, type WorkerOptions } from '../../../src/service/worker.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
 import { DAY, FREE_SPEC, harness, id, PAID_SPEC } from './harness.ts';
@@ -34,7 +35,7 @@ function other(options: Partial<WorkerOptions>) {
   const logged: string[] = [];
   const worker = new Worker({
     queue: new LocalQueue({
-      ...{ store: h.store, storage: h.storage, now: () => h.clock.now },
+      ...{ store: h.store, storage: h.storage, copies: 2, now: () => h.clock.now },
       ...(options.leaseMs ? { leaseMs: options.leaseMs } : {}),
     }),
     ...{ catalog: h.catalog, render: h.render, now: () => h.clock.now },
@@ -409,6 +410,58 @@ describe('a full disk', () => {
       expect(credits()).toBe(5);
     },
   );
+
+  describe('and uploads', () => {
+    const video = maxVideoBytes(PAID_SPEC, 90) * 2;
+    const MiB = 1024 ** 2;
+
+    it('leaves them the room that the video no longer needs', async () => {
+      const answers: unknown[] = [];
+      const upload = async () => answers.push(await h.upload().then(() => 'ok', String));
+      const { worker } = other({
+        render: async (input) => {
+          const result = await h.render(input);
+          h.disk.free = 5e9 + MAX_UPLOAD_BYTES + video - 3 * MiB;
+          await upload();
+          const folder = join(dirname(input.outputPath), '.render-1');
+          await mkdir(folder);
+          await writeFile(join(folder, 'video.mp4.partial'), Buffer.alloc(2 * MiB));
+          await upload();
+          await writeFile(join(folder, 'video.mp4'), Buffer.alloc(2 * MiB));
+          await upload();
+          return result;
+        },
+      });
+      const renderId = await start(PAID_SPEC);
+      await worker.runOnce();
+      expect(fresh(renderId).status).toBe('done');
+      expect(answers).toEqual([expect.stringContaining('no room'), answers[0], 'ok']);
+    });
+
+    it('does not start a video in the room that those on their way have', async () => {
+      h.store.addCredits(h.account.id, 5, 'more', 1);
+      const [first, second] = [await start(PAID_SPEC), await start(PAID_SPEC)];
+      const started = Promise.withResolvers<void>();
+      const arrived = Promise.withResolvers<void>();
+      const pull = async (body: ReadableStreamDefaultController) => {
+        started.resolve();
+        await arrived.promise;
+        body.close();
+      };
+      const slow = new ReadableStream({ pull }, { highWaterMark: 0 });
+      const receiving = h.storage.receive('uploads/slow', slow, MAX_UPLOAD_BYTES);
+      await started.promise;
+      h.disk.free = video + 1e9 + MAX_UPLOAD_BYTES - 1;
+      await h.worker.runOnce();
+      expect(h.rendered).toEqual([]);
+      expect(fresh(first)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
+
+      arrived.resolve();
+      await receiving;
+      await h.worker.runOnce();
+      expect(fresh(second).status).toBe('done');
+    });
+  });
 
   it('is not what a tool says about a song', async () => {
     h.renderer.beforeDecoding = () => {
