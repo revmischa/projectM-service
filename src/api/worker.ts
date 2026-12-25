@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import type { ReadableStream } from 'node:stream/web';
 import { type Context, Hono } from 'hono';
@@ -8,30 +8,44 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { ServiceError } from '../service/errors.ts';
-import { type Job, LimitReachedError, type Queue } from '../service/queue.ts';
+import {
+  FAILURES,
+  type FailureCode,
+  type Job,
+  LimitReachedError,
+  type LocalQueue,
+} from '../service/queue.ts';
+import { PROTOCOL } from '../service/remote-queue.ts';
 import type { Store } from '../service/store.ts';
 import type { LocalStorage } from '../storage/local.ts';
 import { uploadKey, videoKey } from '../storage/storage.ts';
 
 /** The longest video in the best quality is about 9 GB. */
 const MAX_VIDEO_BYTES = 12 * 1024 ** 3;
+/** More than the longest render may take, with its uploads. */
+const MAX_RENDER_MS = 24 * 60 * 60 * 1000;
 
 const ownerSchema = z.string().regex(/^[\w-]{8,64}$/);
-export const claimSchema = z.strictObject({ owner: ownerSchema, presets: z.string() });
+export const claimSchema = z.strictObject({
+  owner: ownerSchema,
+  presets: z.string(),
+  protocol: z.number(),
+});
 export const trySchema = z.strictObject({
   owner: ownerSchema,
+  tryId: z.uuid(),
   presets: z.array(z.string()).min(1).max(1000),
   durationSeconds: z.number().positive(),
 });
 export const requeueSchema = z.strictObject({ owner: ownerSchema, countAttempt: z.boolean() });
 export const failSchema = z.strictObject({
   owner: ownerSchema,
-  failure: z.strictObject({ code: z.string().max(50), message: z.string().max(500) }),
+  code: z.enum(Object.keys(FAILURES) as [FailureCode, ...FailureCode[]]),
 });
 const onlyOwner = z.strictObject({ owner: ownerSchema });
 
 export interface WorkerRoutesOptions {
-  queue: Queue;
+  queue: LocalQueue;
   store: Store;
   storage: LocalStorage;
   catalog: PresetCatalog;
@@ -54,9 +68,12 @@ export class RemoteWorker {
   }
 }
 
+/** Until it is finished, a video belongs to one worker, so that another can't replace it. */
+const pendingKey = (id: string, owner: string) => videoKey(`${id}--${owner}`);
+
 /**
- * For a worker on another machine. It only calls us, so that machine needs no open port. Its
- * token is good for the queue, and for the files of the render it has at the moment.
+ * For one worker on another machine. It only calls us, so that machine needs no open port. Its
+ * token is good for the queue, one render at a time, and for the files of that render.
  */
 export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWorker()) {
   const { queue, store, storage, catalog, token, now = Date.now } = options;
@@ -71,6 +88,9 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     worker.seen(now());
     await next();
   });
+
+  /** The render that is being made. Forgotten on a restart, which only makes this less strict. */
+  let current: { id: string; since: number; tries: Set<string> } | undefined;
 
   const limit = bodyLimit({ maxSize: 1024 * 1024 });
   const read = async <T extends z.ZodType>(c: Context, schema: T): Promise<z.output<T>> => {
@@ -87,22 +107,32 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   };
 
   app.post('/worker/claim', limit, async (c) => {
-    const { owner, presets } = await read(c, claimSchema);
+    const { owner, presets, protocol } = await read(c, claimSchema);
+    if (protocol !== PROTOCOL) {
+      throw new ServiceError('conflict', 'The worker runs another version than the service');
+    }
     if (presets !== catalog.version) {
       throw new ServiceError('conflict', 'The worker has other presets than the service');
     }
+    if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
     const { job, tookOver = false } = await queue.claim(owner);
+    if (job) current = { id: job.id, since: now(), tries: new Set() };
     return c.json({ job: job ? toJob(job) : null, tookOver });
   });
   app.get('/worker/owners', async (c) => c.json({ owners: await queue.activeOwners() }));
   app.post('/worker/renders/:id/renew', limit, async (c) => {
     const { owner } = await read(c, onlyOwner);
-    return c.json({ mine: await queue.renew(id(c), owner) });
+    const tooLong = current?.id === id(c) && now() - current.since > MAX_RENDER_MS;
+    return c.json({ mine: !tooLong && (await queue.renew(id(c), owner)) });
   });
   app.post('/worker/renders/:id/tries', limit, async (c) => {
-    const { owner, ...chosen } = await read(c, trySchema);
+    const { owner, tryId, ...chosen } = await read(c, trySchema);
+    // It didn't get our answer.
+    if (current?.tries.has(tryId)) return c.json({ mine: Boolean(store.renderOf(id(c), owner)) });
     try {
-      return c.json({ mine: await queue.startTry(id(c), owner, chosen) });
+      const mine = await queue.startTry(id(c), owner, chosen);
+      if (mine) current?.tries.add(tryId);
+      return c.json({ mine });
     } catch (error) {
       if (!(error instanceof LimitReachedError)) throw error;
       return c.json({ limit: error.message });
@@ -110,18 +140,34 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   });
   app.post('/worker/renders/:id/finish', limit, async (c) => {
     const { owner } = await read(c, onlyOwner);
-    if (!(await storage.exists(videoKey(id(c))))) {
+    const pending = pendingKey(id(c), owner);
+    if (store.renderOf(id(c), owner) && !(await isVideo(storage.path(pending)))) {
       throw new ServiceError('upload_missing', 'PUT the video first');
     }
-    return c.json({ mine: await queue.finish(id(c), owner) });
+    const render = store.renderOf(id(c), owner);
+    if (!render) return c.json({ mine: false });
+    if (!render.presets) throw new ServiceError('conflict', 'This was never rendered');
+    const video = videoKey(render.id);
+    let published = false;
+    const publish = () => {
+      storage.rename(pending, video);
+      published = true;
+    };
+    try {
+      return c.json({ mine: await queue.finish(render.id, owner, publish) });
+    } catch (error) {
+      // Saving can still fail after it. The worker asks again, and has to find its video.
+      if (published) storage.rename(video, pending);
+      throw error;
+    }
   });
   app.post('/worker/renders/:id/requeue', limit, async (c) => {
     const { owner, countAttempt } = await read(c, requeueSchema);
     return c.json({ mine: await queue.requeue(id(c), owner, { countAttempt }) });
   });
   app.post('/worker/renders/:id/fail', limit, async (c) => {
-    const { owner, failure } = await read(c, failSchema);
-    return c.json({ mine: await queue.fail(id(c), owner, failure) });
+    const { owner, code } = await read(c, failSchema);
+    return c.json({ mine: await queue.fail(id(c), owner, code) });
   });
   app.get('/worker/renders/:id/upload', async (c) => {
     const path = storage.path(uploadKey(owned(c).uploadId));
@@ -139,10 +185,29 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
       throw new ServiceError('invalid_request', 'Send the video, with its size');
     }
     const body = c.req.raw.body as ReadableStream<Uint8Array>;
-    await storage.receive(videoKey(owned(c).id), body, size);
+    const key = pendingKey(owned(c).id, c.req.query('owner') ?? '');
+    await storage.receive(key, body, size).catch((error: unknown) => {
+      if (!(error instanceof ServiceError) || error.code !== 'conflict') throw error;
+      // The connection broke, and we haven't noticed yet.
+      throw new ServiceError('busy', 'Still receiving this video. Try again in a moment');
+    });
+    // It may have lost the render in the meantime.
+    owned(c);
     return c.body(null, 204);
   });
   return app;
+}
+
+/** A look at the start. Whether it is a good one is checked where it was made. */
+async function isVideo(path: string): Promise<boolean> {
+  const file = await open(path).catch(() => null);
+  if (!file) return false;
+  try {
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(8), 0, 8, 0);
+    return bytesRead === 8 && buffer.toString('latin1', 4) === 'ftyp';
+  } finally {
+    await file.close();
+  }
 }
 
 /** Leaves out whose it is. */

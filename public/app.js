@@ -999,6 +999,62 @@ addEventListener('drop', (event) => {
   showFile();
 });
 
+// Songs to try it with, and what we made of them
+
+const samplePresets = [];
+let sample;
+
+function showSample(chosen) {
+  sample = chosen;
+  samplePresets.splice(0, Infinity, ...chosen.presets);
+  const video = $('sample');
+  const playing = !video.paused;
+  video.poster = `/samples/${chosen.id}.jpg`;
+  video.src = `/samples/${chosen.id}.mp4`;
+  if (playing) video.play().catch(() => {});
+  for (const button of $('sample-names').children) {
+    button.setAttribute('aria-pressed', button.value === chosen.id);
+  }
+}
+
+/** Puts it where a file from the computer goes, so the rest works the same. */
+async function useSample({ id, title }) {
+  const response = await fetch(`/samples/${id}.mp3`).catch(() => null);
+  if (!response?.ok) throw new Error('We could not get that song. Try again');
+  const files = new DataTransfer();
+  files.items.add(new File([await response.blob()], `${title}.mp3`, { type: 'audio/mpeg' }));
+  $('file').files = files.files;
+  showFile();
+  $('drop').scrollIntoView({ block: 'nearest' });
+}
+
+async function showSamples() {
+  const response = await fetch('/samples/index.json').catch(() => null);
+  if (!response?.ok) return;
+  const { by, samples } = await response.json();
+  if (samples.length === 0) return;
+  $('sample-names').replaceChildren(
+    ...samples.map((one) => {
+      const button = el('button', { type: 'button', value: one.id, textContent: one.title });
+      button.onclick = () => showSample(one);
+      return button;
+    }),
+  );
+  const artist = by.url ? el('a', { href: by.url, textContent: by.name }) : by.name;
+  $('sample-credit').replaceChildren('Music by ', artist, '. ');
+  const video = el('video', { id: 'sample', controls: true, playsInline: true, preload: 'none' });
+  $('sample-player').replaceChildren(video);
+  showSample(samples[0]);
+  follow(video, samplePresets);
+  $('samples').hidden = false;
+  $('use-sample').onclick = () => run($('use-sample'), () => useSample(sample));
+  const other = samples[Math.floor(Math.random() * samples.length)];
+  $('borrow').textContent = `No song at hand? Try "${other.title}"`;
+  $('borrow').hidden = false;
+  $('borrow').onclick = () => run($('borrow'), () => useSample(other));
+}
+showSamples();
+
 for (const input of document.querySelectorAll('[name="mode"]')) {
   input.onchange = () => {
     const own = checked('mode')[0] === 'list';

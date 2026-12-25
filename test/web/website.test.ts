@@ -86,7 +86,8 @@ async function start(options: StartOptions) {
   const payments = new FakePayments(url);
   const log = (message: string) => problems.push(message);
   const app = createApp({ service, signIn, payments, log, clientIp: () => '192.0.2.1' });
-  app.route('/', fileRoutes(storage, { isKnown: (key) => h.store.isFileKnown(key) }));
+  const samples = join(dir, 'samples');
+  app.route('/', fileRoutes(storage, { isKnown: (key) => h.store.isFileKnown(key), samples }));
   app.route('/', presetFileRoutes(catalog, { thumbnails: dir, pack: dir }));
   app.route(
     '/',
@@ -203,6 +204,28 @@ it('shows more presets while scrolling, shuffles them and adds random ones', asy
   await page.getByRole('button', { name: 'Add a random one' }).click();
   await page.locator('#picked li').waitFor();
   expect(await page.locator('#picked li').textContent()).toMatch(/^p1\d|^p20/);
+});
+
+it('offers songs of ours to those without one', async () => {
+  const dir = join(h.dir, 'samples');
+  await mkdir(dir);
+  const sample = (id: string) => ({ id, title: `Song ${id}`, presets: [] });
+  const list = {
+    by: { name: 'A Band', url: 'https://example.com' },
+    samples: ['a', 'b'].map(sample),
+  };
+  await writeFile(join(dir, 'index.json'), JSON.stringify(list));
+  for (const id of ['a', 'b']) await writeFile(join(dir, `${id}.mp3`), song.buffer);
+  await page.reload();
+  await page.getByRole('link', { name: 'A Band' }).waitFor();
+  await page.getByRole('button', { name: /^No song at hand/ }).waitFor();
+  await page.getByRole('button', { name: 'Song b', exact: true }).click();
+  expect(await page.locator('#sample').getAttribute('src')).toBe('/samples/b.mp4');
+  await page.getByRole('button', { name: 'Use this song' }).click();
+  await page.locator('#file-name', { hasText: 'Song b.mp3' }).waitFor();
+  await make();
+  // The pictures aren't there in this test.
+  problems.splice(0, Infinity, ...problems.filter((problem) => !problem.includes('404')));
 });
 
 it('writes the page in the code of the preset that is playing', async () => {
@@ -672,10 +695,27 @@ it('makes what was asked for, also when the form changes during the upload', asy
   expect(await shown(0)).toHaveLength(5);
 });
 
+it('asks for an account once when that fails, and again on the next click', async () => {
+  let asked = 0;
+  await page.route('**/v1/session', (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    asked++;
+    return asked === 1 ? route.fulfill({ status: 500, body: 'no' }) : route.continue();
+  });
+  await button('Buy credits').click();
+  await button('Save with a passkey').click();
+  await expect.poll(() => page.locator('#dialog-message').textContent()).not.toBe('');
+  expect(asked).toBe(1);
+  await button('Save with a passkey').click();
+  await button('Pay').waitFor();
+  expect(asked).toBe(2);
+});
+
 it('shares one account between tabs', async () => {
   await page.getByText('videos left today: 3').waitFor();
   const first = page;
   const other = await page.context().newPage();
+  other.setDefaultTimeout(8000);
   await other.goto(url);
   await other.getByText('videos left today: 3').waitFor();
   const accounts = () => h.store.accountsSince('192.0.2.1', 0);
@@ -807,4 +847,26 @@ it('deletes everything after asking twice', async () => {
   await button('Sign in').click();
   await button('Sign in with a passkey').click();
   await page.getByText('We do not know this passkey').waitFor();
+});
+
+it('keeps the picture behind the page until the next one is there', async () => {
+  const name = page.locator('#stage-name');
+  await expect.poll(() => name.textContent()).not.toBe('');
+  const shown = () =>
+    page.evaluate("['stage-loop', 'example'].map((id) => document.getElementById(id).src)");
+  const [before, title] = [await shown(), await name.textContent()];
+  const refused: string[] = [];
+  await page.route('**/backdrop/*', (route) => {
+    refused.push(route.request().url());
+    return route.abort();
+  });
+  await page.click('#stage-next');
+  await expect.poll(() => refused.length).toBeGreaterThan(0);
+  await page.waitForTimeout(300);
+  expect([await shown(), await name.textContent()]).toEqual([before, title]);
+
+  await page.unroute('**/backdrop/*');
+  await page.click('#stage-next');
+  await expect.poll(() => name.textContent()).not.toBe(title);
+  expect(await shown()).not.toEqual(before);
 });

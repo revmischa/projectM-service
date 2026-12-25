@@ -95,6 +95,8 @@ set these as well when it runs on a public address:
   listens on 127.0.0.1.
 - `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart. Choose the host name for good, since
   passkeys only work on the one they were made for.
+- `WORKER_TOKEN` to render on another machine, or a rootless Docker to render on this one. See
+  [Rendering on another machine](docs/OPERATIONS.md#rendering-on-another-machine) for both.
 - `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to
   tell people apart, and it is only safe if nobody can go around those proxies. Addresses in
   `X-Forwarded-For` may have a port, which is ignored.
@@ -103,7 +105,7 @@ set these as well when it runs on a public address:
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
   came out black fails and is refunded.
 - `MAX_DOWNLOAD_GB_PER_DAY` limits everyone's downloads together. A single video can be downloaded 10
-  times a day.
+  times a day. The samples get at most a fifth of the total.
 
 Uploads are refused when less than 5 GB of disk is free. One that no video is made from is deleted after
 two hours, the others after three days.
@@ -142,6 +144,27 @@ The rest of the page is black and white, so all color comes from the visuals.
 `pnpm backdrop <preset id> ...` renders the loops in `public/backdrop/` from other presets. They are
 also the example at the top of the page. A test fails
 if one of them is in `presets/removed.json`.
+
+People without a song at hand can try one of ours, and watch what came out of it. `pnpm samples list.json`
+makes those from songs and finished videos and puts them in `data/samples`, which isn't in this repository.
+Without that folder the page leaves them out. You need the rights to publish and hand out these songs: anyone
+can download them, and make videos from them. The list looks like this:
+
+```json
+{
+  "by": { "name": "Artist", "url": "https://example.com" },
+  "samples": [
+    {
+      "id": "song",
+      "title": "Song",
+      "audio": "song.flac",
+      "video": "song.mp4",
+      "presetSeconds": 10,
+      "presets": ["f5d2fe69f7e4"]
+    }
+  ]
+}
+```
 
 The font is [Martian Mono](https://github.com/evilmartians/mono), under the SIL Open Font License.
 

@@ -46,6 +46,7 @@
           <span id="file-name" class="file-name">Choose a song, or drop it here</span>
           <span id="limits" class="hint"></span>
         </label>
+        <button id="borrow" type="button" class="quiet" hidden></button>
 
         <fieldset>
           <legend>Visuals</legend>
@@ -99,6 +100,16 @@
           <button id="keep-save" type="button">Save this account</button>
         </div>
         <div id="videos"></div>
+      </section>
+
+      <section id="samples" class="videos" hidden aria-labelledby="samples-title">
+        <h2 id="samples-title">What comes out</h2>
+        <div id="sample-player"></div>
+        <fieldset id="sample-names" class="choices" aria-label="Songs"></fieldset>
+        <p>
+          <span id="sample-credit"></span>
+          <button id="use-sample" type="button" class="quiet">Use this song</button>
+        </p>
       </section>
     </main>
 

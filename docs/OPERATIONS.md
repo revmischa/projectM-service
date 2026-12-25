@@ -52,28 +52,43 @@ its time limit, which is hours for long 4K videos.
 ## Rendering on another machine
 
 The website needs very little of a machine, and rendering a lot. With `WORKER_TOKEN` set, the service doesn't
-render. A worker on another machine does:
+render. One worker on another machine does.
+
+**Don't connect a personal computer to a public website before all of this is in place.** The worker opens files
+from strangers, and a container is not a perfect wall:
+
+- A user of its own for the worker, that isn't in the groups `docker`, `sudo`, `lxd`, `video` or `render`.
+- Rootless Docker for that user. `pnpm worker` refuses to work without it, also for a service on localhost,
+  which may be a tunnel. So does `pnpm start` when it renders and `PUBLIC_URL` or `HOST` lets other machines
+  in. `ALLOW_ROOT_DOCKER=true` turns that off, for trying things out with your own songs and never for those
+  of strangers.
+- Limits that work: rootless Docker ignores the ones on CPU, memory and processes unless systemd passes them on.
+  `docker info` warns about it, and `docker run --rm --memory=64m projectm-renderer cat
+  /sys/fs/cgroup/memory.max` has to print 67108864.
+- Home folders, backups and other disks hidden from both the worker and its Docker.
+- `DATA_DIR` on a file system of its own with a fixed size, mounted with `nosuid,nodev,noexec`.
+- Rendering on the CPU at first. The GPU's driver is a large piece of code that containers talk to directly.
 
 ```shell
-openssl rand -hex 32   # the token, the same on both sides
+umask 077; openssl rand -hex 32 > worker-token      # the token, the same on both sides
+pnpm renderer:build                                 # in the Docker that will be used, after each update
 
-WORKER_TOKEN=... pnpm start                                                   # the website
-SERVICE_URL=https://... WORKER_TOKEN=... RENDERER_GPU=true pnpm worker        # the other machine
+WORKER_TOKEN="$(cat worker-token)" pnpm start       # the website
+SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the other machine
 ```
 
 - The worker only makes calls to the service, so its machine needs no open port. While it is off, videos wait.
-- Its token is good for taking work, and for the files of the video it is making at that moment. It doesn't
-  give access to accounts, credits or other files. To lock a worker out, change the token on the service.
-- Both sides need the same version of the code and the same presets. Otherwise the worker gets no work, and
-  says so in its log.
-- SIGTERM puts back what it is doing. If it dies, or can't be reached for a minute, the next one starts that
-  video over.
-- It uses 4 CPU threads unless `RENDERER_CPUS` says otherwise, and renders one video at a time.
+- Its token is good for taking the next video, one at a time, and for the song and result of that one. It
+  doesn't give access to accounts, credits or other files. Whoever has it could still go through the queue
+  and get every song in it, so change it on the service if it gets out, and
+  restart both sides.
+- Both sides need the same presets, and should run the same version. If they don't fit together, the worker
+  gets no work and says why in its log.
+- When the connection breaks, the worker tries again for ten minutes. If it can't be reached for a minute, the
+  video goes to the next worker that asks for work, and is started over. SIGTERM puts it back at once.
+- It uses 4 CPU threads unless `RENDERER_CPUS` says otherwise. `RENDERER_GPU=true` uses the GPU.
 - `/health` of the service has `workerSilentSeconds`, the time since a worker last called. A worker that is off
   isn't a failure of the website, so set an alert on it, or on `waitingSeconds`.
-
-A worker opens files from strangers. Before it does that for a public website, give it a user of its own that
-can't read anyone else's files and isn't in the `docker` group, with a rootless Docker.
 
 ## Signing in with Google
 
@@ -103,8 +118,8 @@ who only connected Google can't get in from a new browser.
 ## Limits on media tools
 
 Everything that touches an upload runs in a container without network, capabilities or a writable root. It
-also has a limit on time, memory, processes, messages, and the number and size of its files. A container past its
-time is removed every ten minutes, even if the process that started it is gone.
+also has a limit on time, memory, processes, messages, and the number and size of its files. A running
+service or worker removes containers that are past their time every ten minutes, also those of others.
 
 Uploads are only ever opened by `ffmpeg-audio`, a build of ffmpeg that knows common audio formats and
 nothing else. **Rebuild the image when ffmpeg has a new release** (`FFMPEG_VERSION` in `renderer/Dockerfile`).
@@ -115,7 +130,8 @@ Files the service writes can only be read by the user it runs as.
 ## Disk space
 
 A 20 minute video in 4K60 can take 9 GB, and twice that in `DATA_DIR/work` while it is being made. The renderer
-can't write a file over 12 GB, but nothing limits all its files together. Use a disk of its own for
+is stopped when a file gets over 12 GB, or all its files together over 24 GB. That is checked once a second and doesn't see
+deleted files that are still open, so only a disk of a fixed size is a real limit. Use a disk of its own for
 `DATA_DIR`, so that a full one doesn't stop the machine, and set an alert on the free space.
 
 Uploads are refused below 5 GB. Below 1 GB nothing is rendered: videos stay in the queue without losing an

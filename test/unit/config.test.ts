@@ -2,10 +2,23 @@ import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.ts';
 
 describe('loadConfig', () => {
+  it('wants a rootless Docker to render for a public address', () => {
+    const env = { PUBLIC_URL: 'https://example.com', LINK_SECRET: 'x'.repeat(32) };
+    expect(loadConfig(env).renderer.rootlessOnly).toBe(true);
+    expect(loadConfig({ ...env, ALLOW_ROOT_DOCKER: 'true' }).renderer.rootlessOnly).toBe(false);
+    expect(loadConfig({}).renderer.rootlessOnly).toBe(false);
+    expect(loadConfig({ HOST: '0.0.0.0' }).renderer.rootlessOnly).toBe(true);
+    expect(loadConfig({ HOST: '::1' }).renderer.rootlessOnly).toBe(false);
+  });
+
   it('works without any settings', () => {
     const config = loadConfig({});
     expect(config).toMatchObject({ publicUrl: 'http://localhost:8080', startingCredits: 0 });
-    expect(config.renderer).toEqual({ image: 'projectm-renderer', gpu: false });
+    expect(config.renderer).toEqual({
+      image: 'projectm-renderer',
+      gpu: false,
+      rootlessOnly: false,
+    });
     expect(config.linkSecret).toHaveLength(64);
   });
 

@@ -92,6 +92,8 @@ export interface DockerSandboxOptions {
   maxOutputMb?: number;
   /** Render with the host's NVIDIA GPU. Needs the NVIDIA container toolkit. */
   gpu?: boolean;
+  /** Refuse to work if getting out of a container would mean being root on this machine. */
+  rootlessOnly?: boolean;
   dockerPath?: string;
   /** How long Docker gets to stop a container before we stop waiting for it. */
   killGraceMs?: number;
@@ -115,6 +117,8 @@ const WATCH_MS = 1000;
 export class DockerSandbox implements Sandbox {
   readonly gpu: boolean;
   readonly #options: DockerSandboxOptions;
+  #host: Promise<string> | undefined;
+  #rootless: Promise<boolean> | undefined;
 
   constructor(options: DockerSandboxOptions) {
     this.#options = options;
@@ -125,7 +129,11 @@ export class DockerSandbox implements Sandbox {
     if (command.signal?.aborted) throw new SandboxStoppedError('Stopped before it started');
     const name = `projectm-${randomUUID()}`;
     const docker = this.#options.dockerPath ?? 'docker';
-    const child = spawn(docker, dockerArgs(name, this.#options, command), {
+    const rootless = await this.#checkedRootless();
+    const host = await this.#hostArg();
+    if (command.signal?.aborted) throw new SandboxStoppedError('Stopped before it started');
+    const args = dockerArgs(name, { ...this.#options, rootless }, command);
+    const child = spawn(docker, [host, ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     // Killing the docker client leaves the container running, so kill that.
@@ -135,7 +143,7 @@ export class DockerSandbox implements Sandbox {
         timeout: DOCKER_TIMEOUT_MS,
         killSignal: 'SIGKILL',
       } as const;
-      spawn(docker, ['kill', name], options).on('error', () => {});
+      spawn(docker, [host, 'kill', name], options).on('error', () => {});
     };
     const maxBytes = (this.#options.maxOutputMb ?? 24_576) * 1024 * 1024;
     const result = await collect(child, command, {
@@ -150,7 +158,46 @@ export class DockerSandbox implements Sandbox {
     return result;
   }
 
+  /**
+   * Which Docker to talk to, looked up once. Every command would otherwise choose again, and
+   * what is right for one Docker can be wrong for another.
+   */
+  #hostArg(): Promise<string> {
+    this.#host ??= this.#execute('context', 'inspect', '--format={{.Endpoints.docker.Host}}').then(
+      (host) => `--host=${host.trim()}`,
+      (error: unknown) => {
+        this.#host = undefined;
+        throw error;
+      },
+    );
+    return this.#host;
+  }
+
+  async #checkedRootless(): Promise<boolean> {
+    const rootless = await this.isRootless();
+    if (this.#options.rootlessOnly && !rootless) {
+      throw new SandboxBrokenError(
+        'Docker runs as root. See "Rendering on another machine" in docs/OPERATIONS.md',
+      );
+    }
+    return rootless;
+  }
+
+  /** Whether Docker itself runs as a normal user. Then so does `root` in a container. */
+  isRootless(): Promise<boolean> {
+    this.#rootless ??= this.#docker('info', '--format={{json .SecurityOptions}}').then(
+      (options) => options.includes('name=rootless'),
+      (error: unknown) => {
+        this.#rootless = undefined;
+        throw error;
+      },
+    );
+    return this.#rootless;
+  }
+
   async check(): Promise<void> {
+    this.#rootless = undefined;
+    await this.#checkedRootless();
     await this.#docker('image', 'inspect', '--format={{.Id}}', this.#options.image);
   }
 
@@ -178,19 +225,25 @@ export class DockerSandbox implements Sandbox {
   }
 
   async #docker(...args: string[]): Promise<string> {
+    return this.#execute(await this.#hostArg(), ...args);
+  }
+
+  async #execute(...args: string[]): Promise<string> {
     const options = { timeout: DOCKER_TIMEOUT_MS, killSignal: 'SIGKILL' } as const;
     try {
       return (await promisify(execFile)(this.#options.dockerPath ?? 'docker', args, options))
         .stdout;
     } catch (error) {
-      throw new SandboxBrokenError(`docker ${args[0]} failed`, { cause: error });
+      throw new SandboxBrokenError(`docker ${args.find((arg) => !arg.startsWith('--'))} failed`, {
+        cause: error,
+      });
     }
   }
 }
 
 export function dockerArgs(
   name: string,
-  options: DockerSandboxOptions,
+  options: DockerSandboxOptions & { rootless?: boolean },
   { argv, mounts, owner, timeoutMs, gpu }: SandboxCommand,
 ): string[] {
   return [
@@ -212,8 +265,11 @@ export function dockerArgs(
     `--memory-swap=${options.memoryMb ?? 6144}m`,
     `--ulimit=fsize=${Math.round((options.maxFileMb ?? 12_288) * 1024 * 1024)}`,
     ...(options.cpus ? [`--cpus=${options.cpus}`] : []),
-    // Same user as the worker, so it can read and delete what comes out.
-    `--user=${process.getuid?.() ?? 65534}:${process.getgid?.() ?? 65534}`,
+    // Same user as the worker, so it can read and delete what comes out. That is what 0 means in
+    // rootless Docker, where any other number is a user who can't read our files.
+    options.rootless
+      ? '--user=0:0'
+      : `--user=${process.getuid?.() ?? 65534}:${process.getgid?.() ?? 65534}`,
     ...(options.gpu && gpu
       ? [
           '--gpus=all',

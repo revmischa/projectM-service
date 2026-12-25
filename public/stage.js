@@ -58,10 +58,20 @@ function drawControls() {
   $('stage-next').hidden = following !== null;
 }
 
-function showLoop() {
+let wanted = 0;
+/** What is there stays until the next picture has arrived, or for good if it doesn't. */
+async function showLoop() {
   const { id, name } = backdrops[current];
+  const turn = ++wanted;
+  const picture = new Image();
+  picture.src = `/backdrop/${id}.jpg`;
+  const loaded = await picture.decode().then(
+    () => true,
+    () => false,
+  );
+  if (!loaded || turn !== wanted || following) return;
   for (const video of loops) {
-    video.poster = `/backdrop/${id}.jpg`;
+    video.poster = picture.src;
     // Someone who doesn't want movement shouldn't download it either.
     video.preload = paused ? 'none' : 'auto';
     video.src = `/backdrop/${id}.mp4`;
