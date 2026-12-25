@@ -169,7 +169,14 @@ export class RenderService {
     return Math.max(0, FREE_RENDERS_PER_DAY - used);
   }
 
+  /** It may have been closed since the request came in. */
+  #checkOpen(account: Account): void {
+    if (!this.#store.isClosed(account.id)) return;
+    throw new ServiceError('conflict', 'This account was deleted, or moved into another one');
+  }
+
   createUpload({ account, ip }: Pick<Caller, 'account' | 'ip'>) {
+    this.#checkOpen(account);
     const now = this.#now();
     const since = now - DAY_MS;
     if (
@@ -376,6 +383,7 @@ export class RenderService {
    */
   async deleteAccount(account: Account, { confirmed = false } = {}): Promise<void> {
     const { uploads, videos, checkouts } = this.#store.transaction(() => {
+      this.#checkOpen(account);
       if (!confirmed && this.#store.signIns(account.id).length > 0) {
         const message =
           'This account has a sign-in, so only its owner can delete it, on the website';

@@ -46,6 +46,15 @@ describe('loadConfig', () => {
     expect(loadConfig({ PAYMENTS: 'stripe', ...keys }).stripe?.secretKey).toBe('sk_test_x');
   });
 
+  it('gives no free credits where they are sold', () => {
+    const stripe = {
+      ...{ PAYMENTS: 'stripe', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_WEBHOOK_SECRET: 'whsec_x' },
+    };
+    expect(() => loadConfig({ ...stripe, STARTING_CREDITS: '5' })).toThrow('STARTING_CREDITS');
+    expect(loadConfig({ ...stripe, STARTING_CREDITS: '0' }).payments).toBe('stripe');
+    expect(loadConfig({ PAYMENTS: 'fake', STARTING_CREDITS: '5' }).startingCredits).toBe(5);
+  });
+
   it('needs both settings of Google, or neither', () => {
     const both = { GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret' };
     expect(loadConfig({}).google).toBeUndefined();

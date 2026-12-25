@@ -39,7 +39,7 @@ const envSchema = z.object({
   /** Shows "Continue with Google". docs/OPERATIONS.md says where to get these. */
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
-  /** Free credits for new accounts, once a day per IP address. For previews and trying things out. */
+  /** Free credits for new accounts, once a day per IP address. For previews, so not together with Stripe. */
   STARTING_CREDITS: z.coerce.number().int().min(0).default(0),
   /** Everyone's renders together, in any 24 hours. Set this wherever rendering costs money. */
   MAX_RENDERS_PER_DAY: z.coerce.number().int().min(0).optional(),
@@ -69,6 +69,9 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   const { STRIPE_SECRET_KEY: secretKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = values;
   if (values.PAYMENTS === 'stripe' && !(secretKey && webhookSecret)) {
     throw new Error('PAYMENTS=stripe needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
+  }
+  if (values.PAYMENTS === 'stripe' && values.STARTING_CREDITS > 0) {
+    throw new Error('PAYMENTS=stripe sells credits, so STARTING_CREDITS has to be 0');
   }
   const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: clientSecret } = values;
   if (Boolean(clientId) !== Boolean(clientSecret)) {

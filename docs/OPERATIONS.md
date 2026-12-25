@@ -184,6 +184,13 @@ version is usually better.
 A copy that is still running keeps working while a newer one updates the database, as long as
 migrations only add things. `MIGRATIONS` in `src/service/store.ts` has the rules.
 
+The version that adds signing in is an exception. Stop the old copy first, and wait until it has exited, since
+it may still be finishing a video. An old copy doesn't know that
+accounts can move into another one: credits it returns or adds would go to the closed account, and accounts it
+deletes would keep their passkeys.
+
+Credits that were bought before there was a `purchases` table don't move with an account. None had been sold.
+
 ## Backup and restore
 
 ```shell
@@ -215,7 +222,8 @@ After that:
   dashboard, in any order. That works for 15 days, and for 30 with `stripe events resend`. An event that was already counted does nothing. An account made after the backup is
   gone, so refund what it bought.
 - Passkeys, Google accounts and API keys that people removed since the backup work again, and the ones they
-  added are gone.
+  added are gone. Someone who saved their account since then can't get into it anymore, and neither to its
+  credits. Nobody else can tell whose it is, so back up the database at least every hour once people buy.
 - Accounts, uploads and videos that people deleted since the backup are back, and nothing deletes them
   again. If the old database can still be read, this lists the accounts:
   `sqlite3 service.sqlite "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%' AND moved_to IS NULL"`. Don't keep backups for

@@ -80,7 +80,8 @@ export class SignIn {
 
   account(token: string | undefined): Account | undefined {
     const session = token ? this.#store.session(hash(token), this.#now()) : undefined;
-    return session?.accountId ? this.#store.account(session.accountId) : undefined;
+    if (!session?.accountId || this.#store.isClosed(session.accountId)) return undefined;
+    return this.#store.account(session.accountId);
   }
 
   /** Returns whether it lasts longer now, which happens once a day. */
@@ -125,12 +126,15 @@ export class SignIn {
       if (target && move) {
         for (const id of others) this.#store.moveAccount(id, target, this.#now());
       }
+      // The answer to an earlier try may have been lost.
+      const isMovedHere = (i: number) =>
+        target !== undefined && this.#store.movedByKeyHash(hash(keys[i] ?? '')) === target;
       const indexes = (matches: (id: string | undefined) => boolean) =>
         all.flatMap((id, i) => (matches(id) && !isForScripts(i) ? [i] : []));
       return {
         token: target && !current ? this.#open(token, target) : undefined,
         /** Which of the keys nobody knows. */
-        unknown: indexes((id) => id === undefined),
+        unknown: indexes((id) => id === undefined).filter((i) => !isMovedHere(i)),
         /** Which ones lead to accounts that could be moved into this one. */
         others: move ? [] : indexes((id) => id !== undefined && others.includes(id)),
         /** Which ones belong to accounts that have a sign-in, so that is the way in. */
@@ -381,6 +385,7 @@ export class SignIn {
 
   /** After someone has proved whose account it is. What this browser has so far comes along. */
   #enter(token: string | undefined, accountId: string): string {
+    if (this.#store.isClosed(accountId)) this.#failed('the account is closed');
     const current = this.account(token);
     if (current && current.id !== accountId && this.signIns(current).length === 0) {
       this.#store.moveAccount(current.id, accountId, this.#now());

@@ -222,6 +222,9 @@ export const MIGRATIONS = [
    -- Where everything of a closed account went. Payments may still arrive for it.
    ALTER TABLE accounts ADD COLUMN moved_to TEXT REFERENCES accounts (id);
    CREATE INDEX accounts_by_moved_to ON accounts (moved_to);
+   -- The key it had, for a browser that didn't hear back and tries to move it again.
+   ALTER TABLE accounts ADD COLUMN moved_key_hash TEXT;
+   CREATE INDEX accounts_by_moved_key ON accounts (moved_key_hash);
    -- Credits to give back if it fails, if that isn't what it cost.
    ALTER TABLE renders ADD COLUMN refundable INTEGER;`,
 ];
@@ -362,6 +365,12 @@ export class Store {
     return this.#get(`${ACCOUNT} WHERE id = ?`, id) as Account | undefined;
   }
 
+  /** Where the account went that had this key until it was moved. */
+  movedByKeyHash(keyHash: string): string | undefined {
+    const row = this.#get('SELECT moved_to FROM accounts WHERE moved_key_hash = ?', keyHash);
+    return row ? String(row.moved_to) : undefined;
+  }
+
   /** Limits look back one day, so nothing needs them after that. */
   forgetAddresses(createdBefore: number): void {
     for (const table of ['accounts', 'uploads', 'renders']) {
@@ -405,7 +414,8 @@ export class Store {
         this.#takeCredits(to, owed, `move:${from}:owed-in`, now);
       }
       // The same goes for credits in videos that can still fail.
-      let refundable = bought - moved;
+      // What the account owed is part of them, and moved along as a debt.
+      let refundable = bought + owed - moved;
       const unfinished = this.#all(
         `SELECT id, coalesce(refundable, credits) AS credits FROM renders
          WHERE account_id = ? AND status IN ('queued', 'rendering') AND credits > 0`,
@@ -425,7 +435,10 @@ export class Store {
         this.#run(`UPDATE ${table} SET account_id = ? WHERE account_id = ?`, to, from);
       }
       this.#run('DELETE FROM sessions WHERE account_id = ?', from);
-      this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', closedKey(from), from);
+      this.#run(
+        'UPDATE accounts SET moved_key_hash = key_hash, key_hash = ? WHERE id = ?',
+        ...[closedKey(from), from],
+      );
       this.#run('UPDATE accounts SET moved_to = ? WHERE id = ? OR moved_to = ?', to, from, from);
     });
   }
