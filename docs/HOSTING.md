@@ -143,13 +143,13 @@ rules. So the functions in `infra/edge/` set the headers and the caching.
 
 ## Where the API will go
 
-| Part                                             | Where                                                             | A month              |
-| ------------------------------------------------ | ----------------------------------------------------------------- | -------------------- |
-| Behaviors `/v1/*` and `/mcp` to a Web Function   | `orderedCacheBehaviors` and a second origin in `infra/stack.ts`   | $2.90 to $5.80, idle |
-| A behavior for `/v1/presets/*/source.milk` to S3 | before `/v1/*`                                                    | $0.00                |
-| A limit on requests per address                  | a rate-based rule in `Firewall`                                   | in the plan          |
-| Alarm that turns the function off                | `AWS.CloudWatch.Alarm` on its cost, which starts a small function | $0.10                |
-| Logs, kept for 30 days                           | `AWS.Logs.LogGroup`, with the tags above                          | cents                |
+| Part                                                                                  | Where                                                           | A month              |
+| ------------------------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------- |
+| Behaviors `/v1/*` and `/mcp` to the public Web Function, `/v1/back/*` to a second one | `orderedCacheBehaviors` and a second origin in `infra/stack.ts` | $2.90 to $5.80, idle |
+| A behavior for `/v1/presets/*/source.milk` to S3                                      | before `/v1/*`                                                  | $0.00                |
+| A limit on requests per address                                                       | a rate-based rule in `Firewall`                                 | in the plan          |
+| What turns the public function off                                                    | A small function on a schedule, which looks at its use          | $0.10                |
+| Logs, kept for 30 days                                                                | `AWS.Logs.LogGroup`, with the tags above                        | cents                |
 
 An environment with 2 vCPUs and 2 GB that is busy all day costs $5.42 **a day**, from
 [Lambda's prices](https://aws.amazon.com/lambda/pricing/): $0.0000276944 per vCPU-second and $0.0000036667 per GB-second. The
@@ -162,7 +162,7 @@ measured on `dev`.
 **Conditions before the API goes live:**
 
 - the lowest `rateLimit`, which is 100 a second, from its first deploy on,
-- and an alarm that has really turned the function off once, on `dev`. `rateLimit: 0` does that, and it then answers 503.
+- and a shut-off that has really turned the function off once, on `dev`. `rateLimit: 0` does that, and it then answers 503.
 
 The page, loops and samples keep coming from S3 in that step, so they stay up while the function is off.
 
