@@ -10,7 +10,7 @@ const envSchema = z.object({
   WORKER_TOKEN: tokenSchema.optional(),
   /** A file with the token instead, which other programs and the shell's history don't see. */
   WORKER_TOKEN_FILE: z.string().optional(),
-  /** Where the service keeps songs and videos, if that is another host. Then links may lead nowhere else. */
+  /** Where links to songs and videos lead, if not to SERVICE_URL. The worker follows them nowhere else. */
   FILES_URL: z.url().optional(),
   /** Skips the check that Docker runs as a normal user. */
   ALLOW_ROOT_DOCKER: z.stringbool().default(false),

@@ -135,6 +135,11 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ ...bucket, DOWNLOADS_KEY_ID: '', WORKER_TOKEN })).toThrow('need all');
     expect(() => loadConfig({ ...queue, QUEUE_URL: '', WORKER_TOKEN })).toThrow('QUEUE_URL');
     expect(() => loadConfig(bucket)).toThrow('set WORKER_TOKEN');
+    const plain = { ...bucket, DOWNLOADS_URL: 'http://videos.example', WORKER_TOKEN };
+    expect(() => loadConfig(plain)).toThrow('DOWNLOADS_URL');
+    const open = { HOST: '0.0.0.0', ...LIMITS, WORKER_TOKEN };
+    expect(loadConfig({ ...open, ...queue }).queue).toBeDefined();
+    expect(() => loadConfig({ ...open, ...bucket })).toThrow('only for this machine');
     expect(() => loadConfig(queue)).toThrow('set WORKER_TOKEN');
   });
 });

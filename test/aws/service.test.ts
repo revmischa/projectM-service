@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { CreateBucketCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { CreateQueueCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { bucketStorage } from '../../src/aws.ts';
 import { PresetCatalog } from '../../src/presets/catalog.ts';
 import { RemoteQueue } from '../../src/service/remote-queue.ts';
 import { Worker } from '../../src/service/worker.ts';
@@ -107,4 +108,16 @@ it('makes a video with its files in a bucket, and calls the worker', async () =>
   expect(file?.Size).toBe(12);
   s3.destroy();
   sqs.destroy();
+});
+
+it('stops at the start if the key for downloads is no good', async () => {
+  const downloads = {
+    url: 'https://videos.example',
+    keyPairId: 'K1',
+    privateKey: '-----BEGIN junk',
+  };
+  const { endpoint } = aws.config;
+  await expect(bucketStorage({ name: 'files', downloads, endpoint })).rejects.toThrow(
+    'DOWNLOADS_PRIVATE_KEY',
+  );
 });

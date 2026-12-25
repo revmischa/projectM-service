@@ -32,7 +32,7 @@ export const claimSchema = z.strictObject({
   protocol: z.number(),
   /** Where this worker calls. One of another version may not say. */
   service: z.string().max(1000).optional(),
-  /** The one other host that it takes links to. Any with https if it doesn't say. */
+  /** The one other host that it takes links to. */
   files: z.string().max(1000).optional(),
 });
 export const trySchema = z.strictObject({
@@ -192,12 +192,9 @@ export function workerRoutes(
       throw new ServiceError('conflict', 'The worker has other presets than the service');
     }
     // It would refuse the links to files, and every video would fail.
-    const { protocol: scheme, origin } = new URL(filesUrl);
-    const takesLinks = origin === service || (files ? origin === files : scheme === 'https:');
-    if (!takesLinks) {
-      const message = files
-        ? 'FILES_URL of the worker is not where the service keeps its files'
-        : 'PUBLIC_URL has to start with https://, or be the SERVICE_URL of the worker';
+    const { origin } = new URL(filesUrl);
+    if (origin !== service && origin !== files) {
+      const message = `Links to files lead to ${origin}, so set FILES_URL of the worker to that`;
       throw new ServiceError('conflict', message);
     }
     return inTurn(async () => {

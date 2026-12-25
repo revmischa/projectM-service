@@ -128,10 +128,10 @@ SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the ot
   restart both sides.
 - Both sides need the same presets, and should run the same version. If they don't fit together, the worker
   gets no work and says why in its log.
-- Songs and videos go over links that the service hands out for them. They lead to `PUBLIC_URL`, so that has to start
-  with `https://`, or be the same as `SERVICE_URL`. If it doesn't, the worker gets no work.
-- With files in S3, links lead to the bucket. Set `FILES_URL` of the worker to its address, such as
-  `https://<bucket>.s3.<region>.amazonaws.com`, and it follows links to no other host.
+- Songs and videos go over links that the service hands out for them. They lead to `PUBLIC_URL`, or
+  to the bucket with files in S3. If that isn't the same host as `SERVICE_URL`, set `FILES_URL` of the worker to it,
+  such as `https://<bucket>.s3.<region>.amazonaws.com`. It has to start with `https://`. The worker follows links to no
+  other host, and gets no work if they would lead to one.
 - A link works for six hours, also after the token was changed. A new `LINK_SECRET` ends all links at once, also those
   that visitors have.
 - When the connection breaks, the worker tries again for ten minutes. If it can't be reached for a minute, the
@@ -155,7 +155,10 @@ service never sees them. Downloads go through CloudFront. This has only run agai
 | `QUEUE_URL`             | An SQS queue, so that the worker is told about new videos. It otherwise asks for them |
 | `QUEUE_LISTENER_ROLE`   | The role that the worker gets for an hour at a time. It may only receive and delete   |
 
-**`MAX_DOWNLOAD_GB_PER_DAY` doesn't see videos that CloudFront sends**, so don't open this to the public yet.
+**`MAX_DOWNLOAD_GB_PER_DAY` doesn't see videos that CloudFront sends**, so with `S3_BUCKET` the service only starts on
+an address of this machine for now.
+
+Start with a new database. The service doesn't move files, so songs and videos from before would be missing.
 
 ## Signing in with Google
 

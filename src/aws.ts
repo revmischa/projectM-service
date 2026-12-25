@@ -14,9 +14,17 @@ export async function bucketStorage({
   endpoint,
 }: NonNullable<Config['bucket']>): Promise<{ storage: S3Storage; origins: string[] }> {
   const client = s3Client(endpoint ? { endpoint, forcePathStyle: true } : {});
-  const storage = new S3Storage({ client, bucket: name, downloadUrl: cloudFrontLinks(downloads) });
+  const downloadUrl = cloudFrontLinks(downloads);
+  const storage = new S3Storage({ client, bucket: name, downloadUrl });
+  const expiresAt = Date.now() + 60_000;
+  try {
+    // Or a bad key would only show once the first video is done.
+    await downloadUrl('videos/example.mp4', { filename: 'example.mp4', expiresAt });
+  } catch (error) {
+    throw new Error('DOWNLOADS_PRIVATE_KEY is not a key that can sign links', { cause: error });
+  }
   // Where the page sends songs, which depends on the region and the name.
-  const example = await storage.sourceUrl('uploads/example', { expiresAt: Date.now() + 60_000 });
+  const example = await storage.sourceUrl('uploads/example', { expiresAt });
   return { storage, origins: [new URL(example).origin, new URL(downloads.url).origin] };
 }
 
