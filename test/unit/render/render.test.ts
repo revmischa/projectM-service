@@ -119,12 +119,12 @@ describe('renderVideo', () => {
 
   it('changes the sound for the visuals only, and only when asked', async () => {
     await renderVideo(sandbox, input);
-    expect(renderCommand()?.argv).not.toContain('audiodynamic');
+    expect(renderCommand()?.argv).not.toContain('equalizer-nbands');
     sandbox.commands.length = 0;
     await renderVideo(sandbox, { ...input, spec: { ...input.spec, reaction: 'strong' } });
     const argv: string[] = renderCommand()?.argv ?? [];
-    expect(argv.indexOf('audiodynamic')).toBeGreaterThan(argv.lastIndexOf('audio.'));
-    expect(argv.indexOf('audiodynamic')).toBeLessThan(argv.indexOf('projectm'));
+    expect(argv.indexOf('equalizer-nbands')).toBeGreaterThan(argv.lastIndexOf('audio.'));
+    expect(argv.indexOf('equalizer-nbands')).toBeLessThan(argv.indexOf('projectm'));
     expect(argv.lastIndexOf('audio.')).toBeGreaterThan(argv.indexOf('avenc_aac'));
   });
 

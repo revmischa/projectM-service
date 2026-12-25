@@ -46,15 +46,17 @@ export interface PipelineOptions {
 
 /**
  * What projectM hears instead of the song. Its "bass" goes up to 3.7 kHz and leaves out most of the
- * lowest notes, so a kick drum hardly shows. This raises those, and makes quiet moments quieter. The
- * video keeps the sound of the upload.
+ * lowest notes, so a kick drum hardly shows. This raises the lows and lowers what else counts as
+ * bass. How loud a song is makes no difference, as projectM compares it with itself. The video keeps
+ * the sound of the upload.
  */
 const PUNCH = [
-  ...['audio/x-raw,format=F32LE', '!', 'equalizer-nbands', 'num-bands=1', 'band0::type=low-shelf'],
-  ...['band0::freq=150', 'band0::bandwidth=100', 'band0::gain=12'],
-  // Room for the louder bass.
-  ...['!', 'audioamplify', 'amplification=0.25'],
-  ...['!', 'audiodynamic', 'mode=expander', 'threshold=0.2', 'ratio=1.5', '!'],
+  ...['audio/x-raw,format=F32LE', '!', 'equalizer-nbands', 'num-bands=3'],
+  ...['band0::type=low-shelf', 'band0::freq=150', 'band0::bandwidth=100', 'band0::gain=12'],
+  ...['band1::freq=800', 'band1::bandwidth=1200', 'band1::gain=-24'],
+  ...['band2::freq=2600', 'band2::bandwidth=2400', 'band2::gain=-24'],
+  // Room for the louder lows.
+  ...['!', 'audioamplify', 'amplification=0.25', '!'],
 ];
 
 export function renderArgv(options: PipelineOptions): Argv {
