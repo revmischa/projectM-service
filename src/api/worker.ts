@@ -29,6 +29,8 @@ export const claimSchema = z.strictObject({
   owner: ownerSchema,
   presets: z.string(),
   protocol: z.number(),
+  /** Where this worker calls. One of another version may not say. */
+  service: z.string().max(1000).optional(),
 });
 export const trySchema = z.strictObject({
   owner: ownerSchema,
@@ -45,6 +47,8 @@ const onlyOwner = z.strictObject({ owner: ownerSchema });
 /** A video that is about to be sent. */
 export const transferSchema = z.strictObject({
   owner: ownerSchema,
+  /** Of the same transfer, if its links no longer work. */
+  id: z.string().max(1000).optional(),
   bytes: z.number().int().min(1).max(MAX_VIDEO_BYTES),
 });
 /** One that was sent. */
@@ -74,6 +78,8 @@ export interface WorkerRoutesOptions {
   /** Shared with the worker. */
   token: string;
   log: Log;
+  /** Where the links to files lead, if that isn't https. */
+  publicUrl: string;
   now?: () => number;
 }
 
@@ -125,7 +131,7 @@ export function workerRoutes(
   options: WorkerRoutesOptions,
   worker = new RemoteWorker(options.store),
 ) {
-  const { queue, store, storage, catalog, token, log, now = Date.now } = options;
+  const { queue, store, storage, catalog, token, log, publicUrl, now = Date.now } = options;
   const isWorker = hasToken(token);
   const app = new Hono();
 
@@ -162,12 +168,18 @@ export function workerRoutes(
   };
 
   app.post('/worker/claim', limit, async (c) => {
-    const { owner, presets, protocol } = await read(c, claimSchema);
+    const { owner, presets, protocol, service } = await read(c, claimSchema);
     if (protocol !== PROTOCOL) {
       throw new ServiceError('conflict', 'The worker runs another version than the service');
     }
     if (presets !== catalog.version) {
       throw new ServiceError('conflict', 'The worker has other presets than the service');
+    }
+    // It would refuse the links to files, and every video would fail.
+    const { protocol: scheme, origin } = new URL(publicUrl);
+    if (scheme !== 'https:' && origin !== service) {
+      const message = 'PUBLIC_URL has to start with https://, or be the SERVICE_URL of the worker';
+      throw new ServiceError('conflict', message);
     }
     return inTurn(async () => {
       if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
@@ -228,9 +240,11 @@ export function workerRoutes(
     return videoKey(video);
   };
   app.post('/worker/renders/:id/video', limit, async (c) => {
-    const { owner, bytes } = await read(c, transferSchema);
+    const { owner, bytes, id } = await read(c, transferSchema);
     const key = await videoOf(c, owner);
-    return c.json(await storage.startTransfer(key, { bytes, expiresAt: now() + STORE_MS }));
+    return c.json(
+      await storage.startTransfer(key, { bytes, expiresAt: now() + STORE_MS, ...(id && { id }) }),
+    );
   });
   app.post('/worker/renders/:id/video/sent', limit, async (c) => {
     const { owner, id, etags } = await read(c, sentSchema);

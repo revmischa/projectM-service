@@ -71,8 +71,8 @@ export class RemoteQueue implements Queue {
   readonly #options: RemoteQueueOptions;
   /** Asking again after a lost answer is the same try. */
   readonly #tries = new WeakMap<object, string>();
-  /** The video of the current claim, once it is on its way. */
-  #sending: { transfer: z.output<typeof transferSchema>; etags: string[] } | undefined;
+  /** The video that is on its way, and the parts that are there. */
+  #sending: Sending | undefined;
 
   constructor(options: RemoteQueueOptions) {
     this.#options = options;
@@ -80,8 +80,8 @@ export class RemoteQueue implements Queue {
 
   async claim(owner: string) {
     this.#sending = undefined;
-    const { presets } = this.#options;
-    const body = { owner, presets, protocol: PROTOCOL };
+    const { presets, url } = this.#options;
+    const body = { owner, presets, protocol: PROTOCOL, service: new URL(url).origin };
     const { job, tookOver } = await this.#post('claim', body, claimedSchema);
     return { job: job ?? undefined, tookOver };
   }
@@ -136,11 +136,8 @@ export class RemoteQueue implements Queue {
   /** Called again after a break, it goes on with the parts that aren't there yet. */
   async storeVideo(id: string, owner: string, path: string, signal: AbortSignal) {
     const { size: bytes } = await stat(path);
-    this.#sending ??= {
-      transfer: await this.#post(`renders/${id}/video`, { owner, bytes }, transferSchema),
-      etags: [],
-    };
-    const { transfer, etags } = this.#sending;
+    const sending = await this.#transferOf(id, owner, bytes);
+    const { transfer, etags } = sending;
     const { partBytes, urls } = transfer;
     if (urls.length !== Math.ceil(bytes / partBytes)) {
       throw new RefusedError('The service wants the video in parts that do not fit it');
@@ -150,12 +147,29 @@ export class RemoteQueue implements Queue {
       if (i < etags.length) continue;
       const body = video.slice(i * partBytes, (i + 1) * partBytes);
       const init = { method: 'PUT', body, signal };
-      etags.push(
-        await this.#follow(url, init, STORE_MS, async ({ headers }) => headers.get('etag') ?? ''),
-      );
+      try {
+        etags.push(
+          await this.#follow(url, init, STORE_MS, async ({ headers }) => headers.get('etag') ?? ''),
+        );
+      } catch (error) {
+        sending.needsLinks = error instanceof StaleLinkError;
+        throw error;
+      }
     }
     await this.#post(`renders/${id}/video/sent`, { owner, id: transfer.id, etags }, z.object({}));
     this.#sending = undefined;
+  }
+
+  async #transferOf(render: string, owner: string, bytes: number): Promise<Sending> {
+    const earlier = this.#sending?.render === render ? this.#sending : undefined;
+    if (earlier && !earlier.needsLinks) return earlier;
+    const body = { owner, bytes, id: earlier?.transfer.id };
+    const transfer = await this.#post(`renders/${render}/video`, body, transferSchema);
+    const { id, partBytes } = transfer;
+    const goesOn = id === earlier?.transfer.id && partBytes === earlier.transfer.partBytes;
+    const etags = goesOn ? earlier.etags : [];
+    this.#sending = { render, transfer, etags, needsLinks: false };
+    return this.#sending;
   }
 
   /**
@@ -166,12 +180,12 @@ export class RemoteQueue implements Queue {
     const url = new URL(link);
     const { url: service, token } = this.#options;
     if (url.origin === new URL(service).origin) {
-      return this.#sendTo(url, { ...init, headers: bearer(token) }, maxMs, read);
+      return this.#sendTo(url, { ...init, headers: bearer(token) }, maxMs, read, true);
     }
     if (url.protocol !== 'https:') {
       throw new RefusedError('The service gave a link that is not encrypted');
     }
-    return this.#sendTo(url, init, maxMs, read);
+    return this.#sendTo(url, init, maxMs, read, true);
   }
 
   #post<T extends z.ZodType>(path: string, body: object, schema: T): Promise<z.output<T>> {
@@ -195,6 +209,7 @@ export class RemoteQueue implements Queue {
     init: RequestInit,
     maxMs: number,
     read: (answer: Answer) => Promise<T>,
+    isLink = false,
   ): Promise<T> {
     const signals = [AbortSignal.timeout(maxMs), ...(init.signal ? [init.signal] : [])];
     try {
@@ -215,6 +230,7 @@ export class RemoteQueue implements Queue {
       if (response.ok) return await read({ stream, headers });
       const message = `The service answered ${status}: ${(await textOf(stream)).slice(0, 500)}`;
       if (status === NO_ROOM) throw new NoRoomError(message);
+      if (isLink && STALE.includes(status)) throw new StaleLinkError(message);
       const passes = status >= 500 || status === 408 || status === 429;
       throw passes ? new UnreachableError(message) : new RefusedError(message);
     } catch (error) {
@@ -226,6 +242,19 @@ export class RemoteQueue implements Queue {
     }
   }
 }
+
+interface Sending {
+  render: string;
+  transfer: z.output<typeof transferSchema>;
+  etags: string[];
+  needsLinks: boolean;
+}
+
+/** A link that no longer works, which doesn't say anything about the file. Another one may. */
+class StaleLinkError extends UnreachableError {}
+
+/** What says so. S3 has a 400 for a login that ended. */
+const STALE = [400, 401, 403];
 
 type Answer = { stream: Readable; headers: Headers };
 

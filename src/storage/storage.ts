@@ -12,8 +12,14 @@ export interface Storage {
   downloadUrl(key: string, options: { filename: string; expiresAt: number }): string;
   /** A URL for our own worker to get a file from. */
   sourceUrl(key: string, options: { expiresAt: number }): Promise<string>;
-  /** For our own worker to send a file of this size, which may be more than fits into one request. */
-  startTransfer(key: string, options: { bytes: number; expiresAt: number }): Promise<Transfer>;
+  /**
+   * For our own worker to send a file of this size, which may be more than fits into one request. With the
+   * `id` of an earlier transfer, it gets new URLs for that one, if the old ones no longer work.
+   */
+  startTransfer(
+    key: string,
+    options: { bytes: number; expiresAt: number; id?: string },
+  ): Promise<Transfer>;
   /** `etags` are what the answers to the parts had. Can be repeated. */
   finishTransfer(key: string, id: string, etags: string[]): Promise<void>;
   /** The first bytes of a file. None if it doesn't exist. */
