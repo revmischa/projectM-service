@@ -135,6 +135,41 @@ it('makes a video from chosen presets', async () => {
   expect(await shown(0)).toEqual(['p7', 'p12', 'p7', 'p12', 'p7']);
 });
 
+it('shows more presets while scrolling, shuffles them and adds random ones', async () => {
+  const limits: string[] = [];
+  // Pages of a few, since the test has only a few presets.
+  await page.route('**/v1/presets?*', (route) => {
+    const asked = new URL(route.request().url());
+    if (asked.searchParams.get('limit') !== '1') asked.searchParams.set('limit', '8');
+    limits.push(asked.search);
+    return route.continue({ url: asked.href });
+  });
+  const names = () => page.getByTitle(/^Add /).evaluateAll((all) => all.map((one) => one.title));
+  await page.getByLabel('Pick my own').check();
+  await expect.poll(async () => (await names()).length).toBeGreaterThanOrEqual(8);
+  const grid = page.locator('#presets');
+  await expect
+    .poll(async () => {
+      await grid.evaluate((element) => element.scrollBy(0, 200));
+      return (await names()).length;
+    })
+    .toBe(20);
+  const all = await names();
+  expect(new Set(all).size).toBe(20);
+  expect(limits).toHaveLength(3);
+  await page.getByText('20 presets').waitFor();
+
+  await page.getByRole('button', { name: 'Shuffle' }).click();
+  await expect.poll(async () => (await names()).slice(0, 8)).not.toEqual(all.slice(0, 8));
+  expect(await grid.evaluate((element) => element.scrollTop)).toBe(0);
+
+  await page.getByLabel('Kind of preset').selectOption('B');
+  await page.getByText('10 presets').waitFor();
+  await page.getByRole('button', { name: 'Add a random one' }).click();
+  await page.locator('#picked li').waitFor();
+  expect(await page.locator('#picked li').textContent()).toMatch(/^p1\d|^p20/);
+});
+
 it('writes the page in the code of the preset that is playing', async () => {
   const code = page.locator('#stage-code');
   const name = page.locator('#stage-name');
@@ -301,21 +336,23 @@ it('checks the size of a file that was chosen before the page knew the limit', a
 it('lets the keyboard pass the presets with one Tab, and move between them with arrows', async () => {
   await page.getByLabel('Pick my own').check();
   await page.getByTitle('Add p19').waitFor();
+  const shuffled = await page.getByTitle(/^Add /).evaluateAll((all) => all.map((one) => one.title));
   const focused = () => page.evaluate('document.activeElement.title');
-  await page.getByLabel('Search presets').focus();
+  await page.getByRole('button', { name: 'Add a random one' }).focus();
   await page.keyboard.press('Tab');
-  expect(await focused()).toBe('Add p0');
+  expect(await focused()).toBe(shuffled[0]);
   await page.keyboard.press('ArrowRight');
-  expect(await focused()).toBe('Add p1');
+  expect(await focused()).toBe(shuffled[1]);
   // Three in a row.
   await page.keyboard.press('ArrowDown');
-  expect(await focused()).toBe('Add p4');
+  expect(await focused()).toBe(shuffled[4]);
   await page.keyboard.press('Enter');
-  await page.getByRole('button', { name: 'Remove p4' }).waitFor();
+  const name = shuffled[4]?.replace('Add ', '');
+  await page.getByRole('button', { name: `Remove ${name}`, exact: true }).waitFor();
   await page.keyboard.press('Tab');
   expect(await page.evaluate('document.activeElement.id')).toBe('seconds');
   await page.keyboard.press('Shift+Tab');
-  expect(await focused()).toBe('Add p4');
+  expect(await focused()).toBe(shuffled[4]);
 });
 
 it('says how long it has been working, and shows it on a phone', async () => {

@@ -296,6 +296,17 @@ describe('API', () => {
       thumbnailUrl: `/v1/presets/${id(10)}/thumbnail.jpg`,
     });
     expect(body.presets).toHaveLength(2);
+    const names = async (page: string) =>
+      (await call('GET', `/v1/presets?${page}`)).body.presets.map(
+        ({ name }: { name: string }) => name,
+      );
+    const shuffled = await names('seed=5');
+    expect(shuffled).not.toEqual(await names(''));
+    expect(shuffled.toSorted()).toEqual((await names('')).toSorted());
+    expect([...(await names('seed=5&limit=12')), ...(await names('seed=5&offset=12'))]).toEqual(
+      shuffled,
+    );
+    expect(await names('seed=6')).not.toEqual(shuffled);
     const total = async (query: string) =>
       (await call('GET', `/v1/presets?category=${query}`)).body.total;
     expect([await total('%20a,'), await total('a%20,%20B'), await total('C')]).toEqual([10, 20, 0]);

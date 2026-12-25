@@ -75,6 +75,17 @@ export class PresetCatalog {
     });
   }
 
+  /** One page of what matches, in the order of the pack or shuffled. */
+  page(
+    filter: PresetFilter,
+    { offset, limit, seed }: { offset: number; limit: number; seed?: number | undefined },
+  ): { total: number; presets: Preset[] } {
+    const found = this.filter(filter);
+    const total = found.length;
+    const ordered = seed === undefined ? found : this.pick(total, seed, filter);
+    return { total, presets: ordered.slice(offset, offset + limit) };
+  }
+
   /**
    * Picks presets at random. The same seed gives the same presets for as long as
    * the catalog doesn't change, so store the ids and not just the seed. Repeats

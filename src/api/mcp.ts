@@ -67,11 +67,11 @@ export async function handleMcp(
       inputSchema: presetQuerySchema,
       ...reading,
     },
-    ({ category, search, offset, limit }) =>
+    ({ category, search, ...page }) =>
       answer(() => {
-        const found = service.catalog.filter({ categories: category?.split(','), search });
-        const presets = found.slice(offset, offset + limit).map(toPresetView);
-        return { total: found.length, presets };
+        const filter = { categories: category?.split(','), search };
+        const { total, presets } = service.catalog.page(filter, page);
+        return { total, presets: presets.map(toPresetView) };
       }),
   );
   server.registerTool(

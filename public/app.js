@@ -340,20 +340,63 @@ $('presets').onkeydown = (event) => {
   cards[to]?.focus();
 };
 
+const newSeed = () => Math.floor(Math.random() * 2 ** 32);
+/** The order of the list. The same for every page of it. */
+let seed = newSeed();
+let moreToShow = false;
+
+function findPresets(page) {
+  const filter = { category: $('category').value, search: $('search').value };
+  return call('GET', `/v1/presets?${new URLSearchParams({ ...filter, ...page })}`);
+}
+
 async function loadPresets(offset) {
   const search = ++searches;
-  const filter = { category: $('category').value, search: $('search').value };
-  const query = new URLSearchParams({ ...filter, offset, limit: PAGE });
-  const { total, presets } = await call('GET', `/v1/presets?${query}`);
+  // Not twice while the first answer is on its way.
+  moreToShow = false;
+  let found;
+  try {
+    found = await findPresets({ seed, offset, limit: PAGE });
+  } catch (error) {
+    // Scrolling on tries again.
+    if (search === searches) moreToShow = offset > 0;
+    throw error;
+  }
   // A slower answer to an older search must not replace this one.
   if (search !== searches) return;
-  if (offset === 0) $('presets').replaceChildren();
+  const { total, presets } = found;
+  if (offset === 0) {
+    $('presets').replaceChildren();
+    $('presets').scrollTop = 0;
+  }
   $('presets').append(...presets.map(presetCard));
   if (offset === 0) reachable($('presets').querySelector('.preset'));
   shownPresets = offset + presets.length;
-  $('more').hidden = shownPresets >= total;
+  moreToShow = shownPresets < total;
+  $('preset-count').textContent = plural(total.toLocaleString(), 'preset');
+  $('add-random').disabled = total === 0;
   if (total === 0) $('presets').append(el('p', { className: 'hint', textContent: 'No matches.' }));
+  fillPresets();
 }
+
+function fillPresets() {
+  const { scrollTop, clientHeight, scrollHeight } = $('presets');
+  // Early enough that the next ones are there before the end is.
+  if (moreToShow && scrollTop + 3 * clientHeight > scrollHeight) {
+    loadPresets(shownPresets).catch((error) => show(error.message));
+  }
+}
+$('presets').onscroll = fillPresets;
+$('shuffle').onclick = () => {
+  seed = newSeed();
+  run($('shuffle'), () => loadPresets(0));
+};
+$('add-random').onclick = () =>
+  run($('add-random'), async () => {
+    const { presets } = await findPresets({ seed: newSeed(), limit: 1 });
+    picked.push(...presets);
+    drawPicked();
+  });
 
 const checked = (name) =>
   [...document.querySelectorAll(`[name="${name}"]:checked`)].map((input) => input.value);
@@ -839,22 +882,21 @@ for (const input of document.querySelectorAll('[name="mode"]')) {
     const own = checked('mode')[0] === 'list';
     $('picker').hidden = !own;
     $('random').hidden = own;
-    if (own && shownPresets === 0) run($('more'), () => loadPresets(0));
+    if (own && shownPresets === 0) run($('shuffle'), () => loadPresets(0));
   };
 }
 let typing;
 $('search').oninput = () => {
   clearTimeout(typing);
-  typing = setTimeout(() => run($('more'), () => loadPresets(0)), 250);
+  typing = setTimeout(() => run($('shuffle'), () => loadPresets(0)), 250);
 };
 $('search').onkeydown = (event) => {
   if (event.key === 'Enter') event.preventDefault();
 };
-$('category').onchange = () => run($('more'), () => loadPresets(0));
+$('category').onchange = () => run($('shuffle'), () => loadPresets(0));
 for (const input of document.querySelectorAll('[name="quality"]')) {
   input.onchange = () => drawPrices();
 }
-$('more').onclick = () => run($('more'), () => loadPresets(shownPresets));
 $('form').onsubmit = (event) => {
   event.preventDefault();
   run($('submit'), submit);
