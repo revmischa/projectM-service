@@ -115,6 +115,13 @@ who only connected Google can't get in from a new browser.
   API key keeps working until it is revoked.
 - Someone who loses every passkey and has not connected Google can't get back in. We don't know whose account it
   is, so don't move one because somebody asks.
+- In a saved account, adding or removing a sign-in, creating a key and deleting the account need a sign-in from
+  the last ten minutes. The page asks for it. A key alone can't delete such an account.
+- An account without a sign-in belongs to whoever has its cookie, or a key from `POST /v1/accounts`. The first
+  one to save it with a passkey or Google keeps it, and that ends all other sessions. Revoking the key of an
+  account without a sign-in ends them too.
+- Keys that people create on the page start with `pms_` and only work for the API. Where nobody can save an
+  account, on plain http without Google, they are the only way back into one and start with `pm_`.
 - An address can make 30 requests a minute to sign in, which is about 15 tries. The rest get a 429.
 - Changing the host name in `PUBLIC_URL` ends all sessions and makes every passkey useless.
 - When someone signs in from a browser that had an account of its own, that one is closed and `accounts.moved_to`

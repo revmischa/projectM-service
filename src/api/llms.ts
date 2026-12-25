@@ -61,7 +61,8 @@ A preset is one visual style. Results vary a lot, so expect to try a few times.
 
 - \`DELETE /v1/renders/{id}\` deletes a video, or cancels it while it is \`queued\` and returns the credits.
 - \`DELETE /v1/uploads/{id}\` deletes the uploaded file. Otherwise that happens after three days.
-- \`DELETE /v1/account\` deletes everything, including the key and any sign-in of its owner. Ask before doing this.
+- \`DELETE /v1/account\` deletes everything, including the key. Ask before doing this. If the account has a
+  sign-in, only its owner can do it, on the website.
 
 ## Limits
 

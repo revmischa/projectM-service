@@ -4,6 +4,8 @@ const STATUS = {
   sign_in_failed: 401,
   insufficient_credits: 402,
   wrong_origin: 403,
+  confirm_first: 403,
+  website_only: 403,
   not_found: 404,
   conflict: 409,
   idempotency_key_reused: 409,

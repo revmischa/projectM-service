@@ -370,11 +370,17 @@ export class RenderService {
   }
 
   /**
-   * Deletes every file, closes payment pages and makes the key and every sign-in useless. What stays is needed for the limits and the
-   * books, and says nothing about who it was.
+   * Deletes every file, closes payment pages and makes the key and every sign-in useless. What stays
+   * is needed for the limits and the books, and says nothing about who it was. An API key isn't
+   * enough for an account with a sign-in: `confirmed` says that its owner just signed in.
    */
-  async deleteAccount(account: Account): Promise<void> {
+  async deleteAccount(account: Account, { confirmed = false } = {}): Promise<void> {
     const { uploads, videos, checkouts } = this.#store.transaction(() => {
+      if (!confirmed && this.#store.signIns(account.id).length > 0) {
+        const message =
+          'This account has a sign-in, so only its owner can delete it, on the website';
+        throw new ServiceError('website_only', message);
+      }
       const renders = this.#store.renders(account.id, -1);
       if (renders.some(({ status }) => status === 'rendering')) {
         throw new ServiceError('conflict', 'A video is being rendered. Try again when it is done');
@@ -427,8 +433,8 @@ export class RenderService {
 }
 
 /** Only a hash is stored, so a leaked database doesn't leak keys. */
-export function newApiKey() {
-  const apiKey = newId('pm');
+export function newApiKey(prefix = 'pm') {
+  const apiKey = newId(prefix);
   return { apiKey, keyHash: hash(apiKey) };
 }
 

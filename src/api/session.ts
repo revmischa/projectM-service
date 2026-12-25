@@ -11,6 +11,7 @@ import {
   errorSchema,
   exchangedSchema,
   googleAnswerSchema,
+  googleQuerySchema,
   keysSchema,
   passkeyOptionsSchema,
   passkeyProofSchema,
@@ -44,6 +45,11 @@ export function sessionCookie({ origin }: Pick<SignIn, 'origin'>) {
       setCookie(c, name, token, { ...options, maxAge: SESSION_MS / 1000 }),
     remove: (c: Context) => void deleteCookie(c, name, options),
   };
+}
+
+/** Scripts send no origin. Another site must not use up what an address of its visitors may do. */
+export function checkForeignOrigin(c: Context, { origin }: Pick<SignIn, 'origin'>): void {
+  if (c.req.header('origin') !== undefined) checkOrigin(c, { origin });
 }
 
 /** Browsers send cookies along with requests from other sites too, and say which site it was. */
@@ -101,6 +107,7 @@ const routes = {
   }),
   startGoogle: createRoute({
     ...{ method: 'post', path: '/v1/session/google', hide },
+    request: { query: googleQuerySchema },
     responses: { 200: json(signInUrlSchema, 'Where to sign in'), ...errors },
   }),
   finishGoogle: createRoute({
@@ -109,7 +116,7 @@ const routes = {
     responses: { 302: { description: 'Back to the page' }, ...errors },
   }),
   removeSignIn: createRoute({
-    ...{ method: 'delete', path: '/v1/session/sign-ins/{id}', hide },
+    ...{ method: 'delete', path: '/v1/session/sign-ins/{provider}/{id}', hide },
     request: { params: signInIdSchema },
     responses: done,
   }),
@@ -190,7 +197,8 @@ export function addSessionRoutes(
     return c.body(null, 204);
   });
   app.openapi(routes.startGoogle, async (c) => {
-    const { url, token } = await signIn.startGoogle(cookie.get(c));
+    const link = c.req.valid('query').link === 'true';
+    const { url, token } = await signIn.startGoogle(cookie.get(c), { link });
     remember(c, token);
     return c.json({ url }, 200);
   });
@@ -205,7 +213,7 @@ export function addSessionRoutes(
     }
   });
   app.openapi(routes.removeSignIn, (c) => {
-    signIn.remove(cookie.get(c), c.req.valid('param').id);
+    signIn.remove(cookie.get(c), c.req.valid('param'));
     return c.body(null, 204);
   });
   app.openapi(routes.createKey, (c) => c.json({ apiKey: signIn.createKey(cookie.get(c)) }, 201));

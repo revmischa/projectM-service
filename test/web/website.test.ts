@@ -124,6 +124,8 @@ afterEach(async () => {
 const song = { name: 'my <b>song</b>.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('song') };
 const button = (name: string | RegExp, exact = false) => page.getByRole('button', { name, exact });
 const accountMenu = (tab = page) => tab.getByRole('button', { name: 'Account', exact: true });
+const accountId = () =>
+  page.evaluate("fetch('/v1/session').then((r) => r.json()).then((it) => it.account?.id)");
 const videos = () => page.locator('.video');
 const shown = (nth: number) => videos().nth(nth).locator('.shown button').allTextContents();
 
@@ -523,6 +525,93 @@ it('takes a key that someone wrote down', async () => {
   await page.getByText('has a sign-in. Sign in to it instead').waitFor();
 });
 
+it('keeps the key of an account that someone has saved elsewhere', async () => {
+  const { account, apiKey } = h.service.createAccount('192.0.2.1');
+  h.store.addIdentity('google', 'someone', account.id, 1);
+  await page.evaluate(`localStorage.setItem('apiKey', '${apiKey}')`);
+  await page.reload();
+  await page.getByText('Sign in to get to the account you have saved').waitFor();
+  expect(await page.evaluate("localStorage.getItem('oldKeys')")).toBe(JSON.stringify([apiKey]));
+});
+
+it('asks who it is before permanent changes, and then goes on', async () => {
+  await button('Sign in').click();
+  await button('New here? Create a passkey').click();
+  await accountMenu().click();
+  await button('Sign out', true).waitFor();
+  h.clock.now += 11 * 60 * 1000;
+  const signIns: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/v1/session/sign-in')) signIns.push(request.url());
+  });
+  await button('Close').click();
+  await page.getByText('For scripts and agents').click();
+  await button('Create a key').click();
+  await page.getByText('Copy it now').waitFor();
+  expect(signIns).toHaveLength(1);
+  await button('Revoke the key').click();
+  await button('Create a key').waitFor();
+
+  h.clock.now += 11 * 60 * 1000;
+  const id = h.store.signIns(String(await accountId()))[0]?.id ?? '';
+  await accountMenu().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Delete everything' }).click();
+  await dialog.getByRole('button', { name: 'Really delete' }).click();
+  await button('Sign in', true).waitFor();
+  expect(signIns).toHaveLength(2);
+  expect(h.store.passkey(id)).toBeUndefined();
+});
+
+it('changes nothing when the passkey turns out to be for another account', async () => {
+  const other = await visit();
+  await other.page.getByRole('button', { name: 'Sign in' }).click();
+  await other.page.getByRole('button', { name: 'New here? Create a passkey' }).click();
+  await accountMenu(other.page).waitFor();
+  await button('Sign in').click();
+  await button('New here? Create a passkey').click();
+  await accountMenu().click();
+  const id = String(await accountId());
+  const { cdp, authenticatorId } = device;
+  await cdp.send('WebAuthn.clearCredentials', { authenticatorId });
+  await sync(other.device, device);
+  h.clock.now += 11 * 60 * 1000;
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Delete everything' }).click();
+  await dialog.getByRole('button', { name: 'Really delete' }).click();
+  await page.getByText('That passkey is for another account').waitFor();
+  expect(await accountId()).not.toBe(id);
+  expect([h.store.isClosed(id), h.store.isClosed(String(await accountId()))]).toEqual([
+    false,
+    false,
+  ]);
+});
+
+it('does not lose an account that another tab makes during a sign-in', async () => {
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(8000);
+  await other.goto(url);
+  await other.getByText('videos left today: 3').waitFor();
+  // The answer with a cookie for the sign-in takes longer than making the account.
+  const held = Promise.withResolvers<void>();
+  await page.route('**/v1/session/sign-in/options', async (route) => {
+    const response = await route.fetch({ headers: { ...route.request().headers(), cookie: '' } });
+    await held.promise;
+    await route.fulfill({ response });
+  });
+  const asking = page.waitForRequest('**/v1/session/sign-in/options');
+  await button('Sign in').click();
+  await button('Sign in with a passkey').click();
+  await asking;
+  await other.locator('#file').setInputFiles(song);
+  await other.getByRole('button', { name: 'Make the video' }).click();
+  await other.waitForTimeout(700);
+  held.resolve();
+  await other.locator('.video video').waitFor();
+  await other.reload();
+  await other.locator('.video video').waitFor();
+});
+
 it('says what a lost passkey means, and signs out everywhere', async () => {
   await button('Sign in').click();
   await button('New here? Create a passkey').click();
@@ -683,6 +772,25 @@ it('signs in with Google if that is set up, and says when it did not work', asyn
     await accountMenu().click();
     await button('Sign out', true).click();
 
+    // An old session has to be confirmed, which Google can do as well.
+    await button('Sign in').click();
+    await button('Continue with Google').click();
+    await accountMenu().click();
+    await button('Remove Passkey').click();
+    await expect.poll(() => button(/^Remove/).count()).toBe(0);
+    await button('Close').click();
+    h.clock.now += 11 * 60 * 1000;
+    await page.getByText('For scripts and agents').click();
+    await button('Create a key').click();
+    await page.getByText('Now repeat what you wanted to do').waitFor();
+    await button('Close').click();
+    await page.getByText('For scripts and agents').click();
+    await button('Create a key').click();
+    await page.getByText('Copy it now').waitFor();
+    await button('Revoke the key').click();
+    await accountMenu().click();
+    await button('Sign out', true).click();
+
     provider.wrongKey = true;
     await button('Sign in').click();
     await button('Continue with Google').click();
@@ -716,6 +824,8 @@ it('works without signing in when the browser has no passkeys', async () => {
   await page.addInitScript('delete window.PublicKeyCredential');
   await page.reload();
   await goWithout('This browser has no passkeys');
+  await button('Buy credits').click();
+  await page.getByText('If it forgets you, they are gone').waitFor();
 });
 
 it('works without signing in on a plain http address', async () => {

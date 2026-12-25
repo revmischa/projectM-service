@@ -103,6 +103,8 @@ export const sessionSchema = z.object({
   hasKey: z.boolean(),
   /** Whether people can sign in with Google here. */
   google: z.boolean(),
+  /** Whether a key made here is a way back into the account, where there is no other. */
+  keysOpenAccounts: z.boolean(),
   /** Whether what `buyer` bought is in this account. Only if that was asked. */
   isBuyer: z.boolean().optional(),
 });
@@ -119,8 +121,10 @@ export const exchangedSchema = z.object({
   unknown: z.array(z.number().int()),
   /** Which ones lead to accounts that could be moved into this one, with `move`. */
   others: z.array(z.number().int()),
-  /** One of them belongs to an account that has a sign-in, so that is the way in. */
-  needsSignIn: z.boolean(),
+  /** Which ones belong to accounts that have a sign-in, so that is the way in. */
+  needsSignIn: z.array(z.number().int()),
+  /** Which ones are only for scripts. */
+  forScripts: z.array(z.number().int()),
 });
 
 /** What the browser needs, as in the WebAuthn standard. We make it, so nobody has to check it. */
@@ -149,7 +153,8 @@ export const passkeyProofSchema = credentialSchema.extend({
 });
 
 export const signInUrlSchema = z.object({ url: z.url() });
-export const signInIdSchema = z.object({ id: z.string() });
+export const signInIdSchema = z.object({ provider: z.string(), id: z.string() });
+export const googleQuerySchema = z.strictObject({ link: z.literal('true').optional() });
 /** Google adds more to this than we need. */
 export const googleAnswerSchema = z.object({
   code: z.string().optional(),
@@ -225,6 +230,7 @@ export const toSessionView = (
     : [],
   hasKey: account ? signIn.hasKey(account) : false,
   google: Boolean(signIn.google),
+  keysOpenAccounts: signIn.keysOpenAccounts,
 });
 
 export const toOffer = (service: RenderService, ip: string): z.infer<typeof offerSchema> => ({

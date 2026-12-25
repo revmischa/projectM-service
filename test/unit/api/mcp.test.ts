@@ -147,3 +147,11 @@ it('refuses a long list of calls, and bodies that are not JSON', async () => {
 it('needs a key', async () => {
   expect((await app.request('/mcp', { method: 'POST', body: '{}' })).status).toBe(401);
 });
+
+it('does not delete an account that has a sign-in', async () => {
+  const { id } = await call('get_account');
+  h.store.addIdentity('google', 'someone', id, 1);
+  expect(await call('delete_account')).toMatchObject({ error: { code: 'website_only' } });
+  h.store.removeSignIn(id, { provider: 'google', id: 'google' });
+  expect(await call('delete_account')).toMatchObject({ deleted: id });
+});

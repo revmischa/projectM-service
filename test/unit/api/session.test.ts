@@ -55,7 +55,13 @@ async function save() {
 
 describe('the session cookie', () => {
   it('is only made when there is an account, and can only be read by us', async () => {
-    expect(await session()).toEqual({ account: null, signIns: [], hasKey: false, google: true });
+    expect(await session()).toEqual({
+      account: null,
+      signIns: [],
+      hasKey: false,
+      google: true,
+      keysOpenAccounts: false,
+    });
     expect(setCookie).toBeNull();
     expect((await call('GET', '/v1/account')).status).toBe(401);
     expect((await call('POST', '/v1/session')).status).toBe(204);
@@ -132,7 +138,7 @@ it('saves an account, signs out and in again, and adds and removes ways in', asy
   expect(await call('DELETE', '/v1/session')).toMatchObject(refused(409, 'conflict'));
   const device = await save();
   expect((await session()).signIns).toMatchObject([{ id: device.id, provider: 'passkey' }]);
-  const path = `/v1/session/sign-ins/${device.id}`;
+  const path = `/v1/session/sign-ins/passkey/${device.id}`;
   expect(await call('DELETE', path)).toMatchObject(refused(409, 'conflict'));
 
   expect((await call('DELETE', '/v1/session')).status).toBe(204);
@@ -154,6 +160,46 @@ it('saves an account, signs out and in again, and adds and removes ways in', asy
   expect(await call('POST', '/v1/session/passkeys', { id: 'x' })).toMatchObject(
     refused(400, 'invalid_request'),
   );
+});
+
+it('asks for a sign-in before deleting a saved account, and refuses a key', async () => {
+  await call('POST', '/v1/session');
+  const device = await save();
+  const { apiKey } = (await call('POST', '/v1/session/key')).body;
+  const withKey = { authorization: `Bearer ${apiKey}` };
+  expect(await call('DELETE', '/v1/account', undefined, withKey)).toMatchObject(
+    refused(403, 'website_only'),
+  );
+  h.clock.now += 11 * 60 * 1000;
+  for (const [method, path] of [
+    ['DELETE', '/v1/account'],
+    ['POST', '/v1/session/passkeys/options'],
+    ['POST', '/v1/session/google?link=true'],
+    ['DELETE', `/v1/session/sign-ins/passkey/${device.id}`],
+  ] as const) {
+    expect(await call(method, path)).toMatchObject(refused(403, 'confirm_first'));
+  }
+  const { body: options } = await call('POST', '/v1/session/sign-in/options');
+  await call('POST', '/v1/session/sign-in', device.get(options));
+  expect((await call('DELETE', '/v1/account')).status).toBe(204);
+  expect((await session()).account).toBeNull();
+});
+
+it('deletes an account without a sign-in with the cookie or the key', async () => {
+  await call('POST', '/v1/session');
+  h.clock.now += DAY;
+  expect((await call('DELETE', '/v1/account')).status).toBe(204);
+  const { apiKey } = h.service.createAccount('192.0.2.7');
+  const withKey = { authorization: `Bearer ${apiKey}` };
+  expect((await call('DELETE', '/v1/account', undefined, withKey)).status).toBe(204);
+});
+
+it('makes accounts for scripts, but not for other sites', async () => {
+  const origin = { origin: 'https://example.com' };
+  expect(await call('POST', '/v1/accounts', undefined, origin)).toMatchObject(
+    refused(403, 'wrong_origin'),
+  );
+  expect((await app.request('/v1/accounts', { method: 'POST' })).status).toBe(201);
 });
 
 it('signs out everywhere', async () => {
@@ -205,7 +251,7 @@ it('exchanges keys, and makes and revokes one', async () => {
   const { apiKey, account } = h.service.createAccount('192.0.2.7');
   const keys = [apiKey, 'pm_unknown'];
   const answer = await call('POST', '/v1/session/exchange', { keys });
-  expect(answer.body).toEqual({ unknown: [1], others: [], needsSignIn: false });
+  expect(answer.body).toEqual({ unknown: [1], others: [], needsSignIn: [], forScripts: [] });
   expect(answer.headers.get('cache-control')).toBe('no-store');
   expect(await session()).toMatchObject({ account: { id: account.id }, hasKey: true });
   expect((await call('DELETE', '/v1/session/key')).status).toBe(204);

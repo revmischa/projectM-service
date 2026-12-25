@@ -30,7 +30,7 @@ import {
   toUploadView,
   uploadSchema,
 } from './schemas.ts';
-import { addSessionRoutes, checkOrigin, sessionCookie } from './session.ts';
+import { addSessionRoutes, checkForeignOrigin, checkOrigin, sessionCookie } from './session.ts';
 
 export interface AppOptions {
   service: RenderService;
@@ -46,7 +46,8 @@ export interface AppOptions {
 /** Enough for a page that polls five videos and searches presets at the same time. */
 const REQUESTS_PER_MINUTE = 600;
 
-type Env = { Variables: { account: Account } };
+/** `session` is only there for the website, which has a cookie instead of a key. */
+type Env = { Variables: { account: Account; session?: string | undefined } };
 
 const json = <T extends z.ZodType>(schema: T, description: string) => ({
   content: { 'application/json': { schema } },
@@ -96,7 +97,8 @@ const routes = {
     method: 'delete',
     path: '/v1/account',
     summary: 'Delete all your files and videos, the key and every way to sign in',
-    description: 'Cannot be undone. Credits that are left are lost',
+    description:
+      'Cannot be undone. Credits that are left are lost. If the account has a sign-in, this only works on the website',
     security,
     responses: { 204: { description: 'Deleted' }, ...errors },
   }),
@@ -256,6 +258,7 @@ export function createApp(options: AppOptions) {
     if (visitor) {
       checkOrigin(c, signIn);
       c.set('account', visitor);
+      c.set('session', token);
       c.header('cache-control', 'no-store');
       return next();
     }
@@ -297,12 +300,15 @@ export function createApp(options: AppOptions) {
   addSessionRoutes(app, { service, signIn, clientIp });
   app.openapi(routes.offer, (c) => c.json(toOffer(service, clientIp(c)), 200));
   app.openapi(routes.createAccount, (c) => {
+    checkForeignOrigin(c, signIn);
     const { account, apiKey } = service.createAccount(clientIp(c));
     return c.json({ account: toAccountView(service, account), apiKey }, 201);
   });
   app.openapi(routes.account, (c) => c.json(toAccountView(service, c.get('account')), 200));
   app.openapi(routes.deleteAccount, async (c) => {
-    await service.deleteAccount(c.get('account'));
+    const token = c.get('session');
+    if (token) signIn.checkConfirmed(token);
+    await service.deleteAccount(c.get('account'), { confirmed: token !== undefined });
     return c.body(null, 204);
   });
   app.openapi(routes.deleteUpload, async (c) => {

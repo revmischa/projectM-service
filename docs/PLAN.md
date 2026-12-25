@@ -169,20 +169,20 @@ worth proposing upstream before charging for "same again, better".
 JSON over HTTPS, described by an OpenAPI document that is generated from the validation schemas, so
 the two can't drift apart.
 
-|                               |                                                            |
-| ----------------------------- | ---------------------------------------------------------- |
-| `GET /v1/offer`               | Limits, prices and what a new account gets. No key needed  |
-| `POST /v1/accounts`           | Create an account, returns an API key                      |
-| `GET /v1/account`             | Credits and what is left of today's free renders           |
-| `POST /v1/uploads`            | Returns a URL to `PUT` the audio to                        |
-| `POST /v1/renders`            | Start a render. `402` says what it costs and where to pay  |
-| `GET /v1/renders/{id}`        | Status, progress, the presets used, a video link when done |
-| `POST /v1/renders/{id}/retry` | New render with some presets kept or dropped               |
-| `DELETE /v1/renders/{id}`     | Delete the video now, or cancel it while it waits          |
-| `DELETE /v1/uploads/{id}`     | Delete the uploaded file now                               |
-| `DELETE /v1/account`          | Delete all files, the key and every way to sign in         |
-| `GET /v1/presets`             | Search and filter                                          |
-| `POST /v1/checkout`           | Buy credits, returns a payment page                        |
+|                               |                                                                   |
+| ----------------------------- | ----------------------------------------------------------------- |
+| `GET /v1/offer`               | Limits, prices and what a new account gets. No key needed         |
+| `POST /v1/accounts`           | Create an account, returns an API key                             |
+| `GET /v1/account`             | Credits and what is left of today's free renders                  |
+| `POST /v1/uploads`            | Returns a URL to `PUT` the audio to                               |
+| `POST /v1/renders`            | Start a render. `402` says what it costs and where to pay         |
+| `GET /v1/renders/{id}`        | Status, progress, the presets used, a video link when done        |
+| `POST /v1/renders/{id}/retry` | New render with some presets kept or dropped                      |
+| `DELETE /v1/renders/{id}`     | Delete the video now, or cancel it while it waits                 |
+| `DELETE /v1/uploads/{id}`     | Delete the uploaded file now                                      |
+| `DELETE /v1/account`          | Delete all files and the key. With a sign-in, only on the website |
+| `GET /v1/presets`             | Search and filter                                                 |
+| `POST /v1/checkout`           | Buy credits, returns a payment page                               |
 
 For agents:
 
@@ -232,7 +232,8 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
 - **Addresses** are stored as a keyed hash and cleared after a day, which is as far as the limits look
   back. File names never leave the browser.
 - **Sessions** are cookies that scripts can't read. A request that changes something has to come from our own
-  page. Once an account has a sign-in, its API key doesn't open a session on the website.
+  page. Once an account has a sign-in, its API key doesn't open a session on the website and can't delete the
+  account, and permanent changes need a recent sign-in.
 - **Links** to videos are signed and expire. Ids are random and can't be guessed.
 
 ## Copyright

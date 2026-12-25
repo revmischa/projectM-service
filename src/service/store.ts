@@ -53,6 +53,8 @@ export interface Session {
   /** Null for someone who is only just signing in. */
   accountId: string | null;
   expiresAt: number;
+  /** When someone last proved whose account it is. Null if this session never asked for that. */
+  signedInAt: number | null;
 }
 
 export interface Passkey {
@@ -193,6 +195,7 @@ export const MIGRATIONS = [
      token_hash TEXT PRIMARY KEY,
      account_id TEXT REFERENCES accounts (id),
      expires_at INTEGER NOT NULL,
+     signed_in_at INTEGER,
      -- What an answer to a sign-in that has been started has to match.
      challenge TEXT,
      challenge_expires_at INTEGER
@@ -479,17 +482,17 @@ export class Store {
 
   // Signing in. Tokens of sessions are only stored as a hash.
 
-  addSession(tokenHash: string, { accountId, expiresAt }: Session): void {
+  addSession(tokenHash: string, { accountId, expiresAt, signedInAt }: Session): void {
     this.#run(
-      'INSERT INTO sessions (token_hash, account_id, expires_at) VALUES (?, ?, ?)',
-      ...[tokenHash, accountId, expiresAt],
+      'INSERT INTO sessions (token_hash, account_id, expires_at, signed_in_at) VALUES (?, ?, ?, ?)',
+      ...[tokenHash, accountId, expiresAt, signedInAt],
     );
   }
 
   session(tokenHash: string, now: number): Session | undefined {
     return this.#get(
-      `SELECT account_id AS accountId, expires_at AS expiresAt FROM sessions
-       WHERE token_hash = ? AND expires_at > ?`,
+      `SELECT account_id AS accountId, expires_at AS expiresAt, signed_in_at AS signedInAt
+       FROM sessions WHERE token_hash = ? AND expires_at > ?`,
       ...[tokenHash, now],
     ) as Session | undefined;
   }
@@ -517,15 +520,21 @@ export class Store {
     );
   }
 
-  /** Works once for each challenge. */
-  takeChallenge(tokenHash: string, now: number): string | undefined {
+  /** Works once for each challenge. One that isn't what the caller wants stays. */
+  takeChallenge(
+    tokenHash: string,
+    now: number,
+    isWanted: (challenge: string) => boolean,
+  ): string | undefined {
     return this.transaction(() => {
       const row = this.#get(
         'SELECT challenge FROM sessions WHERE token_hash = ? AND challenge_expires_at > ?',
         ...[tokenHash, now],
       );
+      const challenge = row?.challenge == null ? undefined : String(row.challenge);
+      if (challenge === undefined || !isWanted(challenge)) return undefined;
       this.#run('UPDATE sessions SET challenge = NULL WHERE token_hash = ?', tokenHash);
-      return row?.challenge == null ? undefined : String(row.challenge);
+      return challenge;
     });
   }
 
@@ -539,9 +548,13 @@ export class Store {
     ) as unknown as SignInMethod[];
   }
 
-  removeSignIn(accountId: string, id: string): void {
-    this.#run('DELETE FROM passkeys WHERE account_id = ? AND id = ?', accountId, id);
-    this.#run('DELETE FROM identities WHERE account_id = ? AND provider = ?', accountId, id);
+  removeSignIn(accountId: string, { provider, id }: Pick<SignInMethod, 'provider' | 'id'>): void {
+    if (provider === 'passkey') {
+      this.#run('DELETE FROM passkeys WHERE account_id = ? AND id = ?', accountId, id);
+    } else {
+      const sql = 'DELETE FROM identities WHERE account_id = ? AND provider = ?';
+      this.#run(sql, accountId, provider);
+    }
   }
 
   /** Returns false if the passkey is known already. */

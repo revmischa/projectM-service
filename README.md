@@ -57,11 +57,13 @@ of the browser they do it in. There is no recovery by email, so the page asks fo
 
 Passkeys need HTTPS or localhost, and belong to the host name in `PUBLIC_URL`. The site has to be opened at
 that address: anywhere else, it can't change anything. On a plain `http://` address people can still make
-videos, and the page says why they can't sign in. "Continue with Google" appears once it is
+videos, and the page says why they can't sign in. Browsers share cookies between all ports of a host then, so
+don't run anything there that you don't trust. "Continue with Google" appears once it is
 [set up](docs/OPERATIONS.md#signing-in-with-google).
 
 Scripts and agents use API keys, as above. People can also create one for their own account, at the bottom of
-the page, or enter one from before to get to its account. That doesn't work once the account has a sign-in.
+the page. Those don't open the account on the website. A key from `POST /v1/accounts` does, until the account
+has a sign-in.
 
 ### Payments
 
