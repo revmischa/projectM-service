@@ -144,7 +144,8 @@ that might not fit on the disk is refunded before it is rendered. See [Disk spac
 
 ### Hosting the page
 
-`pnpm site` puts the page and the samples on AWS, see [Hosting](docs/HOSTING.md).
+`pnpm site` puts the page and the samples on AWS, see [Hosting](docs/HOSTING.md). The [runbook](docs/ops/runbook.md) has
+what to do when something is wrong with it.
 
 ### Operating it
 
