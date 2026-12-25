@@ -1,10 +1,9 @@
 import { type ChildProcess, spawn } from 'node:child_process';
-import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { expect } from 'vitest';
+import { freePort } from '../port.ts';
 
 export interface ServiceProcess {
   url: string;
@@ -58,21 +57,6 @@ export async function startService(
   const waiting = { timeout: 30_000, message: 'the service did not start' };
   await expect.poll(() => service.logged('listening') > 0 || lines.join('\n'), waiting).toBe(true);
   return service;
-}
-
-/** Below the ones that the system gives to connections, or one of those takes it before the service does. */
-async function freePort(): Promise<number> {
-  for (;;) {
-    const port = randomInt(20_000, 30_000);
-    const probe = createServer().listen(port);
-    const isFree = await once(probe, 'listening').then(
-      () => true,
-      () => false,
-    );
-    if (!isFree) continue;
-    await new Promise((done) => probe.close(done));
-    return port;
-  }
 }
 
 export async function killServices() {

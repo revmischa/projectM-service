@@ -1,19 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import EmbeddedPostgres from 'embedded-postgres';
+import { freePort } from './port.ts';
 
 /** A real Postgres server from npm, without Docker. It doesn't run as root. */
 export async function startPostgres() {
   const dir = await mkdtemp(join(tmpdir(), 'postgres-'));
-  const port = await new Promise<number>((resolve) => {
-    const probe = createServer().listen(0, '127.0.0.1', () => {
-      const address = probe.address();
-      probe.close(() => resolve(typeof address === 'object' && address ? address.port : 0));
-    });
-  });
+  const port = await freePort();
   const errors: unknown[] = [];
   const user = 'test';
   const password = randomBytes(8).toString('hex');

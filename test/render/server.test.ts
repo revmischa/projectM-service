@@ -1,5 +1,4 @@
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -7,6 +6,7 @@ import { loadConfig } from '../../src/config.ts';
 import { indexPack } from '../../src/presets/pack.ts';
 import { DockerSandbox } from '../../src/render/sandbox.ts';
 import { startServer } from '../../src/server.ts';
+import { freePort } from '../port.ts';
 
 const sandbox = new DockerSandbox({ image: process.env.RENDERER_IMAGE ?? 'projectm-renderer' });
 let dir: string;
@@ -72,13 +72,3 @@ it('turns an upload into a video over HTTP', async () => {
   expect(video.subarray(4, 8).toString()).toBe('ftyp');
   expect(video.length).toBeGreaterThan(10_000);
 });
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer().once('error', reject);
-    probe.listen(0, () => {
-      const address = probe.address();
-      probe.close(() => resolve(typeof address === 'object' && address ? address.port : 0));
-    });
-  });
-}
