@@ -80,12 +80,21 @@ async function ffmpeg(...args: string[]) {
 const list = [];
 for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of samples) {
   await ffmpeg('-i', `/from/${audio}`, '-vn', '-b:a', '256k', `/to/${id}.mp3`);
-  const small = ['-i', `/from/${video}`, '-vf', 'scale=1920:1080:flags=lanczos,format=yuv420p'];
+  const small = [
+    '-threads',
+    '8',
+    '-i',
+    `/from/${video}`,
+    '-vf',
+    'scale=1920:1080:flags=lanczos,format=yuv420p',
+  ];
   // Smaller than H.264, by about half for most songs. The limit is what level 4.1 allows, which the page
   // tells browsers to expect.
   await ffmpeg(
     ...[...small, '-c:v', 'libsvtav1', '-preset', '8', '-crf', '46', '-g', '300'],
     ...['-maxrate', '20M', '-bufsize', '40M'],
+    // Or it starts over 500 threads on a large machine, which the sandbox doesn't allow, and hangs.
+    ...['-svtav1-params', 'lp=4'],
     ...['-c:a', 'libopus', '-b:a', '160k', `/to/${id}.webm`],
   );
   // For the others. Visuals can change every pixel in every frame, and turn into blocks at the usual rates.
