@@ -61,7 +61,7 @@ describe('StripePayments', () => {
       'payment_intent_data[metadata][accountId]': 'acc_1',
       'line_items[0][price_data][unit_amount]': '500',
       'line_items[0][price_data][currency]': 'usd',
-      success_url: 'https://example.com/?paid',
+      success_url: 'https://example.com/?paid=acc_1',
     });
   });
 

@@ -7,6 +7,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { CREDIT_PACK, type Payments } from '../payments/payments.ts';
 import { ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
+import type { SignIn } from '../service/sign-in.ts';
 import type { Account } from '../service/store.ts';
 import { requestLimit } from './client.ts';
 import { llmsTxt } from './llms.ts';
@@ -29,9 +30,17 @@ import {
   toUploadView,
   uploadSchema,
 } from './schemas.ts';
+import {
+  addSessionRoutes,
+  checkForeignOrigin,
+  checkOrigin,
+  checkShown,
+  sessionCookie,
+} from './session.ts';
 
 export interface AppOptions {
   service: RenderService;
+  signIn: SignIn;
   /** Left out if nothing is for sale. */
   payments?: Payments;
   /** Tells callers apart for the limits. */
@@ -43,7 +52,8 @@ export interface AppOptions {
 /** Enough for a page that polls five videos and searches presets at the same time. */
 const REQUESTS_PER_MINUTE = 600;
 
-type Env = { Variables: { account: Account } };
+/** `session` is only there for the website, which has a cookie instead of a key. */
+type Env = { Variables: { account: Account; session?: string | undefined } };
 
 const json = <T extends z.ZodType>(schema: T, description: string) => ({
   content: { 'application/json': { schema } },
@@ -92,8 +102,9 @@ const routes = {
   deleteAccount: createRoute({
     method: 'delete',
     path: '/v1/account',
-    summary: 'Delete all your files and videos, and the key',
-    description: 'Cannot be undone. Credits that are left are lost',
+    summary: 'Delete all your files and videos, the key and every way to sign in',
+    description:
+      'Cannot be undone. Credits that are left are lost. If the account has a sign-in, this only works on the website',
     security,
     responses: { 204: { description: 'Deleted' }, ...errors },
   }),
@@ -181,7 +192,8 @@ const routes = {
   }),
 };
 
-export function createApp({ service, payments, clientIp, log, requestsPerMinute }: AppOptions) {
+export function createApp(options: AppOptions) {
+  const { service, signIn, payments, clientIp, log, requestsPerMinute } = options;
   const countRequest = requestLimit(requestsPerMinute ?? REQUESTS_PER_MINUTE);
   const app = new OpenAPIHono<Env>({
     defaultHook: (result) => {
@@ -242,8 +254,20 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     c.json({ error: { code: 'not_found', message: 'No such page. See /openapi.json' } }, 404),
   );
 
+  const cookie = sessionCookie(signIn);
   const authenticate = createMiddleware<Env>(async (c, next) => {
-    const key = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+    const authorization = c.req.header('authorization');
+    const key = /^Bearer (\S+)$/i.exec(authorization ?? '')?.[1];
+    // The website has a cookie instead. Agents use /mcp, and they have a key.
+    const token = authorization || c.req.path === '/mcp' ? undefined : cookie.get(c);
+    const visitor = signIn.account(token);
+    if (visitor) {
+      checkOrigin(c, signIn);
+      c.set('account', visitor);
+      c.set('session', token);
+      c.header('cache-control', 'no-store');
+      return next();
+    }
     if (!key) {
       const message = 'Send your API key as "Authorization: Bearer <key>"';
       throw new ServiceError('unauthorized', message);
@@ -279,14 +303,21 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     idempotencyKey: c.req.header('idempotency-key'),
   });
 
+  addSessionRoutes(app, { service, signIn, clientIp });
   app.openapi(routes.offer, (c) => c.json(toOffer(service, clientIp(c)), 200));
   app.openapi(routes.createAccount, (c) => {
+    checkForeignOrigin(c, signIn);
     const { account, apiKey } = service.createAccount(clientIp(c));
     return c.json({ account: toAccountView(service, account), apiKey }, 201);
   });
   app.openapi(routes.account, (c) => c.json(toAccountView(service, c.get('account')), 200));
   app.openapi(routes.deleteAccount, async (c) => {
-    await service.deleteAccount(c.get('account'));
+    const token = c.get('session');
+    if (token) {
+      checkShown(c, c.get('account'));
+      signIn.checkConfirmed(token);
+    }
+    await service.deleteAccount(c.get('account'), { confirmed: token !== undefined });
     return c.body(null, 204);
   });
   app.openapi(routes.deleteUpload, async (c) => {

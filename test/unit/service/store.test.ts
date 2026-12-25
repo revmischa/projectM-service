@@ -78,6 +78,38 @@ describe('a dispute from before each had a row of its own', () => {
   });
 });
 
+describe('an account from before there were sign-ins', () => {
+  it('keeps its key, credits and videos, and can get a sign-in', () => {
+    // The first eight were released before sessions were added.
+    new Store(path, MIGRATIONS.slice(0, 8)).close();
+    const db = new DatabaseSync(path);
+    db.exec(`INSERT INTO accounts VALUES ('a', 'hash', 4, '', 1, 0);
+      INSERT INTO purchases VALUES ('pi_1', 'a', 5, 0, 0, 0, 500);
+      INSERT INTO uploads VALUES ('u', 'a', 1, NULL, '');
+      INSERT INTO renders (id, account_id, upload_id, spec, selection, credits, ip, created_at)
+        VALUES ('r', 'a', 'u', '{}', '{}', 1, '', 10);`);
+    db.close();
+    const store = new Store(path);
+    expect(store.accountByKeyHash('hash')).toEqual({ id: 'a', credits: 4, creditsOwed: 0 });
+    expect(store.hasKey('a')).toBe(true);
+    expect([store.signIns('a'), store.currentAccount('a'), store.isClosed('a')]).toEqual([
+      [],
+      'a',
+      false,
+    ]);
+    store.createAccount({ id: 'b', keyHash: null, ip: '', createdAt: 2 });
+    store.addIdentity('google', 'someone', 'b', 2);
+    store.moveAccount('a', 'b', 3);
+    expect(store.account('b')).toMatchObject({ credits: 4 });
+    // What it cost was paid for, so it comes back in full.
+    const render = store.render('r', 'b');
+    expect(render && store.cancelRender(render, 4)).toBe(true);
+    expect(store.account('b')).toMatchObject({ credits: 5 });
+    store.close();
+    expect(read('PRAGMA user_version')).toEqual({ user_version: MIGRATIONS.length });
+  });
+});
+
 describe('migrations', () => {
   it('run in order, and only the ones that are new', () => {
     new Store(path, [ONE]).close();

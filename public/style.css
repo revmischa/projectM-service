@@ -78,6 +78,12 @@ body {
   opacity: 0;
 }
 
+nav {
+  justify-self: end;
+  min-height: 2.5rem;
+  background: var(--back);
+}
+
 h1 {
   margin: 0;
   font-size: clamp(2rem, 6.2vw, 5.5rem);
@@ -152,7 +158,7 @@ main {
   align-items: start;
 }
 
-#message,
+.problem,
 #paid {
   margin: 0;
   padding: 0.75rem 1rem;
@@ -160,7 +166,7 @@ main {
   background: var(--back);
 }
 
-#message {
+.problem {
   border-color: var(--bad);
   color: var(--bad);
 }
@@ -207,6 +213,7 @@ footer p {
   }
 
   #message,
+  #earlier,
   #paid {
     grid-column: 1 / -1;
   }
@@ -477,6 +484,82 @@ summary {
   padding: 0 0.5rem;
 }
 
+dialog {
+  width: min(30rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--text);
+  background: var(--back);
+  color: inherit;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
+
+dialog p {
+  margin: 1rem 0;
+}
+
+.title {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ways {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.sign-ins {
+  display: grid;
+  gap: 0.5rem;
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sign-ins li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.notice {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--text);
+}
+
+.keep {
+  margin-top: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--text);
+  background: var(--back);
+}
+
+.keep p {
+  margin: 0 0 0.75rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+#leaving {
+  margin-top: 1rem;
+}
+
+.key[hidden],
+.sign-ins[hidden],
+.actions[hidden] {
+  display: none;
+}
+
 .video {
   scroll-margin-top: 1rem;
   margin-top: 1.25rem;
@@ -540,10 +623,4 @@ summary {
   text-decoration: underline;
   text-underline-offset: 0.2em;
   overflow-wrap: anywhere;
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
 }

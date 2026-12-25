@@ -14,7 +14,13 @@ let client: Client;
 beforeEach(async () => {
   h = await harness();
   const payments = new FakePayments('http://x');
-  app = createApp({ service: h.service, payments, clientIp: () => '192.0.2.1', log: () => {} });
+  app = createApp({
+    service: h.service,
+    signIn: h.signIn,
+    payments,
+    clientIp: () => '192.0.2.1',
+    log: () => {},
+  });
   const { apiKey } = h.service.createAccount('192.0.2.1');
   client = new Client({ name: 'test', version: '1' });
   const transport = new StreamableHTTPClientTransport(new URL('http://x/mcp'), {
@@ -140,4 +146,12 @@ it('refuses a long list of calls, and bodies that are not JSON', async () => {
 
 it('needs a key', async () => {
   expect((await app.request('/mcp', { method: 'POST', body: '{}' })).status).toBe(401);
+});
+
+it('does not delete an account that has a sign-in', async () => {
+  const { id } = await call('get_account');
+  h.store.addIdentity('google', 'someone', id, 1);
+  expect(await call('delete_account')).toMatchObject({ error: { code: 'website_only' } });
+  h.store.removeSignIn(id, { provider: 'google', id: 'google' });
+  expect(await call('delete_account')).toMatchObject({ deleted: id });
 });

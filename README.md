@@ -48,6 +48,23 @@ claude mcp add --transport http projectm $api/mcp --header "$auth"
 Everything is stored in `data/`. Settings are environment variables, listed in
 [`src/config.ts`](src/config.ts).
 
+### Signing in
+
+Nobody has to sign in to make a video. The website makes an account the first time and remembers it with a
+cookie. To get back into it from elsewhere, people save it with a passkey, so there are no passwords or email
+addresses. Someone who signs in to an account they already have takes along the videos and bought credits
+of the browser they do it in. There is no recovery by email, so the page asks for a second passkey or Google.
+
+Passkeys need HTTPS or localhost, and belong to the host name in `PUBLIC_URL`. The site has to be opened at
+that address: anywhere else, it can't change anything. On a plain `http://` address people can still make
+videos, and the page says why they can't sign in. Browsers share cookies between all ports of a host then, so
+don't run anything there that you don't trust. "Continue with Google" appears once it is
+[set up](docs/OPERATIONS.md#signing-in-with-google).
+
+Scripts and agents use API keys, as above. People can also create one for their own account, at the bottom of
+the page. Those don't open the account on the website. A key from `POST /v1/accounts` does, until the account
+has a sign-in.
+
 ### Payments
 
 Credits pay for 1080p, 4K and 60 fps. `PAYMENTS=fake` sells them on a pretend payment page, and by
@@ -74,12 +91,15 @@ things too: their refunds and disputes are remembered for 30 days and change not
 
 ### Previews
 
-To let people try the paid qualities for free, leave `PAYMENTS` off and set `STARTING_CREDITS`. Always
+To let people try the paid qualities for free, leave `PAYMENTS` off and set `STARTING_CREDITS`. It doesn't start with
+that and `PAYMENTS=stripe`. Don't sell credits on the database of such a preview later either, since the free
+ones that were given out are still in there. Start with a new one. Always
 set these as well when it runs on a public address:
 
 - `HOST=0.0.0.0` if a proxy on another machine or in another container has to reach it. By default it only
   listens on 127.0.0.1.
-- `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart.
+- `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart. Choose the host name for good, since
+  passkeys only work on the one they were made for.
 - `WORKER_TOKEN` to render on another machine, or a rootless Docker to render on this one. See
   [Rendering on another machine](docs/OPERATIONS.md#rendering-on-another-machine) for both.
 - `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to

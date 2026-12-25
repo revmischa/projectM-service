@@ -21,7 +21,7 @@ After touching:
 | `src/presets/`       | Preset catalog: ids, filters, seeded random picks, blocklists                          |
 | `presets/`           | Blocklists                                                                             |
 | `src/render/`        | What to render and how                                                                 |
-| `src/service/`       | Accounts, limits, credits, render queue, worker. All SQL is in `store.ts`              |
+| `src/service/`       | Accounts, sign-in, limits, credits, render queue, worker. All SQL is in `store.ts`     |
 | `src/storage/`       | Where files live. `LocalStorage` signs URLs like a bucket does                         |
 | `src/server.ts`      | Wires everything together, `main.ts` starts it                                         |
 | `src/worker-main.ts` | A worker on another machine. `src/api/worker.ts` is the service's end of it            |
@@ -47,6 +47,11 @@ After touching:
   `Store.#updateOwned`, and a false answer means that another worker has it now.
 - Credits only move through `Store.addCredits` with a unique reference, so nothing is charged or
   refunded twice.
+- The website goes by a cookie, everyone else by an API key. A request that changes something with the cookie
+  has to pass `checkOrigin`, and only `src/api/session.ts` gives out cookies.
+- What can't be undone in an account with a sign-in goes through `SignIn.checkConfirmed`. With the cookie, it
+  also goes through `checkShown`, since another tab may have opened a different account.
+- Tests sign in with `authenticator.ts` and `provider.ts` in `test/unit/service/`. They never contact Google.
 - Coverage thresholds are in `vitest.config.ts`. Raise coverage, don't lower the threshold.
 - Keep pull requests small, and update the docs in the same change.
 - This repo is public. No secrets, account ids or personal details.

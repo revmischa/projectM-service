@@ -52,8 +52,9 @@ export class FakePayments implements Payments {
       })
       .post('/fake-checkout', (c) => {
         const { body = '', signature = '' } = c.req.query();
-        onPurchase(this.readWebhook(body, signature));
-        return c.redirect('/?paid', 303);
+        const purchase = this.readWebhook(body, signature);
+        onPurchase(purchase);
+        return c.redirect(`/?paid=${purchase.accountId}`, 303);
       });
   }
 }

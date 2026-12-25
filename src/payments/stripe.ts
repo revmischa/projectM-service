@@ -45,7 +45,7 @@ export class StripePayments implements Payments {
       metadata: { accountId, credits },
       // Stripe copies these to the payment, so its dashboard shows whose it is.
       payment_intent_data: { metadata: { accountId, credits } },
-      success_url: `${publicUrl}/?paid`,
+      success_url: `${publicUrl}/?paid=${accountId}`,
       cancel_url: publicUrl,
     });
     if (!session.url) throw new Error(`Checkout session ${session.id} has no URL`);

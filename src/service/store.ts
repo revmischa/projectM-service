@@ -49,6 +49,29 @@ export interface NewRender
   requestHash: string;
 }
 
+export interface Session {
+  /** Null for someone who is only just signing in. */
+  accountId: string | null;
+  expiresAt: number;
+  /** When someone last proved whose account it is. Null if this session never asked for that. */
+  signedInAt: number | null;
+}
+
+export interface Passkey {
+  id: string;
+  accountId: string;
+  publicKey: Uint8Array<ArrayBuffer>;
+  counter: number;
+  transports: string[];
+}
+
+/** A way into an account. The id is the passkey's, or the provider's name. */
+export interface SignInMethod {
+  id: string;
+  provider: string;
+  createdAt: number;
+}
+
 export interface RenderFailure {
   code: string;
   message: string;
@@ -168,6 +191,42 @@ export const MIGRATIONS = [
    ) STRICT;
    CREATE INDEX checkouts_by_account ON checkouts (account_id);`,
   `ALTER TABLE renders ADD COLUMN request_hash TEXT;`,
+  `CREATE TABLE sessions (
+     token_hash TEXT PRIMARY KEY,
+     account_id TEXT REFERENCES accounts (id),
+     expires_at INTEGER NOT NULL,
+     signed_in_at INTEGER,
+     -- What an answer to a sign-in that has been started has to match.
+     challenge TEXT,
+     challenge_expires_at INTEGER
+   ) STRICT;
+   CREATE INDEX sessions_by_account ON sessions (account_id);
+   CREATE TABLE passkeys (
+     id TEXT PRIMARY KEY,
+     account_id TEXT NOT NULL REFERENCES accounts (id),
+     public_key BLOB NOT NULL,
+     counter INTEGER NOT NULL,
+     transports TEXT NOT NULL,
+     created_at INTEGER NOT NULL
+   ) STRICT;
+   CREATE INDEX passkeys_by_account ON passkeys (account_id);
+   -- Who someone is at Google, or at another provider.
+   CREATE TABLE identities (
+     provider TEXT NOT NULL,
+     subject TEXT NOT NULL,
+     account_id TEXT NOT NULL REFERENCES accounts (id),
+     created_at INTEGER NOT NULL,
+     PRIMARY KEY (provider, subject),
+     UNIQUE (account_id, provider)
+   ) STRICT;
+   -- Where everything of a closed account went. Payments may still arrive for it.
+   ALTER TABLE accounts ADD COLUMN moved_to TEXT REFERENCES accounts (id);
+   CREATE INDEX accounts_by_moved_to ON accounts (moved_to);
+   -- The key it had, for a browser that didn't hear back and tries to move it again.
+   ALTER TABLE accounts ADD COLUMN moved_key_hash TEXT;
+   CREATE INDEX accounts_by_moved_key ON accounts (moved_key_hash);
+   -- Credits to give back if it fails, if that isn't what it cost.
+   ALTER TABLE renders ADD COLUMN refundable INTEGER;`,
 ];
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
@@ -271,11 +330,27 @@ export class Store {
 
   // Accounts
 
-  createAccount(account: { id: string; keyHash: string; ip: string; createdAt: number }): void {
+  /** Without a key hash, it can only be used on the website. */
+  createAccount(account: {
+    id: string;
+    keyHash: string | null;
+    ip: string;
+    createdAt: number;
+  }): void {
+    const { id, keyHash, ip, createdAt } = account;
     this.#run(
       'INSERT INTO accounts (id, key_hash, ip, created_at) VALUES (?, ?, ?, ?)',
-      ...[account.id, account.keyHash, account.ip, account.createdAt],
+      ...[id, keyHash ?? noKey(id), ip, createdAt],
     );
+  }
+
+  hasKey(id: string): boolean {
+    return this.#count("accounts WHERE id = ? AND key_hash NOT LIKE '%:%'", id) > 0;
+  }
+
+  /** Null takes the key away. */
+  setKey(id: string, keyHash: string | null): void {
+    this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', keyHash ?? noKey(id), id);
   }
 
   accountsSince(ip: string, since: number): number {
@@ -290,6 +365,12 @@ export class Store {
     return this.#get(`${ACCOUNT} WHERE id = ?`, id) as Account | undefined;
   }
 
+  /** Where the account went that had this key until it was moved. */
+  movedByKeyHash(keyHash: string): string | undefined {
+    const row = this.#get('SELECT moved_to FROM accounts WHERE moved_key_hash = ?', keyHash);
+    return row ? String(row.moved_to) : undefined;
+  }
+
   /** Limits look back one day, so nothing needs them after that. */
   forgetAddresses(createdBefore: number): void {
     for (const table of ['accounts', 'uploads', 'renders']) {
@@ -301,14 +382,79 @@ export class Store {
     return this.#count('accounts WHERE id = ? AND key_hash = ?', id, closedKey(id)) > 0;
   }
 
-  /** Makes the key useless and returns the files and payment pages that have to go. */
+  /** The account that has everything of this one, usually itself. */
+  currentAccount(id: string): string {
+    return String(this.#get('SELECT moved_to FROM accounts WHERE id = ?', id)?.moved_to ?? id);
+  }
+
+  /**
+   * Moves everything of an account without a sign-in to another one, and closes it. Credits it was
+   * given for free stay behind, or making accounts would be a way to collect them. Those count as
+   * spent first.
+   */
+  moveAccount(from: string, to: string, now: number): void {
+    this.transaction(() => {
+      const account = this.account(from);
+      const isClosed = this.isClosed(from) || this.isClosed(to);
+      if (!account || from === to || isClosed || this.signIns(from).length > 0) {
+        throw new Error(`Account ${from} can't be moved`);
+      }
+      const bought = this.#all('SELECT payment, credits FROM purchases WHERE account_id = ?', from)
+        .map((row) => Number(row.credits) - this.#returned(String(row.payment)))
+        .reduce((sum, credits) => sum + credits, 0);
+      const moved = Math.min(account.credits, bought);
+      if (moved > 0) {
+        this.addCredits(from, -moved, `move:${from}:out`, now);
+        this.addCredits(to, moved, `move:${from}:in`, now);
+      }
+      // A refund that failed may still give these back.
+      const owed = account.creditsOwed;
+      if (owed > 0) {
+        this.addCredits(from, owed, `move:${from}:owed-out`, now);
+        this.#takeCredits(to, owed, `move:${from}:owed-in`, now);
+      }
+      // The same goes for credits in videos that can still fail.
+      // What the account owed is part of them, and moved along as a debt.
+      let refundable = bought + owed - moved;
+      const unfinished = this.#all(
+        `SELECT id, coalesce(refundable, credits) AS credits FROM renders
+         WHERE account_id = ? AND status IN ('queued', 'rendering') AND credits > 0`,
+        from,
+      );
+      for (const row of unfinished) {
+        const credits = Math.min(Number(row.credits), Math.max(0, refundable));
+        this.#run('UPDATE renders SET refundable = ? WHERE id = ?', credits, String(row.id));
+        refundable -= credits;
+      }
+      this.#run(
+        `UPDATE renders SET idempotency_key = NULL WHERE account_id = ? AND idempotency_key IN
+           (SELECT idempotency_key FROM renders WHERE account_id = ?)`,
+        ...[from, to],
+      );
+      for (const table of ['uploads', 'renders', 'purchases', 'checkouts']) {
+        this.#run(`UPDATE ${table} SET account_id = ? WHERE account_id = ?`, to, from);
+      }
+      this.#run('DELETE FROM sessions WHERE account_id = ?', from);
+      this.#run(
+        'UPDATE accounts SET moved_key_hash = key_hash, key_hash = ? WHERE id = ?',
+        ...[closedKey(from), from],
+      );
+      this.#run('UPDATE accounts SET moved_to = ? WHERE id = ? OR moved_to = ?', to, from, from);
+    });
+  }
+
+  /** Makes the key and every sign-in useless and returns the files and payment pages that have to go. */
   closeAccount(
     id: string,
     now: number,
   ): { uploads: string[]; videos: string[]; checkouts: string[] } {
     return this.transaction(() => {
       this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', closedKey(id), id);
+      this.#run('UPDATE accounts SET moved_key_hash = NULL WHERE moved_to = ?', id);
       this.#run('UPDATE renders SET idempotency_key = NULL WHERE account_id = ?', id);
+      for (const table of ['sessions', 'passkeys', 'identities']) {
+        this.#run(`DELETE FROM ${table} WHERE account_id = ?`, id);
+      }
       const uploads = this.#all(
         'UPDATE uploads SET deleted_at = ? WHERE account_id = ? AND deleted_at IS NULL RETURNING id',
         ...[now, id],
@@ -346,6 +492,126 @@ export class Store {
       }
       return true;
     });
+  }
+
+  // Signing in. Tokens of sessions are only stored as a hash.
+
+  addSession(tokenHash: string, { accountId, expiresAt, signedInAt }: Session): void {
+    this.#run(
+      'INSERT INTO sessions (token_hash, account_id, expires_at, signed_in_at) VALUES (?, ?, ?, ?)',
+      ...[tokenHash, accountId, expiresAt, signedInAt],
+    );
+  }
+
+  session(tokenHash: string, now: number): Session | undefined {
+    return this.#get(
+      `SELECT account_id AS accountId, expires_at AS expiresAt, signed_in_at AS signedInAt
+       FROM sessions WHERE token_hash = ? AND expires_at > ?`,
+      ...[tokenHash, now],
+    ) as Session | undefined;
+  }
+
+  renewSession(tokenHash: string, expiresAt: number): void {
+    this.#run('UPDATE sessions SET expires_at = ? WHERE token_hash = ?', expiresAt, tokenHash);
+  }
+
+  deleteSession(tokenHash: string): void {
+    this.#run('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
+  }
+
+  deleteSessions(accountId: string, { except = '' } = {}): void {
+    this.#run('DELETE FROM sessions WHERE account_id = ? AND token_hash != ?', accountId, except);
+  }
+
+  forgetSessions(now: number): void {
+    this.#run('DELETE FROM sessions WHERE expires_at <= ?', now);
+  }
+
+  setChallenge(tokenHash: string, challenge: string, expiresAt: number): void {
+    this.#run(
+      'UPDATE sessions SET challenge = ?, challenge_expires_at = ? WHERE token_hash = ?',
+      ...[challenge, expiresAt, tokenHash],
+    );
+  }
+
+  /** Works once for each challenge. One that isn't what the caller wants stays. */
+  takeChallenge(
+    tokenHash: string,
+    now: number,
+    isWanted: (challenge: string) => boolean,
+  ): string | undefined {
+    return this.transaction(() => {
+      const row = this.#get(
+        'SELECT challenge FROM sessions WHERE token_hash = ? AND challenge_expires_at > ?',
+        ...[tokenHash, now],
+      );
+      const challenge = row?.challenge == null ? undefined : String(row.challenge);
+      if (challenge === undefined || !isWanted(challenge)) return undefined;
+      this.#run('UPDATE sessions SET challenge = NULL WHERE token_hash = ?', tokenHash);
+      return challenge;
+    });
+  }
+
+  signIns(accountId: string): SignInMethod[] {
+    return this.#all(
+      `SELECT id, 'passkey' AS provider, created_at AS createdAt FROM passkeys WHERE account_id = ?
+       UNION ALL
+       SELECT provider, provider, created_at FROM identities WHERE account_id = ?
+       ORDER BY createdAt, id`,
+      ...[accountId, accountId],
+    ) as unknown as SignInMethod[];
+  }
+
+  removeSignIn(accountId: string, { provider, id }: Pick<SignInMethod, 'provider' | 'id'>): void {
+    if (provider === 'passkey') {
+      this.#run('DELETE FROM passkeys WHERE account_id = ? AND id = ?', accountId, id);
+    } else {
+      const sql = 'DELETE FROM identities WHERE account_id = ? AND provider = ?';
+      this.#run(sql, accountId, provider);
+    }
+  }
+
+  /** Returns false if the passkey is known already. */
+  addPasskey({ id, accountId, publicKey, counter, transports }: Passkey, now: number): boolean {
+    return (
+      this.#run(
+        `INSERT OR IGNORE INTO passkeys (id, account_id, public_key, counter, transports, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        ...[id, accountId, publicKey, counter, JSON.stringify(transports), now],
+      ) > 0
+    );
+  }
+
+  passkey(id: string): Passkey | undefined {
+    const row = this.#get('SELECT * FROM passkeys WHERE id = ?', id);
+    return (
+      row && {
+        id,
+        accountId: String(row.account_id),
+        publicKey: new Uint8Array(row.public_key as Uint8Array),
+        counter: Number(row.counter),
+        transports: JSON.parse(String(row.transports)),
+      }
+    );
+  }
+
+  /** Returns false if the passkey is gone. */
+  countPasskey(id: string, counter: number): boolean {
+    return this.#run('UPDATE passkeys SET counter = ? WHERE id = ?', counter, id) > 0;
+  }
+
+  /** Whose account it is that someone signs in to with this provider. */
+  identityOwner(provider: string, subject: string): string | undefined {
+    const sql = 'SELECT account_id FROM identities WHERE provider = ? AND subject = ?';
+    const row = this.#get(sql, provider, subject);
+    return row && String(row.account_id);
+  }
+
+  addIdentity(provider: string, subject: string, accountId: string, now: number): void {
+    this.#run(
+      'INSERT INTO identities (provider, subject, account_id, created_at) VALUES (?, ?, ?, ?)',
+      ...[provider, subject, accountId, now],
+    );
   }
 
   // Purchases
@@ -660,14 +926,21 @@ export class Store {
     return this.#updateOwned(id, owner, set, now, expiresAt);
   }
 
+  /** To the account that has it now. */
+  #refundRender(id: string, now: number): void {
+    const sql =
+      'SELECT account_id, coalesce(refundable, credits) AS credits FROM renders WHERE id = ?';
+    const row = this.#get(sql, id);
+    if (!row || Number(row.credits) === 0) return;
+    this.addCredits(String(row.account_id), Number(row.credits), `refund:${id}`, now);
+  }
+
   /** Marks it failed and gives the credits back. */
   failRender(render: Render, owner: string | null, error: RenderFailure, now: number): boolean {
     return this.transaction(() => {
       const set = "status = 'failed', error = ?, finished_at = ?";
       if (!this.#updateOwned(render.id, owner, set, JSON.stringify(error), now)) return false;
-      if (render.credits > 0) {
-        this.addCredits(render.accountId, render.credits, `refund:${render.id}`, now);
-      }
+      this.#refundRender(render.id, now);
       return true;
     });
   }
@@ -681,9 +954,7 @@ export class Store {
         ...[JSON.stringify({ code: 'canceled', message: 'You canceled this' }), now, render.id],
       );
       if (canceled === 0) return false;
-      if (render.credits > 0) {
-        this.addCredits(render.accountId, render.credits, `refund:${render.id}`, now);
-      }
+      this.#refundRender(render.id, now);
       return true;
     });
   }
@@ -745,7 +1016,9 @@ export class Store {
   }
 }
 
+// Never the hash of a key, which has no colon.
 const closedKey = (accountId: string) => `closed:${accountId}`;
+const noKey = (accountId: string) => `none:${accountId}`;
 
 function toRender(row: Row): Render {
   const json = (value: SQLInputValue | undefined) =>

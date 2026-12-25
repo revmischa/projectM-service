@@ -97,21 +97,25 @@ export class RenderService {
   }
 
   createAccount(ip: string): { account: Account; apiKey: string } {
+    const { apiKey, keyHash } = newApiKey();
+    return { account: this.createWebAccount(ip, keyHash), apiKey };
+  }
+
+  /** For someone on the website, who has a session instead of a key. */
+  createWebAccount(ip: string, keyHash: string | null = null): Account {
     const recent = this.#store.accountsSince(ip, this.#now() - DAY_MS);
     if (recent >= ACCOUNTS_PER_DAY_PER_IP) {
       throw new ServiceError('rate_limited', 'Too many new accounts from this address today');
     }
     const credits = this.startingCredits(ip);
     const id = newId('acc');
-    // Only a hash is stored, so a leaked database doesn't leak keys.
-    const apiKey = newId('pm');
     this.#store.transaction(() => {
-      this.#store.createAccount({ id, keyHash: hash(apiKey), ip, createdAt: this.#now() });
+      this.#store.createAccount({ id, keyHash, ip, createdAt: this.#now() });
       if (credits > 0) {
         this.#store.addCredits(id, credits, `starting:${id}`, this.#now());
       }
     });
-    return { account: { id, credits, creditsOwed: 0 }, apiKey };
+    return { id, credits, creditsOwed: 0 };
   }
 
   authenticate(apiKey: string): Account {
@@ -122,12 +126,14 @@ export class RenderService {
 
   /** Safe to call again for the same purchase. */
   addPurchase(purchase: Purchase): boolean {
-    const { accountId, payment, amount } = purchase;
-    if (!this.#store.account(accountId)) throw new ServiceError('not_found', 'No such account');
+    const { payment, amount } = purchase;
     return this.#store.transaction(() => {
-      if (!this.#store.isClosed(accountId)) return this.#store.addPurchase(purchase, this.#now());
+      const accountId = this.#store.currentAccount(purchase.accountId);
+      if (!this.#store.account(accountId)) throw new ServiceError('not_found', 'No such account');
+      const bought = { ...purchase, accountId };
+      if (!this.#store.isClosed(accountId)) return this.#store.addPurchase(bought, this.#now());
       // Written down without credits, so that its refund is known and this is logged once.
-      if (this.#store.addPurchase({ ...purchase, credits: 0 }, this.#now())) {
+      if (this.#store.addPurchase({ ...bought, credits: 0 }, this.#now())) {
         const details = { level: 'error', accountId, payment, amount };
         this.#log('paid after deleting the account, refund this', details);
       }
@@ -136,8 +142,9 @@ export class RenderService {
   }
 
   /** Remembers a payment page until it closes by itself. */
-  async addCheckout(accountId: string, checkout: string): Promise<void> {
-    // The account may have been deleted while the page was being made.
+  async addCheckout(buyer: string, checkout: string): Promise<void> {
+    // The account may have been moved or deleted while the page was being made.
+    const accountId = this.#store.currentAccount(buyer);
     if (this.#store.isClosed(accountId)) await this.#closeCheckout(checkout);
     else this.#store.addCheckout(checkout, accountId, this.#now());
   }
@@ -162,7 +169,14 @@ export class RenderService {
     return Math.max(0, FREE_RENDERS_PER_DAY - used);
   }
 
+  /** It may have been closed since the request came in. */
+  #checkOpen(account: Account): void {
+    if (!this.#store.isClosed(account.id)) return;
+    throw new ServiceError('conflict', 'This account was deleted, or moved into another one');
+  }
+
   createUpload({ account, ip }: Pick<Caller, 'account' | 'ip'>) {
+    this.#checkOpen(account);
     const now = this.#now();
     const since = now - DAY_MS;
     if (
@@ -363,11 +377,18 @@ export class RenderService {
   }
 
   /**
-   * Deletes every file, closes payment pages and makes the key useless. What stays is needed for the limits and the
-   * books, and says nothing about who it was.
+   * Deletes every file, closes payment pages and makes the key and every sign-in useless. What stays
+   * is needed for the limits and the books, and says nothing about who it was. An API key isn't
+   * enough for an account with a sign-in: `confirmed` says that its owner just signed in.
    */
-  async deleteAccount(account: Account): Promise<void> {
+  async deleteAccount(account: Account, { confirmed = false } = {}): Promise<void> {
     const { uploads, videos, checkouts } = this.#store.transaction(() => {
+      this.#checkOpen(account);
+      if (!confirmed && this.#store.signIns(account.id).length > 0) {
+        const message =
+          'This account has a sign-in, so only its owner can delete it, on the website';
+        throw new ServiceError('website_only', message);
+      }
       const renders = this.#store.renders(account.id, -1);
       if (renders.some(({ status }) => status === 'rendering')) {
         throw new ServiceError('conflict', 'A video is being rendered. Try again when it is done');
@@ -397,6 +418,7 @@ export class RenderService {
   async cleanUp(): Promise<void> {
     const now = this.#now();
     this.#store.forgetAddresses(now - DAY_MS);
+    this.#store.forgetSessions(now);
     this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS);
     this.#store.forgetUnknownPayments(now - KEEP_UNKNOWN_PAYMENTS_MS);
     for (const id of this.#store.expiredRenders(now)) {
@@ -418,10 +440,16 @@ export class RenderService {
   }
 }
 
+/** Only a hash is stored, so a leaked database doesn't leak keys. */
+export function newApiKey(prefix = 'pm') {
+  const apiKey = newId(prefix);
+  return { apiKey, keyHash: hash(apiKey) };
+}
+
 function newId(prefix: string): string {
   return `${prefix}_${randomBytes(18).toString('base64url')}`;
 }
 
-function hash(text: string): string {
+export function hash(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }

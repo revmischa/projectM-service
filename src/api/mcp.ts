@@ -148,7 +148,7 @@ export async function handleMcp(
     'delete_account',
     {
       description:
-        'Delete all files, all videos, the credits that are left and the key. Cannot be undone, so ask the person first',
+        'Delete all files, all videos, the credits that are left and the key. Cannot be undone, so ask the person first. If the account has a sign-in, only the person can do it, on the website',
       annotations: { destructiveHint: true },
     },
     () =>

@@ -90,6 +90,50 @@ SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the ot
 - `/health` of the service has `workerSilentSeconds`, the time since a worker last called. A worker that is off
   isn't a failure of the website, so set an alert on it, or on `waitingSeconds`.
 
+## Signing in with Google
+
+Passkeys work without any setup. For "Continue with Google" as well:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/auth/overview), make a project and fill in the
+   branding: name, home page and a contact address. The audience is "External", and it has to be published, or
+   only test users can sign in.
+2. Add the scope `openid`. The service asks for nothing else, so it never sees a name or an email address.
+3. Create a client of the type "Web application". Its authorized redirect URI is `PUBLIC_URL` followed by
+   `/v1/session/google/callback`, letter by letter, such as
+   `https://videos.example/v1/session/google/callback`.
+4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and restart. With only one of them, the service doesn't
+   start.
+
+If it fails, the log has `sign-in failed` with the reason. Without the two settings the button is gone, and people
+who only connected Google can't get in from a new browser.
+
+## Sessions and passkeys
+
+- A session lasts 180 days after the last visit. Only a hash of it is stored. Signing in, or adding a way to
+  sign in, replaces it with a new one.
+- "Sign out everywhere" ends all sessions of the account, and removing a passkey or Google ends all others. The
+  API key keeps working until it is revoked.
+- Someone who loses every passkey and has not connected Google can't get back in. We don't know whose account it
+  is, so don't move one because somebody asks.
+- In a saved account, adding or removing a sign-in, creating a key and deleting the account need a sign-in from
+  the last ten minutes. The page asks for it. A key alone can't delete such an account.
+- An account without a sign-in belongs to whoever has its cookie, or a key from `POST /v1/accounts`. The first
+  one to save it with a passkey or Google keeps it, and that ends all other sessions. Revoking the key of an
+  account without a sign-in ends them too. So someone else who has that key can shut the owner out, by saving
+  the account first, or by opening a session and revoking the key.
+- Keys that people create on the page start with `pms_` and only work for the API. Where nobody can save an
+  account, on plain http without Google, they are the only way back into one and start with `pm_`. After
+  a move to https, those still open accounts that aren't saved.
+- An address can make 30 requests a minute to sign in, which is about 15 tries. The rest get a 429.
+- Changing the host name in `PUBLIC_URL` ends all sessions and makes every passkey useless.
+- When someone signs in from a browser that had an account of its own, that one is closed and `accounts.moved_to`
+  says where everything went. Payments that still arrive for it go there too. Its API key stops working, and
+  free credits are not moved.
+- Browsers from before there were sessions still have API keys. The first one opens its account. Any others stay
+  as they are until the person clicks "Move it here".
+- `POST /v1/checkout` also sells to accounts without a sign-in, since scripts have none. Only the page asks
+  people to save theirs first.
+
 ## Limits on media tools
 
 Everything that touches an upload runs in a container without network, capabilities or a writable root. It
@@ -142,6 +186,13 @@ version is usually better.
 A copy that is still running keeps working while a newer one updates the database, as long as
 migrations only add things. `MIGRATIONS` in `src/service/store.ts` has the rules.
 
+The version that adds signing in is an exception. Stop the old copy first, and wait until it has exited, since
+it may still be finishing a video. An old copy doesn't know that
+accounts can move into another one: credits it returns or adds would go to the closed account, and accounts it
+deletes would keep their passkeys.
+
+Credits that were bought before there was a `purchases` table don't move with an account. None had been sold.
+
 ## Backup and restore
 
 ```shell
@@ -154,7 +205,7 @@ has been checked. Don't copy `service.sqlite` yourself while the service runs: r
 `service.sqlite-wal`, so the copy would miss them.
 
 Nothing runs these on its own. Schedule them, copy the result to another machine, and delete old ones. Accounts,
-keys and credits are all in the database, and it is small, so back that up often. What was written after the last
+keys, passkeys and credits are all in the database, and it is small, so back that up often. What was written after the last
 backup is lost.
 
 To restore, stop the service, move the old `DATA_DIR` away and run:
@@ -172,9 +223,12 @@ After that:
 - Purchases, refunds and disputes since the backup are missing. Resend their webhook events from Stripe's
   dashboard, in any order. That works for 15 days, and for 30 with `stripe events resend`. An event that was already counted does nothing. An account made after the backup is
   gone, so refund what it bought.
+- Passkeys, Google accounts and API keys that people removed since the backup work again, and the ones they
+  added are gone. Someone who saved their account since then can't get into it anymore, and neither to its
+  credits. Nobody else can tell whose it is, so back up the database at least every hour once people buy.
 - Accounts, uploads and videos that people deleted since the backup are back, and nothing deletes them
   again. If the old database can still be read, this lists the accounts:
-  `sqlite3 service.sqlite "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%'"`. Don't keep backups for
+  `sqlite3 service.sqlite "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%' AND moved_to IS NULL"`. Don't keep backups for
   longer than you need them, since deleted files stay in there too.
 
 `pnpm test:processes` backs up a running service, restores it to an empty folder and starts it there. Still, try

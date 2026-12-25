@@ -24,6 +24,7 @@ function start(maxBytesPerDay?: number) {
   const payments = new FakePayments('http://x');
   app = createApp({
     service: h.service,
+    signIn: h.signIn,
     payments,
     clientIp: () => '192.0.2.5',
     log: (message) => logged.push(message),
@@ -194,7 +195,7 @@ describe('API', () => {
   });
 
   it('says so when nothing is for sale', async () => {
-    app = createApp({ service: h.service, clientIp: () => '', log: () => {} });
+    app = createApp({ service: h.service, signIn: h.signIn, clientIp: () => '', log: () => {} });
     expect(await call('POST', '/v1/checkout')).toMatchObject({
       status: 503,
       body: { error: { code: 'payments_unavailable' } },

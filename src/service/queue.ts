@@ -62,10 +62,10 @@ export const FAILURES = {
   audio_too_long: 'The audio is too long for this kind of video',
   bad_picture: 'These presets came out black, white or frozen. Try others',
   timeout: 'This took too long. Try another file, other presets or a lower quality',
-  render_failed: 'Rendering failed. Any credits were returned, please try again',
+  render_failed: 'Rendering failed. Bought credits were returned, please try again',
   /** It came out badly, and our limits don't allow another try. */
   busy: "This came out black, white or frozen, and we can't try other presets now.",
-  internal: 'Something went wrong on our side. Any credits were returned, please try again',
+  internal: 'Something went wrong on our side. Bought credits were returned, please try again',
 } as const;
 export type FailureCode = keyof typeof FAILURES;
 const internalError: RenderFailure = { code: 'internal', message: FAILURES.internal };
