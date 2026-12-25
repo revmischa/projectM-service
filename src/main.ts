@@ -1,12 +1,9 @@
 import { loadConfig } from './config.ts';
+import { createLog } from './log.ts';
 import { DockerSandbox } from './render/sandbox.ts';
 import { startServer } from './server.ts';
 
-const log = (message: string, details: Record<string, unknown> = {}) => {
-  process.stdout.write(
-    `${JSON.stringify({ time: new Date().toISOString(), message, ...details })}\n`,
-  );
-};
+const log = createLog();
 
 // Uploads, videos and the database are nobody else's business.
 process.umask(0o077);
@@ -19,7 +16,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     stop().then(
       () => process.exit(0),
       (error: unknown) => {
-        log('stopping failed', { error: String(error) });
+        log('stopping failed', { level: 'error', error: String(error) });
         process.exit(1);
       },
     );

@@ -65,6 +65,30 @@ It answers up to 120 times a minute for each address, also at the limits on down
 Not covered: `/health` says nothing about payments, or about the disk before it is full. A render that hangs is only noticed at
 its time limit, which is hours for long 4K videos.
 
+## Logs
+
+The service and the worker write one line of JSON for each thing that happens, to standard output. Each has `time`, `level`
+(`info` or `error`) and `message`. What is about a video has its `id`, so searching for that shows all that happened to it:
+
+| Message           | What else it says                                                                       |
+| ----------------- | --------------------------------------------------------------------------------------- |
+| `render queued`   | `accountId`, `uploadId`, `credits`, the quality and frame rate, how presets were chosen |
+| `render started`  | `attempts`, `secondsSinceQueued`                                                        |
+| `render done`     | From the worker: seconds for getting the song, the work with all tries, and storing     |
+| `render finished` | `credits`, `quality`, `durationSeconds`, `bytes`, `attempts`, `secondsSinceQueued`      |
+| `render failed`   | From the worker: `code`, and the `error` with what the tool said                        |
+| `render gave up`  | `code`, and the `credits` that went back                                                |
+| `payment`         | The event, and whether it was `applied`. It wasn't if it came before                    |
+| `requests`        | Once a minute, how many there were by route, status and reason for refusing them        |
+| `slow request`    | One that took over 3 seconds until its answer began: `route`, `status`, `ms`            |
+| `request failed`  | A mistake of ours: `route`, and the `error` with where it happened                      |
+
+Accounts, uploads, sign-ins and keys have lines when they are made or deleted, too. What happens during a request has its
+`requestId`, and the `accountId` if there is one. The answer has the same id as `x-request-id`.
+
+Keys, cookies, signed links, addresses, and the names of files and songs are never logged, and a test looks for them. What
+a media tool says about a broken file can still quote a little of it.
+
 ## Rendering on another machine
 
 The website needs very little of a machine, and rendering a lot. With `WORKER_TOKEN` set, the service doesn't

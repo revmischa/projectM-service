@@ -67,7 +67,8 @@ export async function harness(
   const catalog = new PresetCatalog(presets);
   const budget = new RenderBudget(store, limits);
   const service = new RenderService({ store, storage, catalog, budget, now, ...serviceOptions });
-  const signIn = new SignIn({ store, service, google, publicUrl: baseUrl, now });
+  const { log = () => {} } = serviceOptions;
+  const signIn = new SignIn({ store, service, google, publicUrl: baseUrl, now, log });
 
   const rendered: { presets: string[]; input: RenderInput }[] = [];
   const renderer = {
@@ -91,11 +92,11 @@ export async function harness(
     return { durationSeconds, renderSeconds: 1 };
   };
   const worker = new Worker({
-    queue: new LocalQueue({ store, storage, copies, budget, now }),
+    queue: new LocalQueue({ store, storage, copies, budget, now, log }),
     ...{ catalog, render, now, freeBytes },
     presetPath: (path) => path,
     workDir,
-    log: () => {},
+    log,
   });
 
   const { account } = await service.createAccount('192.0.2.1');

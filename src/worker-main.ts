@@ -1,6 +1,7 @@
 // Renders for a service on another machine. It only makes calls to that, and listens to nothing.
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { createLog } from './log.ts';
 import { loadCatalog } from './presets/pack.ts';
 import { renderVideo } from './render/render.ts';
 import { DockerSandbox, sandboxFor } from './render/sandbox.ts';
@@ -16,11 +17,7 @@ const CLEAN_UP_MS = 10 * 60_000;
 const PUT_BACK_MS = 10_000;
 
 process.umask(0o077);
-const log = (message: string, details: Record<string, unknown> = {}) => {
-  process.stdout.write(
-    `${JSON.stringify({ time: new Date().toISOString(), message, ...details })}\n`,
-  );
-};
+const log = createLog();
 
 const config = loadWorkerConfig(process.env);
 // Nothing that is started from here needs it.
@@ -49,7 +46,9 @@ const worker = new Worker({
 const stopping = new AbortController();
 const working = worker.run(stopping.signal, POLL_MS);
 setInterval(() => {
-  sandbox.killExpired().catch((error: unknown) => log('clean up failed', { error: String(error) }));
+  sandbox
+    .killExpired()
+    .catch((error: unknown) => log('clean up failed', { level: 'error', error: String(error) }));
 }, CLEAN_UP_MS);
 log('working', { service: config.serviceUrl, presets: catalog.version });
 

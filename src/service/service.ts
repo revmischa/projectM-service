@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { Log } from '../log.ts';
 import type { PaymentEvent, Purchase } from '../payments/payments.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import type { RenderSpec } from '../render/spec.ts';
@@ -66,7 +67,7 @@ export interface RenderServiceOptions {
   creditsForSale?: boolean;
   /** Closes a payment page, so that nobody can pay there anymore. */
   expireCheckout?: ((checkout: string) => Promise<void>) | undefined;
-  log?: (message: string, details: Record<string, unknown>) => void;
+  log?: Log;
   /** Whether nothing is being rendered, since there is no worker at the moment. */
   isPaused?: () => Promise<boolean>;
   now?: () => number;
@@ -89,7 +90,7 @@ export class RenderService {
   readonly #startingCredits: number;
   readonly #budget: RenderBudget;
   readonly #expireCheckout: (checkout: string) => Promise<void>;
-  readonly #log: (message: string, details: Record<string, unknown>) => void;
+  readonly #log: Log;
   readonly #isPaused: () => Promise<boolean>;
   readonly #now: () => number;
   #lineRead: { at: number; line: Promise<Line> } | undefined;
@@ -119,10 +120,15 @@ export class RenderService {
 
   async createAccount(ip: string): Promise<{ account: Account; apiKey: string }> {
     const { apiKey, keyHash } = newApiKey();
-    return { account: await this.createWebAccount(ip, keyHash), apiKey };
+    const account = await this.createWebAccount(ip, keyHash);
+    this.logNewAccount(account);
+    return { account, apiKey };
   }
 
-  /** For someone on the website, who has a session instead of a key. */
+  /**
+   * For someone on the website, who has a session instead of a key. Call `logNewAccount` once the
+   * transaction around this is done.
+   */
   async createWebAccount(ip: string, keyHash: string | null = null): Promise<Account> {
     const id = newId('acc');
     return this.#store.transaction(async () => {
@@ -137,6 +143,10 @@ export class RenderService {
       }
       return { id, credits, creditsOwed: 0 };
     });
+  }
+
+  logNewAccount({ id, credits }: Account): void {
+    this.#log('account made', { accountId: id, credits });
   }
 
   async authenticate(apiKey: string): Promise<Account> {
@@ -184,7 +194,11 @@ export class RenderService {
     try {
       await this.#expireCheckout(checkout);
     } catch (error) {
-      this.#log('could not close a payment page', { checkout, error: String(error) });
+      this.#log('could not close a payment page', {
+        level: 'error',
+        checkout,
+        error: String(error),
+      });
     }
   }
 
@@ -227,6 +241,7 @@ export class RenderService {
     });
     const expiresAt = now + LINK_MS;
     const url = this.#storage.uploadUrl(uploadKey(id), { maxBytes: MAX_UPLOAD_BYTES, expiresAt });
+    this.#log('upload made', { id, accountId: account.id });
     return { id, url, expiresAt, maxBytes: MAX_UPLOAD_BYTES };
   }
 
@@ -251,7 +266,7 @@ export class RenderService {
 
     const id = newId('ren');
     const credits = creditCost(request.spec);
-    return this.#store.transaction(async () => {
+    const render = await this.#store.transaction(async () => {
       const locks = [lockOf.account(account.id), ...networkLocks(ip), lockOf.renders];
       await this.#store.lock(locks, this.#now());
       // Again, since another request may have got here while the file was checked.
@@ -273,6 +288,11 @@ export class RenderService {
       }
       return this.getRender(account, id);
     });
+    if (render.id === id) {
+      const details = { id, accountId: account.id, uploadId: request.uploadId, credits };
+      this.#log('render queued', { ...details, ...request.spec, presets: selection.mode });
+    }
+    return render;
   }
 
   async #findRepeat(
@@ -469,6 +489,7 @@ export class RenderService {
       await this.#store.markUploadDeleted(id, this.#now());
     });
     await this.#storage.delete(uploadKey(id));
+    this.#log('upload deleted', { id, accountId: account.id });
   }
 
   /**
@@ -496,6 +517,8 @@ export class RenderService {
     for (const id of uploads) await this.#storage.delete(uploadKey(id));
     for (const id of videos) await this.#storage.delete(videoKey(id));
     for (const id of checkouts) await this.#closeCheckout(id);
+    const counts = { uploads: uploads.length, videos: videos.length };
+    this.#log('account deleted', { accountId: account.id, ...counts });
   }
 
   /**
@@ -510,9 +533,11 @@ export class RenderService {
       }
       return this.#store.cancelRender(render, this.#now());
     });
-    if (isCanceled) return;
+    const details = { id, accountId: account.id };
+    if (isCanceled) return this.#log('render canceled', details);
     await this.#storage.delete(videoKey(id));
     await this.#store.markVideoDeleted(id);
+    this.#log('video deleted', details);
   }
 
   /**
@@ -548,7 +573,7 @@ export class RenderService {
   }
 
   async #deleteExpiredVideos(now: number): Promise<void> {
-    await this.#each(await this.#store.expiredRenders(now), async (id) => {
+    await this.#each('videos', await this.#store.expiredRenders(now), async (id) => {
       await this.#storage.delete(videoKey(id));
       await this.#store.markVideoDeleted(id);
     });
@@ -560,20 +585,23 @@ export class RenderService {
       unusedBefore: now - KEEP_UNUSED_UPLOAD_MS,
     };
     // A file that stays belongs to nothing now, so it goes with the leftovers another time.
-    await this.#each(await this.#store.deleteStaleUploads(created, now), (id) =>
+    await this.#each('uploads', await this.#store.deleteStaleUploads(created, now), (id) =>
       this.#storage.delete(uploadKey(id)),
     );
   }
 
   /** One that can't be deleted is logged, and doesn't keep the others. */
-  async #each(ids: string[], remove: (id: string) => Promise<void>): Promise<void> {
+  async #each(kind: string, ids: string[], remove: (id: string) => Promise<void>): Promise<void> {
+    let count = 0;
     for (const id of ids) {
       try {
         await remove(id);
+        count++;
       } catch (error) {
         this.#log('could not delete a file', { level: 'error', id, error: String(error) });
       }
     }
+    if (count > 0) this.#log('deleted what was past its time', { kind, count });
   }
 }
 
