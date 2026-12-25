@@ -44,9 +44,11 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
         throw missing();
       }
       const type = SAMPLE_TYPES[name.split('.')[1] ?? ''] ?? '';
-      const headers = { 'cache-control': 'public, max-age=3600' };
+      // Someone who comes back should see right away that a song was added or taken out.
+      const isList = name.endsWith('.json');
+      const headers = { 'cache-control': isList ? 'no-cache' : 'public, max-age=3600' };
       // The list is a part of the page.
-      const start = name.endsWith('.json') ? undefined : c.get('startDownload');
+      const start = isList ? undefined : c.get('startDownload');
       const onSend = start && ((size: number) => start({ key: name, size }));
       return sendFile(path, type, c.req.header('range'), headers, onSend);
     })
