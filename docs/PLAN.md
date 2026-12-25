@@ -151,10 +151,8 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   what a link answers once its login has ended, for a song and for a part of a video, and that CloudFront takes our links
   and passes the name of the file on. A missing file has to be a 404, which takes the right to list the bucket. Without
   it, S3 says 403.
-- **Before the service stores files in S3**: the hourly clean-up asks the database about each file, which has to become one
-  question for many. The links to videos need a rule of their own in CloudFront, since only that one checks signatures. And
-  if S3 no longer knows a transfer, the worker should start a new one. All five rules are taken, so the files of presets have
-  to move out of `/v1`, where the default one serves them.
+- **Before the service stores files in S3**: if S3 no longer knows a transfer, the worker should start a new one. And
+  CloudFront needs the right to list the bucket, or a missing picture of a preset is a 403.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
 - **Limits on downloads** need another way before step 4. The server counts what it sends, and it won't see what CloudFront gets from
   S3. Nothing extra is charged, but one person could use up the 100 GB. For example, a link for each download that
