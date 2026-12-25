@@ -20,6 +20,7 @@ import {
   accountSchema,
   checkoutSchema,
   createRenderSchema,
+  createUploadSchema,
   errorSchema,
   newAccountSchema,
   offerSchema,
@@ -103,6 +104,7 @@ const routes = {
     path: '/v1/uploads',
     summary: 'Get a URL to upload an audio file to',
     security,
+    request: body(createUploadSchema),
     responses: { 201: json(uploadSchema, 'Where to PUT the file'), ...errors },
   }),
   deleteAccount: createRoute({
@@ -356,7 +358,7 @@ export function createApp(options: AppOptions) {
     return c.body(null, 204);
   });
   app.openapi(routes.createUpload, async (c) =>
-    c.json(toUploadView(await service.createUpload(caller(c))), 201),
+    c.json(toUploadView(await service.createUpload(caller(c), c.req.valid('json').bytes)), 201),
   );
   app.openapi(routes.createRender, async (c) => {
     const { uploadId, presets: selection, ...spec } = c.req.valid('json');

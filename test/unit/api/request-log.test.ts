@@ -124,7 +124,7 @@ describe('the log of requests', () => {
           params: { name, arguments: args },
         }),
       });
-    const broken = await call('create_upload');
+    const broken = await call('create_upload', { bytes: 4 });
     expect(await broken.text()).toContain('Something went wrong on our side');
     await call('get_render', { id: 'missing' });
     expect(logged()).toMatchObject([
@@ -162,7 +162,7 @@ describe('the log of requests', () => {
         headers: { ...withKey(key), ...headers },
         body: JSON.stringify(body ?? {}),
       });
-    const upload = await read(post('/v1/uploads'));
+    const upload = await read(post('/v1/uploads', { bytes: 8 }));
     secrets.set('upload link', new URL(upload.url).search);
     await app.request(upload.url, { method: 'PUT', body: 'the song' });
     const presets = { mode: 'list', ids: [id(3)] };
@@ -247,7 +247,9 @@ describe('the log of requests', () => {
       'sign-in failed',
       'requests',
     ]);
-    const all = lines.join('');
+    // Our ids are random, and can have the short name of a preset in them.
+    const all = lines.join('').replace(/(acc|upl|ren)_[\w-]{24}/g, '');
+    expect(all).not.toMatch(/(acc|upl|ren)_/);
     for (const [name, secret] of secrets) {
       expect(secret.length, name).toBeGreaterThan(1);
       expect(all.includes(secret), name).toBe(false);

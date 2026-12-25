@@ -50,7 +50,7 @@ it('turns an upload into a video over HTTP', async () => {
     return (await response.json()) as any;
   };
   key = (await call('POST', '/v1/accounts')).apiKey;
-  const upload = await call('POST', '/v1/uploads');
+  const upload = await call('POST', '/v1/uploads', { bytes: song.length });
   expect((await fetch(upload.url, { method: 'PUT', body: new Uint8Array(song) })).status).toBe(204);
   const { presets } = await call('GET', '/v1/presets?search=blue');
   const ids = [presets[0].id];

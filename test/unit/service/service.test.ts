@@ -51,7 +51,7 @@ describe('accounts', () => {
     expect(made).toHaveLength(20);
     expect(made.filter(({ value }) => value.account.credits > 0)).toHaveLength(1);
 
-    const upload = () => h.service.createUpload({ account: h.account, ip: '192.0.2.9' });
+    const upload = () => h.service.createUpload({ account: h.account, ip: '192.0.2.9' }, 4);
     const uploads = await Promise.allSettled(Array.from({ length: 60 }, upload));
     const { length } = uploads.filter((it) => it.status === 'fulfilled');
     expect(length).toBe(UPLOADS_PER_DAY);
@@ -227,7 +227,7 @@ describe('payments', () => {
 
 describe('createRender', () => {
   it('needs the file to be uploaded', async () => {
-    const { id: uploadId } = await h.service.createUpload(h.caller);
+    const { id: uploadId } = await h.service.createUpload(h.caller, 4);
     const request = { uploadId, spec: FREE_SPEC, selection: random };
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('upload_missing'));
   });
@@ -382,15 +382,15 @@ describe('createRender', () => {
   });
 
   it('limits uploads per account and per IP address', async () => {
-    for (let i = 0; i < 30; i++) await h.service.createUpload(h.caller);
-    await expect(h.service.createUpload(h.caller)).rejects.toThrow(code('rate_limited'));
+    for (let i = 0; i < 30; i++) await h.service.createUpload(h.caller, 4);
+    await expect(h.service.createUpload(h.caller, 4)).rejects.toThrow(code('rate_limited'));
     const { account } = await h.service.createAccount('192.0.2.7');
-    for (let i = 0; i < 30; i++) await h.service.createUpload({ ...h.caller, account });
+    for (let i = 0; i < 30; i++) await h.service.createUpload({ ...h.caller, account }, 4);
     const third = (await h.service.createAccount('192.0.2.7')).account;
-    await expect(h.service.createUpload({ ...h.caller, account: third })).rejects.toThrow(
+    await expect(h.service.createUpload({ ...h.caller, account: third }, 4)).rejects.toThrow(
       code('rate_limited'),
     );
-    await h.service.createUpload({ account: third, ip: '192.0.2.7' });
+    await h.service.createUpload({ account: third, ip: '192.0.2.7' }, 4);
   });
 });
 

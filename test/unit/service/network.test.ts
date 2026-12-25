@@ -91,8 +91,8 @@ describe('limits per address', () => {
       }
     });
     const other = (await service.createAccount('192.0.2.7')).account;
-    await expect(service.createUpload({ account: other, ip: home(7) })).rejects.toThrow(limited);
-    await service.createUpload({ account: other, ip: home(7, 2) });
+    await expect(service.createUpload({ account: other, ip: home(7) }, 4)).rejects.toThrow(limited);
+    await service.createUpload({ account: other, ip: home(7, 2) }, 4);
   });
 
   it.each(['free', 'failed'])('count %s videos', async (kind) => {

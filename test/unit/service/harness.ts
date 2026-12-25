@@ -33,6 +33,10 @@ export async function inOrder<T, R>(items: T[], work: (item: T) => Promise<R>): 
   return results;
 }
 
+/** What the harness uploads. */
+const SONG = 'song';
+export const SONG_BYTES = SONG.length;
+
 /** The whole service in a temporary directory, with a renderer that only pretends. */
 export async function harness(
   options: {
@@ -109,9 +113,9 @@ export async function harness(
 
   const { account } = await service.createAccount('192.0.2.1');
   const upload = async (owner = account) => {
-    const created = await service.createUpload({ account: owner, ip: '192.0.2.1' });
-    const body = new Blob(['song']).stream();
-    await storage.receive(uploadKey(created.id), body, created.maxBytes);
+    const song = new Blob([SONG]);
+    const created = await service.createUpload({ account: owner, ip: '192.0.2.1' }, song.size);
+    await storage.receive(uploadKey(created.id), song.stream(), song.size);
     return created.id;
   };
   const caller = { account, ip: '192.0.2.1' };

@@ -96,7 +96,7 @@ export function client(first: ServiceProcess, apiKey = '') {
     },
     /** Asks for a 4K video, which costs 3 credits, and returns its id. */
     render: async (): Promise<string> => {
-      const upload = (await call('POST', '/v1/uploads')).body;
+      const upload = (await call('POST', '/v1/uploads', { bytes: 4 })).body;
       await fetch(upload.url, { method: 'PUT', body: 'song' });
       const { status, body } = await call('POST', '/v1/renders', {
         ...{ uploadId: upload.id, quality: '4k' },

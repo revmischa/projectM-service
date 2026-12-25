@@ -45,7 +45,8 @@ it('brings the service back, from a server that is in use to an empty folder', a
     while (busy) {
       const other = client(service);
       await other.signUp();
-      for (let i = 0; busy && i < 30; i++, writes++) await other.call('POST', '/v1/uploads');
+      for (let i = 0; busy && i < 30; i++, writes++)
+        await other.call('POST', '/v1/uploads', { bytes: 4 });
     }
   })();
   await script('backup', { DATA_DIR: data, DATABASE_URL }, backup);
@@ -61,7 +62,7 @@ it('brings the service back, from a server that is in use to an empty folder', a
   const { status, videoUrl } = await user.video(id);
   expect(status).toBe('done');
   expect(await (await fetch(videoUrl)).text()).toBe('a video');
-  const { body: upload } = await user.call('POST', '/v1/uploads');
+  const { body: upload } = await user.call('POST', '/v1/uploads', { bytes: 4 });
   await fetch(upload.url, { method: 'PUT', body: 'song' });
   const again = (await user.call('POST', '/v1/renders', { uploadId: upload.id })).body.id;
   await expect.poll(async () => (await user.video(again)).status, { timeout: 20_000 }).toBe('done');

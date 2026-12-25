@@ -21,7 +21,7 @@ const body = (text: string) => new Blob([text]).stream();
 
 describe('LocalStorage', () => {
   it('accepts its own URLs until they expire', () => {
-    const url = new URL(storage.uploadUrl('uploads/a', { maxBytes: 5, expiresAt: 100 }));
+    const url = new URL(storage.uploadUrl('uploads/a', { bytes: 5, expiresAt: 100 }));
     expect(storage.verify('PUT', url, 99)).toMatchObject({ key: 'uploads/a', extra: '5' });
     expect(storage.verify('PUT', url, 100)).toBeNull();
     expect(storage.verify('GET', url, 99)).toBeNull();
@@ -34,17 +34,19 @@ describe('LocalStorage', () => {
     ['a short signature', (url: URL) => url.searchParams.set('signature', 'ab')],
     ['no signature', (url: URL) => url.searchParams.delete('signature')],
   ])('refuses a URL changed to %s', (_name, change) => {
-    const url = new URL(storage.uploadUrl('uploads/a', { maxBytes: 5, expiresAt: 100 }));
+    const url = new URL(storage.uploadUrl('uploads/a', { bytes: 5, expiresAt: 100 }));
     change(url);
     expect(storage.verify('PUT', url, 50)).toBeNull();
   });
 
-  it('stores uploads and leaves nothing behind when they are too big', async () => {
+  it('stores uploads and leaves nothing behind when they have another size', async () => {
     await storage.receive('uploads/a', body('12345'), 5);
     expect(await readFile(storage.path('uploads/a'), 'utf8')).toBe('12345');
-    await expect(storage.receive('uploads/b', body('123456'), 5)).rejects.toThrow(
-      expect.objectContaining({ code: 'upload_too_large' }),
-    );
+    for (const other of ['123456', '1234', '']) {
+      await expect(storage.receive('uploads/b', body(other), 5)).rejects.toThrow(
+        expect.objectContaining({ code: 'invalid_request' }),
+      );
+    }
     expect(await readdir(join(dir, 'uploads'))).toEqual(['a']);
   });
 
@@ -72,7 +74,7 @@ describe('LocalStorage', () => {
     await expect(storage.receive('uploads/a', body('1'), half)).rejects.toThrow(
       expect.objectContaining({ code: 'busy' }),
     );
-    await storage.receive('uploads/a', body('1'), 5);
+    await storage.receive('uploads/a', body('1'), 1);
   });
 
   describe('with little room', () => {
@@ -89,15 +91,18 @@ describe('LocalStorage', () => {
     const refused = expect.objectContaining({ code: 'busy' });
 
     it('leaves what the videos that are being made need', async () => {
-      await storage.receive('uploads/a', body('1'), 5);
+      await storage.receive('uploads/a', body('1'), 1);
       disk.reserved = 1.5 * GB;
-      await expect(storage.receive('uploads/b', body('1'), 5)).rejects.toThrow(refused);
-      await storage.receive('videos/b.mp4', body('1'), 5);
+      await expect(storage.receive('uploads/b', body('1'), 1)).rejects.toThrow(refused);
+      await storage.receive('videos/b.mp4', body('1'), 1);
     });
 
     it('takes a video only if all of it fits', async () => {
       await expect(storage.receive('videos/a.mp4', body('1'), 5 * GB + 1)).rejects.toThrow(refused);
-      await storage.receive('videos/a.mp4', body('1'), 5 * GB);
+      disk.free = 1 * GB + 5;
+      await expect(storage.receive('videos/a.mp4', body('123456'), 6)).rejects.toThrow(refused);
+      await storage.receive('videos/a.mp4', body('12345'), 5);
+      disk.free = 6 * GB;
       expect(await storage.hasRoom(5 * GB)).toBe(true);
       expect(await storage.hasRoom(5 * GB + 1)).toBe(false);
     });
@@ -115,6 +120,7 @@ describe('LocalStorage', () => {
       more?.enqueue(Buffer.alloc(2 * MiB));
       await expect.poll(() => storage.hasRoom(5 * GB - MiB)).toBe(true);
       expect(await storage.hasRoom(5 * GB - MiB + 1)).toBe(false);
+      more?.enqueue(Buffer.alloc(MiB));
       more?.close();
       await receiving;
       expect(await storage.hasRoom(5 * GB)).toBe(true);

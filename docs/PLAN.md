@@ -378,7 +378,7 @@ the two can't drift apart.
 | `GET /v1/offer`               | Limits, prices and what a new account gets. No key needed         |
 | `POST /v1/accounts`           | Create an account, returns an API key                             |
 | `GET /v1/account`             | Credits and what is left of today's free renders                  |
-| `POST /v1/uploads`            | Returns a URL to `PUT` the audio to                               |
+| `POST /v1/uploads`            | Returns a URL to `PUT` the audio to. Needs its size               |
 | `POST /v1/renders`            | Start a render. `402` says what it costs and where to pay         |
 | `GET /v1/renders/{id}`        | Status, progress, the presets used, a video link when done        |
 | `POST /v1/renders/{id}/retry` | New render with some presets kept or dropped                      |

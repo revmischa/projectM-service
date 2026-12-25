@@ -10,9 +10,8 @@ import type { RenderLimits } from '../../../src/service/budget.ts';
 import { LocalQueue } from '../../../src/service/queue.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
 import { RenderService } from '../../../src/service/service.ts';
-import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
 import { Worker, type WorkerOptions } from '../../../src/service/worker.ts';
-import { DAY, FREE_SPEC, harness, id, inOrder, PAID_SPEC } from './harness.ts';
+import { DAY, FREE_SPEC, harness, id, inOrder, PAID_SPEC, SONG_BYTES } from './harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
 beforeEach(async () => {
@@ -695,7 +694,7 @@ describe('a full disk', () => {
       const { worker } = other({
         render: async (input) => {
           const result = await h.render(input);
-          h.disk.free = 5e9 + MAX_UPLOAD_BYTES + video - 3 * MiB;
+          h.disk.free = 5e9 + SONG_BYTES + video - 3 * MiB;
           await upload();
           const folder = join(dirname(input.outputPath), '.render-1');
           await mkdir(folder);
@@ -722,12 +721,13 @@ describe('a full disk', () => {
       const pull = async (body: ReadableStreamDefaultController) => {
         started.resolve();
         await arrived.promise;
+        body.enqueue(Buffer.alloc(10 * MiB));
         body.close();
       };
       const slow = new ReadableStream({ pull }, { highWaterMark: 0 });
-      const receiving = h.storage.receive('uploads/slow', slow, MAX_UPLOAD_BYTES);
+      const receiving = h.storage.receive('uploads/slow', slow, 10 * MiB);
       await started.promise;
-      h.disk.free = video + 1e9 + MAX_UPLOAD_BYTES - 1;
+      h.disk.free = video + 1e9 + 10 * MiB - 1;
       await h.worker.runOnce();
       expect(h.rendered).toEqual([]);
       expect(await fresh(first)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
