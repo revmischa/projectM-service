@@ -57,11 +57,9 @@ RUN fetch-commit projectM-visualizer/projectm "$PROJECTM_COMMIT" /src/projectm \
       -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_TESTING=OFF -DENABLE_SDL_UI=OFF \
  && cmake --build /build/projectm && cmake --install /build/projectm
 
-# Head of the plugin's preset-order branch, the top of a stack of open pull
-# requests ending in https://github.com/projectM-visualizer/gst-projectm/pull/36.
-# They make single presets, exact frame rates, sorted preset directories and
-# rendering without an X server work. Move to a master commit once they merge.
-ARG GST_PROJECTM_COMMIT=8dbb8ed2e39f86d8d7408947f742879dcae7ce4e
+# Needs the plugin's master: single presets, exact frame rates, sorted preset directories and
+# rendering without an X server aren't in a release yet.
+ARG GST_PROJECTM_COMMIT=20bf4877906f44bf83e0fd2c33ebe213eb3324ab
 RUN fetch-commit projectM-visualizer/gst-projectm "$GST_PROJECTM_COMMIT" /src/gst-projectm \
  && cmake -S /src/gst-projectm -B /build/gst-projectm -G Ninja \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/projectm \
@@ -88,7 +86,7 @@ COPY --from=ffmpeg /out/ffmpeg-audio /usr/local/bin/
 COPY nvidia-egl.json /usr/share/glvnd/egl_vendor.d/10_nvidia.json
 ENV GST_PLUGIN_PATH=/opt/projectm/gstreamer \
     HOME=/tmp XDG_RUNTIME_DIR=/tmp \
-    GST_GL_API=opengl3 GST_GL_PLATFORM=egl GST_GL_WINDOW=surfaceless
+    GST_GL_PLATFORM=egl GST_GL_WINDOW=surfaceless
 # Fail the build, not the first job, if a plugin can't load.
 RUN gst-inspect-1.0 projectm >/dev/null && gst-inspect-1.0 x264enc >/dev/null \
  && rm -rf /tmp/.cache
