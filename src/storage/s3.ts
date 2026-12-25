@@ -95,7 +95,7 @@ export class S3Storage implements Storage {
     return id;
   }
 
-  async finishTransfer(key: string, id: string, etags: string[]): Promise<void> {
+  async finishTransfer(key: string, id: string, etags: string[]): Promise<boolean> {
     if (etags.includes('')) throw new Error('A part of the video has no etag');
     const Parts = etags.map((ETag, i) => ({ ETag, PartNumber: i + 1 }));
     try {
@@ -104,9 +104,11 @@ export class S3Storage implements Storage {
           ...{ ...this.#at(key), UploadId: id, MultipartUpload: { Parts } },
         }),
       );
+      return true;
     } catch (error) {
+      if (nameOf(error) !== 'NoSuchUpload') throw error;
       // It may have worked before, and the answer got lost.
-      if (nameOf(error) !== 'NoSuchUpload' || !(await this.exists(key))) throw error;
+      return this.exists(key);
     }
   }
 

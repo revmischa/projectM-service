@@ -57,6 +57,7 @@ const transferSchema = z.object({
   partBytes: z.number().int().positive(),
   urls: z.array(z.url()).min(1).max(10_000),
 });
+const sentSchema = z.object({ isLost: z.boolean().optional() });
 const ownersSchema = z.object({ owners: z.array(z.string()) });
 
 export interface RemoteQueueOptions {
@@ -80,6 +81,8 @@ export class RemoteQueue implements Queue {
   readonly #tries = new WeakMap<object, string>();
   /** The video that is on its way, and the parts that are there. */
   #sending: Sending | undefined;
+  /** How often the video of this render was started over. */
+  #restarts = 0;
   #isBusy = false;
 
   constructor(options: RemoteQueueOptions) {
@@ -96,6 +99,7 @@ export class RemoteQueue implements Queue {
 
   async claim(owner: string) {
     this.#sending = undefined;
+    this.#restarts = 0;
     const { presets, url, filesOrigin: files } = this.#options;
     const body = { owner, presets, protocol: PROTOCOL, service: new URL(url).origin, files };
     const { job, tookOver, isBusy = false } = await this.#post('claim', body, claimedSchema);
@@ -174,12 +178,30 @@ export class RemoteQueue implements Queue {
           await this.#follow(url, init, STORE_MS, async ({ headers }) => headers.get('etag') ?? ''),
         );
       } catch (error) {
+        if (error instanceof MissingError && !this.#isOurs(url)) throw this.#startOver();
         sending.needsLinks = error instanceof StaleLinkError;
         throw error;
       }
     }
-    await this.#post(`renders/${id}/video/sent`, { owner, id: transfer.id, etags }, z.object({}));
+    const sent = { owner, id: transfer.id, etags };
+    if ((await this.#post(`renders/${id}/video/sent`, sent, sentSchema)).isLost) {
+      throw this.#startOver();
+    }
     this.#sending = undefined;
+  }
+
+  /** The next try sends all of it again. Not often, since a video can have many GB. */
+  #startOver(): Error {
+    this.#sending = undefined;
+    const message = 'The parts of the video that were sent are gone';
+    if (this.#restarts >= MAX_RESTARTS)
+      return new RefusedError(`${message}, and not for the first time`);
+    this.#restarts++;
+    return new UnreachableError(message);
+  }
+
+  #isOurs(link: string): boolean {
+    return new URL(link).origin === new URL(this.#options.url).origin;
   }
 
   async #transferOf(render: string, owner: string, bytes: number): Promise<Sending> {
@@ -200,8 +222,8 @@ export class RemoteQueue implements Queue {
    */
   #follow<T>(link: string, init: RequestInit, maxMs: number, read: (answer: Answer) => Promise<T>) {
     const url = new URL(link);
-    const { url: service, token, filesOrigin } = this.#options;
-    if (url.origin === new URL(service).origin) {
+    const { token, filesOrigin } = this.#options;
+    if (this.#isOurs(link)) {
       return this.#sendTo(url, { ...init, headers: bearer(token) }, maxMs, read, true);
     }
     if (url.origin !== filesOrigin) {
@@ -253,6 +275,7 @@ export class RemoteQueue implements Queue {
       const message = `The service answered ${status}: ${(await textOf(stream)).slice(0, 500)}`;
       if (status === NO_ROOM) throw new NoRoomError(message);
       if (isLink && STALE.includes(status)) throw new StaleLinkError(message);
+      if (isLink && status === 404) throw new MissingError(message);
       const passes = status >= 500 || status === 408 || status === 429;
       throw passes ? new UnreachableError(message) : new RefusedError(message);
     } catch (error) {
@@ -265,6 +288,9 @@ export class RemoteQueue implements Queue {
   }
 }
 
+/** How often a video is sent again from the start, after its parts were lost. */
+const MAX_RESTARTS = 2;
+
 interface Sending {
   render: string;
   transfer: z.output<typeof transferSchema>;
@@ -274,6 +300,9 @@ interface Sending {
 
 /** A link that no longer works, which doesn't say anything about the file. Another one may. */
 class StaleLinkError extends UnreachableError {}
+
+/** What a link leads to isn't there. From a bucket, that can be a transfer that it has forgotten. */
+class MissingError extends RefusedError {}
 
 /** What says so. S3 has a 400 for a login that ended. */
 const STALE = [400, 401, 403];

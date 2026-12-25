@@ -14,7 +14,7 @@ import { RenderError } from '../../../src/render/render.ts';
 import { maxVideoBytes } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import { LogSender } from '../../../src/service/log-sender.ts';
-import { type Job, LEASE_MS, LocalQueue } from '../../../src/service/queue.ts';
+import { type Job, LEASE_MS, LocalQueue, RefusedError } from '../../../src/service/queue.ts';
 import { PROTOCOL, RemoteQueue } from '../../../src/service/remote-queue.ts';
 import { Worker } from '../../../src/service/worker.ts';
 import { DAY, FREE_SPEC, harness, PAID_SPEC, SONG_BYTES } from '../service/harness.ts';
@@ -710,7 +710,7 @@ describe('workerRoutes', () => {
       ...{ id: 'transfer', partBytes: 4, urls },
     }));
     h.storage.startTransfer = starting;
-    const finishing = vi.fn(async () => {});
+    const finishing = vi.fn(async () => true);
     h.storage.finishTransfer = finishing;
 
     const path = join(h.dir, 'video.mp4');
@@ -728,6 +728,21 @@ describe('workerRoutes', () => {
     expect(starting.mock.lastCall?.[1]).toMatchObject({ bytes: 10, id: 'transfer' });
     const etags = ['"/1"', '"/2"', '"/3"'];
     expect(finishing.mock.calls).toEqual([[await h.videoOf(id), 'transfer', etags]]);
+
+    // A bucket can forget a transfer, on the way or at the end. Then all of it is sent again.
+    troubles.push(404);
+    await expect(store()).rejects.toThrow('are gone');
+    finishing.mockResolvedValueOnce(false);
+    await expect(store()).rejects.toThrow('are gone');
+    got.length = 0;
+    await store();
+    expect(got).toEqual(['/1 0123 null', '/2 4567 null', '/3 89 null']);
+    expect(starting.mock.lastCall?.[1]).not.toHaveProperty('id');
+    // But not again and again, if that never helps.
+    finishing.mockResolvedValue(false);
+    got.length = 0;
+    await expect(store()).rejects.toThrow(RefusedError);
+    expect(got).toHaveLength(3);
 
     // Not in parts that would leave something out.
     urls.pop();
