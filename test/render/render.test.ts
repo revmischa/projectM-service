@@ -52,19 +52,70 @@ async function colorAt(video: string, second: number, crop = 'iw:ih'): Promise<s
 }
 
 describe.concurrent('renderVideo', () => {
-  it('shows the presets in the given order for the given time', async () => {
-    const outputPath = join(dir, 'order.mp4');
-    const result = await renderVideo(tinyTmp, {
-      audioPath: audio,
-      choosePresets: () => [preset('green'), preset('blue'), preset('red')],
-      outputPath,
-      spec,
-      maxDurationSeconds: 60,
-    });
+  it.each([3, 0])(
+    'shows the presets in the given order for the given time, with %d s between them',
+    async (transitionSeconds) => {
+      const outputPath = join(dir, `order-${transitionSeconds}.mp4`);
+      const result = await renderVideo(tinyTmp, {
+        audioPath: audio,
+        choosePresets: () => [preset('green'), preset('blue'), preset('red')],
+        outputPath,
+        spec: { ...spec, transitionSeconds },
+        maxDurationSeconds: 60,
+      });
 
-    expect(result.durationSeconds).toBeCloseTo(9, 0);
-    const colors = await Promise.all([2, 5, 8].map((second) => colorAt(outputPath, second)));
-    expect(colors).toEqual(['green', 'blue', 'red']);
+      expect(result.durationSeconds).toBeCloseTo(9, 0);
+      const colors = await Promise.all([2, 5, 8].map((second) => colorAt(outputPath, second)));
+      expect(colors).toEqual(['green', 'blue', 'red']);
+    },
+  );
+
+  /** How much the brightness changes in a video of this sound, with a preset that shows the bass. */
+  async function spreadOf(name: string, sound: string, reaction: 'normal' | 'strong') {
+    const { stdout } = await sandbox.run({
+      argv: [
+        ...(['ffmpeg', '-v', 'error', '-f', 'lavfi'] as const),
+        ...['-i', `aevalsrc='${sound}':d=8`, '-f', 'mp3', '-'],
+      ],
+      mounts: [],
+      timeoutMs: 30_000,
+    });
+    const [audioPath, outputPath] = [join(dir, `${name}.mp3`), join(dir, `${name}.mp4`)];
+    await writeFile(audioPath, stdout);
+    await renderVideo(sandbox, {
+      ...{ audioPath, outputPath, maxDurationSeconds: 60 },
+      choosePresets: () => [preset('bass')],
+      spec: { ...spec, reaction, transitionSeconds: 0 },
+    });
+    const { stdout: frames } = await sandbox.run({
+      argv: [
+        ...(['ffmpeg', '-v', 'error', '-ss', '3', '-i', '/in/video'] as const),
+        ...['-vf', 'scale=1:1,format=gray', '-f', 'rawvideo', '-'],
+      ],
+      mounts: [{ host: outputPath, container: '/in/video' }],
+      timeoutMs: 30_000,
+    });
+    const mean = frames.reduce((sum, value) => sum + value, 0) / frames.length;
+    return Math.sqrt(frames.reduce((sum, value) => sum + (value - mean) ** 2, 0) / frames.length);
+  }
+
+  it('shows the beat of a drum under other sounds when the reaction is strong', async () => {
+    const drum = '0.3*sin(2*PI*60*t)*lt(mod(t,0.5),0.15)+0.25*sin(2*PI*2000*t)';
+    const [normal, strong] = await Promise.all([
+      spreadOf('drum-normal', drum, 'normal'),
+      spreadOf('drum-strong', drum, 'strong'),
+    ]);
+    expect(strong).toBeGreaterThan(normal * 2);
+  });
+
+  it('still moves with a quiet song without any lows when the reaction is strong', async () => {
+    const notes = '0.12*sin(2*PI*440*t)*exp(-5*mod(t,0.5))';
+    const [normal, strong] = await Promise.all([
+      spreadOf('quiet-normal', notes, 'normal'),
+      spreadOf('quiet-strong', notes, 'strong'),
+    ]);
+    expect(strong).toBeGreaterThan(normal * 0.7);
+    expect(strong).toBeGreaterThan(10);
   });
 
   it('shows a single preset for the whole song', async () => {

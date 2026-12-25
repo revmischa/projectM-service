@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { normalizeArgv, probeArgv, renderArgv, thumbnailArgv } from './pipeline.ts';
 import { removeTree } from './remove.ts';
 import { type Mount, type Sandbox, SandboxLimitError, SandboxTimeoutError } from './sandbox.ts';
-import { type RenderSpec, videoFormat } from './spec.ts';
+import { type RenderSpec, SPEC_DEFAULTS, videoFormat } from './spec.ts';
 import { checkPicture, checkStreams, parseProbe } from './verify.ts';
 
 export type RenderErrorCode =
@@ -137,6 +137,8 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
     output: '/out/video.mp4',
     format: videoFormat(spec),
     presetSeconds: files.presetCount > 1 ? spec.presetSeconds : 0,
+    reaction: spec.reaction ?? SPEC_DEFAULTS.reaction,
+    transitionSeconds: spec.transitionSeconds ?? SPEC_DEFAULTS.transitionSeconds,
     gpu: sandbox.gpu,
   });
   const mounts: Mount[] = [
