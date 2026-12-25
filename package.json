@@ -37,6 +37,7 @@
     "@hono/zod-openapi": "^1.6.5",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@simplewebauthn/server": "^14.2.1",
+    "hls.js": "^1.7.5",
     "hono": "^5.0.4",
     "jose": "^6.3.1",
     "stripe": "^23.4.0",

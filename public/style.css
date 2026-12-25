@@ -605,6 +605,22 @@ dialog p {
   background: #000;
 }
 
+.player {
+  position: relative;
+}
+
+#sample {
+  aspect-ratio: 16 / 9;
+}
+
+#play-sample {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  height: fit-content;
+}
+
 .video progress {
   width: 100%;
   accent-color: var(--text);
@@ -645,4 +661,10 @@ dialog p {
   text-decoration: underline;
   text-underline-offset: 0.2em;
   overflow-wrap: anywhere;
+}
+
+/* With `<html data-soon>`, nothing can be uploaded yet. */
+[data-soon] .when-open,
+html:not([data-soon]) .when-soon {
+  display: none;
 }

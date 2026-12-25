@@ -324,7 +324,7 @@ describe('API', () => {
     await h.worker.runOnce();
     const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;
     await mkdir(join(h.dir, 'samples'));
-    const files = ['a.mp4', 'a.webm'];
+    const files = ['a.mp4', 'a.m3u8'];
     for (const name of files) await writeFile(join(h.dir, 'samples', name), Buffer.alloc(100_000));
     await writeFile(join(h.dir, 'samples/index.json'), '{"samples":["a"]}');
     const each = async <T>(get: (file: Response) => T, method = 'GET') =>
@@ -334,7 +334,7 @@ describe('API', () => {
     const type = (file: Response) => file.headers.get('content-type');
     const size = async (file: Response) => (await file.arrayBuffer()).byteLength;
     const status = (file: Response) => file.status;
-    expect(await each(type, 'HEAD')).toEqual(['video/mp4', 'video/webm']);
+    expect(await each(type, 'HEAD')).toEqual(['video/mp4', 'application/vnd.apple.mpegurl']);
     // Both formats count together.
     expect(await each(size)).toEqual([100_000, 100_000]);
     expect(await each(status)).toEqual([503, 503]);

@@ -2,6 +2,7 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { z } from 'zod';
@@ -27,7 +28,7 @@ const SAMPLE_TYPES: Record<string, string> = {
   json: 'application/json',
   mp3: 'audio/mpeg',
   mp4: 'video/mp4',
-  webm: 'video/webm',
+  m3u8: 'application/vnd.apple.mpegurl',
   jpg: 'image/jpeg',
 };
 
@@ -35,7 +36,7 @@ const SAMPLE_TYPES: Record<string, string> = {
 export function fileRoutes(storage: LocalStorage, options: FileOptions) {
   const now = options.now ?? Date.now;
   return new Hono<DownloadEnv>()
-    .get('/samples/:name{[\\w-]+\\.(json|mp3|mp4|webm|jpg)}', async (c) => {
+    .get('/samples/:name{[\\w-]+\\.(json|mp3|mp4|m3u8|jpg)}', async (c) => {
       const name = c.req.param('name');
       const path = options.samples && join(options.samples, name);
       if (!path || !(await stat(path).catch(() => null))) {
@@ -43,9 +44,11 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
         throw missing();
       }
       const type = SAMPLE_TYPES[name.split('.')[1] ?? ''] ?? '';
-      const headers = { 'cache-control': 'public, max-age=3600' };
+      // Someone who comes back should see right away that a song was added or taken out.
+      const isList = name.endsWith('.json');
+      const headers = { 'cache-control': isList ? 'no-cache' : 'public, max-age=3600' };
       // The list is a part of the page.
-      const start = name.endsWith('.json') ? undefined : c.get('startDownload');
+      const start = isList ? undefined : c.get('startDownload');
       const onSend = start && ((size: number) => start({ key: name, size }));
       return sendFile(path, type, c.req.header('range'), headers, onSend);
     })
@@ -81,6 +84,8 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
 
 const loopsSchema = z.array(z.object({ id: z.string(), name: z.string() }));
 
+const PLAYER = fileURLToPath(import.meta.resolve('hls.js/dist/hls.light.min.mjs'));
+
 const LOOP_TYPES: Record<string, string> = {
   jpg: 'image/jpeg',
   mp4: 'video/mp4',
@@ -94,32 +99,40 @@ export function pageRoutes(options: { catalog?: PresetCatalog; dataDir?: string 
   // Loops of our own in `<dataDir>/backdrop` take the place of the few in the repository.
   const ours = dataDir && join(dataDir, 'backdrop');
   const isShown = (id: string) => catalog?.get(id) !== undefined;
-  return new Hono<DownloadEnv>()
-    .get('/backdrop/index.json', async (c, next) => {
-      if (!ours) return next();
-      const loops = await readFile(join(ours, 'index.json'), 'utf8')
-        .then((text) => loopsSchema.parse(JSON.parse(text)))
-        .catch(() => []);
-      const shown = loops.filter(({ id }) => isShown(id));
-      return shown.length > 0 ? c.json(shown) : next();
-    })
-    .get('/backdrop/:name{\\w+\\.(jpg|mp4|milk)}', async (c) => {
-      const name = c.req.param('name');
-      const [id = '', type = ''] = name.split('.');
-      const exists = (path: string) =>
-        stat(path).then(
-          () => true,
-          () => false,
-        );
-      const own = ours && isShown(id) ? join(ours, name) : undefined;
-      const path = own && (await exists(own)) ? own : join(website, 'backdrop', name);
-      // Counts with the samples, so that the page itself goes on when they have used up their share.
-      const start = type === 'mp4' ? c.get('startDownload') : undefined;
-      const onSend = start && ((size: number) => start({ key: name, size }));
-      const headers = { 'cache-control': 'public, max-age=3600' };
-      return sendFile(path, LOOP_TYPES[type] ?? '', c.req.header('range'), headers, onSend);
-    })
-    .get('/*', serveStatic({ root: website }));
+  return (
+    new Hono<DownloadEnv>()
+      .get('/backdrop/index.json', async (c, next) => {
+        if (!ours) return next();
+        const loops = await readFile(join(ours, 'index.json'), 'utf8')
+          .then((text) => loopsSchema.parse(JSON.parse(text)))
+          .catch(() => []);
+        const shown = loops.filter(({ id }) => isShown(id));
+        return shown.length > 0 ? c.json(shown) : next();
+      })
+      .get('/backdrop/:name{\\w+\\.(jpg|mp4|milk)}', async (c) => {
+        const name = c.req.param('name');
+        const [id = '', type = ''] = name.split('.');
+        const exists = (path: string) =>
+          stat(path).then(
+            () => true,
+            () => false,
+          );
+        const own = ours && isShown(id) ? join(ours, name) : undefined;
+        const path = own && (await exists(own)) ? own : join(website, 'backdrop', name);
+        // Counts with the samples, so that the page itself goes on when they have used up their share.
+        const start = type === 'mp4' ? c.get('startDownload') : undefined;
+        const onSend = start && ((size: number) => start({ key: name, size }));
+        const headers = { 'cache-control': 'public, max-age=3600' };
+        return sendFile(path, LOOP_TYPES[type] ?? '', c.req.header('range'), headers, onSend);
+      })
+      // Plays the samples in browsers that can't do it by themselves.
+      .get('/vendor/hls.js', () =>
+        sendFile(PLAYER, 'text/javascript', undefined, {
+          'cache-control': 'public, max-age=86400',
+        }),
+      )
+      .get('/*', serveStatic({ root: website }))
+  );
 }
 
 /** What belongs to a preset: a picture, and the equations and shaders it is made of. */
