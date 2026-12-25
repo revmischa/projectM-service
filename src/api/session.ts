@@ -1,0 +1,192 @@
+import { createRoute, type OpenAPIHono } from '@hono/zod-openapi';
+import type { Context } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { createMiddleware } from 'hono/factory';
+import { ServiceError } from '../service/errors.ts';
+import type { RenderService } from '../service/service.ts';
+import { SESSION_MS, type SignIn } from '../service/sign-in.ts';
+import {
+  apiKeySchema,
+  errorSchema,
+  exchangedSchema,
+  googleAnswerSchema,
+  keysSchema,
+  passkeyOptionsSchema,
+  passkeyProofSchema,
+  passkeySchema,
+  sessionSchema,
+  signInIdSchema,
+  signInUrlSchema,
+  toSessionView,
+} from './schemas.ts';
+
+export interface SessionOptions {
+  service: RenderService;
+  signIn: SignIn;
+  clientIp: (c: Context) => string;
+}
+
+/** The cookie of the website. Scripts on the page can't read it. */
+export function sessionCookie({ origin }: Pick<SignIn, 'origin'>) {
+  const secure = origin.startsWith('https:');
+  // Browsers only take a cookie with this prefix from this very host, over HTTPS.
+  const name = secure ? '__Host-session' : 'session';
+  const options = { path: '/', httpOnly: true, sameSite: 'Lax', secure } as const;
+  return {
+    get: (c: Context) => getCookie(c, name),
+    set: (c: Context, token: string) =>
+      setCookie(c, name, token, { ...options, maxAge: SESSION_MS / 1000 }),
+    remove: (c: Context) => void deleteCookie(c, name, options),
+  };
+}
+
+/** Browsers send cookies along with requests from other sites too, and say which site it was. */
+export function checkOrigin(c: Context, { origin }: Pick<SignIn, 'origin'>): void {
+  if (['GET', 'HEAD'].includes(c.req.method) || c.req.header('origin') === origin) return;
+  throw new ServiceError('wrong_origin', `This only works on ${origin}`);
+}
+
+const json = <T>(schema: T, description: string) => ({
+  content: { 'application/json': { schema } },
+  description,
+});
+const body = <T>(schema: T) => ({
+  body: { content: { 'application/json': { schema } }, required: true },
+});
+const errors = { default: json(errorSchema, 'Something went wrong, see `error.code`') };
+const done = { 204: { description: 'Done' }, ...errors };
+/** Only for our own page, so these aren't in the public description of the API. */
+const hide = true;
+
+const routes = {
+  get: createRoute({
+    ...{ method: 'get', path: '/v1/session', hide },
+    responses: { 200: json(sessionSchema, 'Who is here'), ...errors },
+  }),
+  start: createRoute({ ...{ method: 'post', path: '/v1/session', hide }, responses: done }),
+  signOut: createRoute({ ...{ method: 'delete', path: '/v1/session', hide }, responses: done }),
+  exchange: createRoute({
+    ...{ method: 'post', path: '/v1/session/exchange', hide },
+    request: body(keysSchema),
+    responses: { 200: json(exchangedSchema, 'What became of the keys'), ...errors },
+  }),
+  startPasskey: createRoute({
+    ...{ method: 'post', path: '/v1/session/passkeys/options', hide },
+    responses: { 200: json(passkeyOptionsSchema, 'For navigator.credentials.create'), ...errors },
+  }),
+  addPasskey: createRoute({
+    ...{ method: 'post', path: '/v1/session/passkeys', hide },
+    request: body(passkeySchema),
+    responses: done,
+  }),
+  startSignIn: createRoute({
+    ...{ method: 'post', path: '/v1/session/sign-in/options', hide },
+    responses: { 200: json(passkeyOptionsSchema, 'For navigator.credentials.get'), ...errors },
+  }),
+  signIn: createRoute({
+    ...{ method: 'post', path: '/v1/session/sign-in', hide },
+    request: body(passkeyProofSchema),
+    responses: done,
+  }),
+  startGoogle: createRoute({
+    ...{ method: 'post', path: '/v1/session/google', hide },
+    responses: { 200: json(signInUrlSchema, 'Where to sign in'), ...errors },
+  }),
+  finishGoogle: createRoute({
+    ...{ method: 'get', path: '/v1/session/google/callback', hide },
+    request: { query: googleAnswerSchema },
+    responses: { 302: { description: 'Back to the page' }, ...errors },
+  }),
+  removeSignIn: createRoute({
+    ...{ method: 'delete', path: '/v1/session/sign-ins/{id}', hide },
+    request: { params: signInIdSchema },
+    responses: done,
+  }),
+  createKey: createRoute({
+    ...{ method: 'post', path: '/v1/session/key', hide },
+    responses: { 201: json(apiKeySchema, 'The key'), ...errors },
+  }),
+  revokeKey: createRoute({
+    ...{ method: 'delete', path: '/v1/session/key', hide },
+    responses: done,
+  }),
+} as const;
+
+/** Signing in on the website. Everything here goes by the cookie, never by an API key. */
+export function addSessionRoutes(
+  // biome-ignore lint/suspicious/noExplicitAny: works for any app
+  app: OpenAPIHono<any>,
+  { service, signIn, clientIp }: SessionOptions,
+): void {
+  const cookie = sessionCookie(signIn);
+  const remember = (c: Context, token: string | undefined) => {
+    if (token) cookie.set(c, token);
+  };
+  const protect = createMiddleware(async (c, next) => {
+    checkOrigin(c, signIn);
+    c.header('cache-control', 'no-store');
+    await next();
+  });
+  app.use('/v1/session', protect);
+  app.use('/v1/session/*', protect);
+
+  app.openapi(routes.get, (c) => {
+    const token = cookie.get(c);
+    if (token && signIn.renew(token)) cookie.set(c, token);
+    return c.json(toSessionView(service, signIn, signIn.account(token)), 200);
+  });
+  app.openapi(routes.start, (c) => {
+    remember(c, signIn.start(cookie.get(c), clientIp(c)));
+    return c.body(null, 204);
+  });
+  app.openapi(routes.signOut, (c) => {
+    signIn.signOut(cookie.get(c));
+    cookie.remove(c);
+    return c.body(null, 204);
+  });
+  app.openapi(routes.exchange, (c) => {
+    const { token, ...result } = signIn.exchangeKeys(cookie.get(c), c.req.valid('json').keys);
+    remember(c, token);
+    return c.json(result, 200);
+  });
+  app.openapi(routes.startPasskey, async (c) =>
+    c.json({ ...(await signIn.startPasskey(cookie.get(c))) }, 200),
+  );
+  app.openapi(routes.addPasskey, async (c) => {
+    await signIn.addPasskey(cookie.get(c), c.req.valid('json'));
+    return c.body(null, 204);
+  });
+  app.openapi(routes.startSignIn, async (c) => {
+    const { options, token } = await signIn.startSignIn(cookie.get(c));
+    remember(c, token);
+    return c.json({ ...options }, 200);
+  });
+  app.openapi(routes.signIn, async (c) => {
+    remember(c, await signIn.signIn(cookie.get(c), c.req.valid('json')));
+    return c.body(null, 204);
+  });
+  app.openapi(routes.startGoogle, async (c) => {
+    const { url, token } = await signIn.startGoogle(cookie.get(c));
+    remember(c, token);
+    return c.json({ url }, 200);
+  });
+  // People see this one in their browser, so it always leads back to the page.
+  app.openapi(routes.finishGoogle, async (c) => {
+    try {
+      remember(c, await signIn.finishGoogle(cookie.get(c), c.req.valid('query'), clientIp(c)));
+      return c.redirect('/', 302);
+    } catch (error) {
+      if (!(error instanceof ServiceError)) throw error;
+      return c.redirect(`/?problem=${error.code}`, 302);
+    }
+  });
+  app.openapi(routes.removeSignIn, (c) => {
+    signIn.remove(cookie.get(c), c.req.valid('param').id);
+    return c.body(null, 204);
+  });
+  app.openapi(routes.createKey, (c) => c.json({ apiKey: signIn.createKey(cookie.get(c)) }, 201));
+  app.openapi(routes.revokeKey, (c) => {
+    signIn.revokeKey(cookie.get(c));
+    return c.body(null, 204);
+  });
+}

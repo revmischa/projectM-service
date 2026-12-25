@@ -14,7 +14,13 @@ let client: Client;
 beforeEach(async () => {
   h = await harness();
   const payments = new FakePayments('http://x');
-  app = createApp({ service: h.service, payments, clientIp: () => '192.0.2.1', log: () => {} });
+  app = createApp({
+    service: h.service,
+    signIn: h.signIn,
+    payments,
+    clientIp: () => '192.0.2.1',
+    log: () => {},
+  });
   const { apiKey } = h.service.createAccount('192.0.2.1');
   client = new Client({ name: 'test', version: '1' });
   const transport = new StreamableHTTPClientTransport(new URL('http://x/mcp'), {

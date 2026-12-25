@@ -26,7 +26,12 @@ async function start(limits: RenderLimits = {}) {
   const now = () => h.clock.now;
   const budget = new RenderBudget(h.store, limits);
   const queue = new LocalQueue({ store: h.store, storage: h.storage, budget, now });
-  const app = createApp({ service: h.service, clientIp: () => 'x', log: () => {} });
+  const app = createApp({
+    service: h.service,
+    signIn: h.signIn,
+    clientIp: () => 'x',
+    log: () => {},
+  });
   remote = new RemoteWorker();
   const options = { queue, store: h.store, storage: h.storage, catalog: h.catalog, token, now };
   app.route('/', workerRoutes(options, remote));

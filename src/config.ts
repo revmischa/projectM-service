@@ -31,6 +31,9 @@ const envSchema = z.object({
   PAYMENTS: z.enum(['off', 'fake', 'stripe']).default('off'),
   STRIPE_SECRET_KEY: z.string().startsWith('sk_').optional(),
   STRIPE_WEBHOOK_SECRET: z.string().startsWith('whsec_').optional(),
+  /** Shows "Continue with Google". docs/OPERATIONS.md says where to get these. */
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
   /** Free credits for new accounts, once a day per IP address. For previews and trying things out. */
   STARTING_CREDITS: z.coerce.number().int().min(0).default(0),
   /** Everyone's renders together, in any 24 hours. Set this wherever rendering costs money. */
@@ -59,6 +62,10 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   if (values.PAYMENTS === 'stripe' && !(secretKey && webhookSecret)) {
     throw new Error('PAYMENTS=stripe needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
   }
+  const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: clientSecret } = values;
+  if (Boolean(clientId) !== Boolean(clientSecret)) {
+    throw new Error('Signing in with Google needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET');
+  }
   const publicUrl = values.PUBLIC_URL ?? `http://localhost:${values.PORT}`;
   const isPublic = !isLocal(publicUrl);
   if (isPublic && values.PAYMENTS === 'fake') {
@@ -70,6 +77,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   return {
     payments: values.PAYMENTS,
     stripe: secretKey && webhookSecret ? { secretKey, webhookSecret } : undefined,
+    google: clientId && clientSecret ? { clientId, clientSecret } : undefined,
     host: values.HOST,
     port: values.PORT,
     publicUrl,

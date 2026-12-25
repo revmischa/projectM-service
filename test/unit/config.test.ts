@@ -33,6 +33,13 @@ describe('loadConfig', () => {
     expect(loadConfig({ PAYMENTS: 'stripe', ...keys }).stripe?.secretKey).toBe('sk_test_x');
   });
 
+  it('needs both settings of Google, or neither', () => {
+    const both = { GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: 'secret' };
+    expect(loadConfig({}).google).toBeUndefined();
+    expect(loadConfig(both).google).toEqual({ clientId: 'id', clientSecret: 'secret' });
+    expect(() => loadConfig({ GOOGLE_CLIENT_ID: 'id' })).toThrow('GOOGLE_CLIENT_SECRET');
+  });
+
   it('needs a lasting secret for links once it is public', () => {
     const PUBLIC_URL = 'https://example.com';
     expect(() => loadConfig({ PUBLIC_URL })).toThrow('LINK_SECRET');

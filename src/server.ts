@@ -14,8 +14,10 @@ import { loadCatalog } from './presets/pack.ts';
 import { renderVideo } from './render/render.ts';
 import { type Sandbox, sandboxFor } from './render/sandbox.ts';
 import { RenderBudget } from './service/budget.ts';
+import { OpenIdProvider } from './service/openid.ts';
 import { LocalQueue } from './service/queue.ts';
 import { RenderService } from './service/service.ts';
+import { SignIn } from './service/sign-in.ts';
 import { Store } from './service/store.ts';
 import { Worker } from './service/worker.ts';
 import { LocalStorage } from './storage/local.ts';
@@ -64,9 +66,17 @@ export async function startServer(
     log,
   });
   const payments = fake ?? stripe;
+  const google =
+    config.google &&
+    new OpenIdProvider({
+      ...{ ...config.google, name: 'google', issuer: 'https://accounts.google.com' },
+      redirectUri: new URL('/v1/session/google/callback', config.publicUrl).href,
+    });
+  const signIn = new SignIn({ store, service, google, publicUrl: config.publicUrl, log });
   const app = createApp({
     ...{
       service,
+      signIn,
       log,
       clientIp: clientNetwork({ proxies: config.proxies, secret: config.linkSecret }),
     },

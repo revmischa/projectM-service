@@ -1,7 +1,9 @@
 const STATUS = {
   invalid_request: 400,
   unauthorized: 401,
+  sign_in_failed: 401,
   insufficient_credits: 402,
+  wrong_origin: 403,
   not_found: 404,
   conflict: 409,
   idempotency_key_reused: 409,

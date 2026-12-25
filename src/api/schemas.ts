@@ -3,6 +3,7 @@ import { type Preset, presetFilterSchema, presetSchema } from '../presets/catalo
 import { QUALITIES, type Quality, renderSpecSchema } from '../render/spec.ts';
 import { selectionSchema } from '../service/selection.ts';
 import type { RenderService } from '../service/service.ts';
+import type { SignIn } from '../service/sign-in.ts';
 import type { Account, Render } from '../service/store.ts';
 import {
   creditCost,
@@ -92,6 +93,60 @@ export const checkoutSchema = z
   })
   .openapi('Checkout');
 
+// Signing in on the website
+
+export const sessionSchema = z.object({
+  /** Null until someone makes a video or signs in. */
+  account: accountSchema.nullable(),
+  /** Ways back into the account. Without any, only this browser can use it. */
+  signIns: z.array(z.object({ id: z.string(), provider: z.string(), createdAt: time })),
+  hasKey: z.boolean(),
+  /** Whether people can sign in with Google here. */
+  google: z.boolean(),
+});
+
+export const apiKeySchema = newAccountSchema.pick({ apiKey: true });
+export const keysSchema = z.strictObject({ keys: z.array(z.string().max(200)).max(100) });
+export const exchangedSchema = z.object({
+  /** Which of the keys nobody knows, counted from 0. */
+  unknown: z.array(z.number().int()),
+  /** One of them belongs to an account that has a sign-in, so that is the way in. */
+  needsSignIn: z.boolean(),
+});
+
+/** What the browser needs, as in the WebAuthn standard. We make it, so nobody has to check it. */
+export const passkeyOptionsSchema = z.looseObject({ challenge: z.string() });
+const base64url = z.base64url().max(20_000);
+const credentialSchema = z.object({
+  id: base64url,
+  rawId: base64url,
+  type: z.literal('public-key'),
+  clientExtensionResults: z.object({}),
+});
+export const passkeySchema = credentialSchema.extend({
+  response: z.object({
+    clientDataJSON: base64url,
+    attestationObject: base64url,
+    transports: z.array(z.string().max(50)).max(10).default([]),
+  }),
+});
+export const passkeyProofSchema = credentialSchema.extend({
+  response: z.object({
+    clientDataJSON: base64url,
+    authenticatorData: base64url,
+    signature: base64url,
+    userHandle: base64url,
+  }),
+});
+
+export const signInUrlSchema = z.object({ url: z.url() });
+export const signInIdSchema = z.object({ id: z.string() });
+/** Google adds more to this than we need. */
+export const googleAnswerSchema = z.object({
+  code: z.string().optional(),
+  state: z.string().optional(),
+});
+
 const presetIds = z.array(presetSchema.shape.id).max(500);
 export const retrySchema = z
   .strictObject({
@@ -148,6 +203,19 @@ export const toAccountView = (service: RenderService, account: Account) => ({
   ...account,
   creditsForSale: service.creditsForSale,
   freeRendersLeft: service.freeRendersLeft(account),
+});
+
+export const toSessionView = (
+  service: RenderService,
+  signIn: SignIn,
+  account: Account | undefined,
+): z.infer<typeof sessionSchema> => ({
+  account: account ? toAccountView(service, account) : null,
+  signIns: account
+    ? signIn.signIns(account).map((method) => ({ ...method, createdAt: iso(method.createdAt) }))
+    : [],
+  hasKey: account ? signIn.hasKey(account) : false,
+  google: Boolean(signIn.google),
 });
 
 export const toOffer = (service: RenderService, ip: string): z.infer<typeof offerSchema> => ({

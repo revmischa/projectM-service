@@ -5,8 +5,10 @@ import { type Preset, PresetCatalog } from '../../../src/presets/catalog.ts';
 import type { RenderInput, RenderResult } from '../../../src/render/render.ts';
 import type { RenderSpec } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
+import type { OpenIdProvider } from '../../../src/service/openid.ts';
 import { LocalQueue } from '../../../src/service/queue.ts';
 import { RenderService, type RenderServiceOptions } from '../../../src/service/service.ts';
+import { SignIn } from '../../../src/service/sign-in.ts';
 import { Store } from '../../../src/service/store.ts';
 import { Worker } from '../../../src/service/worker.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
@@ -25,10 +27,14 @@ const presets = Array.from({ length: 20 }, (_, n): Preset => {
 
 /** The whole service in a temporary directory, with a renderer that only pretends. */
 export async function harness(
-  options: { baseUrl?: string; limits?: RenderLimits } & Partial<RenderServiceOptions> = {},
+  options: {
+    baseUrl?: string;
+    limits?: RenderLimits;
+    google?: OpenIdProvider | undefined;
+  } & Partial<RenderServiceOptions> = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'service-'));
-  const { baseUrl = 'http://x', limits, ...serviceOptions } = options;
+  const { baseUrl = 'http://x', limits, google, ...serviceOptions } = options;
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
   const store = new Store(join(dir, 'db.sqlite'));
@@ -41,6 +47,7 @@ export async function harness(
   const catalog = new PresetCatalog(presets);
   const budget = new RenderBudget(store, limits);
   const service = new RenderService({ store, storage, catalog, budget, now, ...serviceOptions });
+  const signIn = new SignIn({ store, service, google, publicUrl: baseUrl, now });
 
   const rendered: { presets: string[]; input: RenderInput }[] = [];
   const renderer = {
@@ -78,7 +85,7 @@ export async function harness(
     await rm(dir, { recursive: true, force: true });
   };
   return {
-    ...{ dir, clock, store, storage, catalog, service, rendered, renderer, render, worker },
+    ...{ dir, clock, store, storage, catalog, service, signIn, rendered, renderer, render, worker },
     ...{ account, caller, upload, close },
   };
 }

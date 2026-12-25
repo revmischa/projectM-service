@@ -7,6 +7,7 @@ import { secureHeaders } from 'hono/secure-headers';
 import { CREDIT_PACK, type Payments } from '../payments/payments.ts';
 import { ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
+import type { SignIn } from '../service/sign-in.ts';
 import type { Account } from '../service/store.ts';
 import { requestLimit } from './client.ts';
 import { llmsTxt } from './llms.ts';
@@ -29,9 +30,11 @@ import {
   toUploadView,
   uploadSchema,
 } from './schemas.ts';
+import { addSessionRoutes, checkOrigin, sessionCookie } from './session.ts';
 
 export interface AppOptions {
   service: RenderService;
+  signIn: SignIn;
   /** Left out if nothing is for sale. */
   payments?: Payments;
   /** Tells callers apart for the limits. */
@@ -92,7 +95,7 @@ const routes = {
   deleteAccount: createRoute({
     method: 'delete',
     path: '/v1/account',
-    summary: 'Delete all your files and videos, and the key',
+    summary: 'Delete all your files and videos, the key and every way to sign in',
     description: 'Cannot be undone. Credits that are left are lost',
     security,
     responses: { 204: { description: 'Deleted' }, ...errors },
@@ -181,7 +184,8 @@ const routes = {
   }),
 };
 
-export function createApp({ service, payments, clientIp, log, requestsPerMinute }: AppOptions) {
+export function createApp(options: AppOptions) {
+  const { service, signIn, payments, clientIp, log, requestsPerMinute } = options;
   const countRequest = requestLimit(requestsPerMinute ?? REQUESTS_PER_MINUTE);
   const app = new OpenAPIHono<Env>({
     defaultHook: (result) => {
@@ -242,8 +246,18 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     c.json({ error: { code: 'not_found', message: 'No such page. See /openapi.json' } }, 404),
   );
 
+  const cookie = sessionCookie(signIn);
   const authenticate = createMiddleware<Env>(async (c, next) => {
-    const key = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+    const authorization = c.req.header('authorization');
+    const key = /^Bearer (\S+)$/i.exec(authorization ?? '')?.[1];
+    // The website has a cookie instead. Agents use /mcp, and they have a key.
+    const token = authorization || c.req.path === '/mcp' ? undefined : cookie.get(c);
+    const visitor = signIn.account(token);
+    if (visitor) {
+      checkOrigin(c, signIn);
+      c.set('account', visitor);
+      return next();
+    }
     if (!key) {
       const message = 'Send your API key as "Authorization: Bearer <key>"';
       throw new ServiceError('unauthorized', message);
@@ -279,6 +293,7 @@ export function createApp({ service, payments, clientIp, log, requestsPerMinute 
     idempotencyKey: c.req.header('idempotency-key'),
   });
 
+  addSessionRoutes(app, { service, signIn, clientIp });
   app.openapi(routes.offer, (c) => c.json(toOffer(service, clientIp(c)), 200));
   app.openapi(routes.createAccount, (c) => {
     const { account, apiKey } = service.createAccount(clientIp(c));
