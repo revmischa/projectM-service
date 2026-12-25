@@ -6,10 +6,24 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { ServiceError } from '../service/errors.ts';
-import type { Storage } from './storage.ts';
+import { type Storage, VIDEOS_KEEP_FREE_BYTES } from './storage.ts';
 
 /** Uploads are refused below this, so that rendering and the database keep working. */
 const KEEP_FREE_BYTES = 5e9;
+
+const noRoom = () =>
+  new ServiceError('busy', 'We have no room for more files right now. Try again later');
+
+export interface LocalStorageOptions {
+  dir: string;
+  baseUrl: string;
+  secret: string;
+  keepFreeBytes?: number;
+  /** What the videos that are being made may still need. */
+  reservedBytes?: () => number;
+  /** Room on the disk that has `dir`. */
+  freeBytes?: () => Promise<number>;
+}
 
 const KEY = /^(uploads|videos)\/[\w-]+(\.mp4)?$/;
 
@@ -27,14 +41,24 @@ export class LocalStorage implements Storage {
   readonly #baseUrl: string;
   readonly #secret: string;
   readonly #keepFreeBytes: number;
+  readonly #reservedBytes: () => number;
+  readonly #freeBytes: () => Promise<number>;
   /** The most each upload in progress may still write. */
   readonly #receiving = new Map<string, number>();
 
-  constructor(options: { dir: string; baseUrl: string; secret: string; keepFreeBytes?: number }) {
+  constructor(options: LocalStorageOptions) {
     this.#dir = options.dir;
     this.#baseUrl = options.baseUrl;
     this.#secret = options.secret;
     this.#keepFreeBytes = options.keepFreeBytes ?? KEEP_FREE_BYTES;
+    this.#reservedBytes = options.reservedBytes ?? (() => 0);
+    this.#freeBytes =
+      options.freeBytes ??
+      (async () => {
+        await mkdir(this.#dir, { recursive: true });
+        const { bavail, bsize } = await statfs(this.#dir);
+        return bavail * bsize;
+      });
   }
 
   path(key: string): string {
@@ -94,11 +118,11 @@ export class LocalStorage implements Storage {
     const path = this.path(key);
     const partial = `${path}.${randomUUID()}.partial`;
     await mkdir(dirname(path), { recursive: true });
-    const { bavail, bsize } = await statfs(dirname(path));
-    const promised = [...this.#receiving.values()].reduce((sum, bytes) => sum + bytes, 0);
-    if (bavail * bsize - promised < this.#keepFreeBytes) {
-      throw new ServiceError('busy', 'We have no room for more files right now. Try again later');
-    }
+    // A video got its room before it was made, and nothing else may take that.
+    const fits = key.startsWith('videos/')
+      ? await this.hasRoom(0)
+      : (await this.#unpromised()) - this.#reservedBytes() >= this.#keepFreeBytes;
+    if (!fits) throw noRoom();
     let bytes = 0;
     const limit = new Transform({
       transform(chunk: Buffer, _encoding, done) {
@@ -112,8 +136,18 @@ export class LocalStorage implements Storage {
       await rename(partial, path);
     } catch (error) {
       await rm(partial, { force: true });
-      throw error;
+      throw (error as NodeJS.ErrnoException).code === 'ENOSPC' ? noRoom() : error;
     }
+  }
+
+  /** What is free without what the files that are arriving may still take. */
+  async #unpromised(): Promise<number> {
+    const promised = [...this.#receiving.values()].reduce((sum, bytes) => sum + bytes, 0);
+    return (await this.#freeBytes()) - promised;
+  }
+
+  async hasRoom(videoBytes: number): Promise<boolean> {
+    return (await this.#unpromised()) - videoBytes >= VIDEOS_KEEP_FREE_BYTES;
   }
 
   async exists(key: string): Promise<boolean> {

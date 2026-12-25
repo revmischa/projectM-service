@@ -14,8 +14,9 @@ import {
   type Job,
   LimitReachedError,
   type LocalQueue,
+  NoRoomError,
 } from '../service/queue.ts';
-import { PROTOCOL } from '../service/remote-queue.ts';
+import { NO_ROOM, PROTOCOL } from '../service/remote-queue.ts';
 import type { Store } from '../service/store.ts';
 import type { LocalStorage } from '../storage/local.ts';
 import { uploadKey, videoKey } from '../storage/storage.ts';
@@ -134,6 +135,7 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
       if (mine) current?.tries.add(tryId);
       return c.json({ mine });
     } catch (error) {
+      if (error instanceof NoRoomError) return c.json({ noRoom: true });
       if (!(error instanceof LimitReachedError)) throw error;
       return c.json({ limit: error.message });
     }
@@ -186,11 +188,16 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     }
     const body = c.req.raw.body as ReadableStream<Uint8Array>;
     const key = pendingKey(owned(c).id, c.req.query('owner') ?? '');
-    await storage.receive(key, body, size).catch((error: unknown) => {
-      if (!(error instanceof ServiceError) || error.code !== 'conflict') throw error;
+    try {
+      await storage.receive(key, body, size);
+    } catch (error) {
+      const code = error instanceof ServiceError ? error.code : undefined;
+      // It tries again for a while, and doesn't make the video again if that never helps.
+      if (code === 'busy') return c.text('No room for this video', NO_ROOM);
+      if (code !== 'conflict') throw error;
       // The connection broke, and we haven't noticed yet.
       throw new ServiceError('busy', 'Still receiving this video. Try again in a moment');
-    });
+    }
     // It may have lost the render in the meantime.
     owned(c);
     return c.body(null, 204);

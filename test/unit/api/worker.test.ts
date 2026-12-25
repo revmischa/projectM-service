@@ -9,6 +9,7 @@ import { createApp } from '../../../src/api/app.ts';
 import { listen } from '../../../src/api/listen.ts';
 import { RemoteWorker, workerRoutes } from '../../../src/api/worker.ts';
 import { RenderError } from '../../../src/render/render.ts';
+import { maxVideoBytes } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import { type Job, LocalQueue } from '../../../src/service/queue.ts';
 import { RemoteQueue } from '../../../src/service/remote-queue.ts';
@@ -21,6 +22,7 @@ let h: Awaited<ReturnType<typeof harness>>;
 let server: Server;
 let url: string;
 let worker: Worker;
+let workerDisk: { free: number };
 let remote: RemoteWorker;
 /** Stands in for a proxy or a bad connection. */
 let answer: (
@@ -48,6 +50,7 @@ async function start(limits: RenderLimits = {}) {
     (await answer(request, async () => app.fetch(request, env))) ?? app.fetch(request, env);
   server = await listen(between as typeof app.fetch, { port: 0, host: '127.0.0.1' });
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  workerDisk = { free: 1e12 };
   worker = workerWith({ url, token, presets: h.catalog.version });
 }
 
@@ -59,10 +62,15 @@ const renderMp4: typeof h.render = async (input) => {
   return result;
 };
 
-function workerWith(options: { url: string; token: string; presets: string }, recordTries = 1) {
+function workerWith(
+  options: { url: string; token: string; presets: string },
+  recordTries = 1,
+  render = renderMp4,
+) {
   return new Worker({
-    ...{ queue: new RemoteQueue(options), catalog: h.catalog, render: renderMp4, recordTries },
+    ...{ queue: new RemoteQueue(options), catalog: h.catalog, render, recordTries },
     ...{ presetPath: (path) => path, workDir: join(h.dir, 'far-away') },
+    freeBytes: async () => workerDisk.free,
     log: (message, details) => logged.push(`${message} ${JSON.stringify(details)}`),
   });
 }
@@ -172,6 +180,75 @@ describe('a worker on another machine', () => {
     expect(status(second)).toMatchObject({ status: 'failed', error: { code: 'internal' } });
   }, 20_000);
 
+  describe('when the disk of the service has little room', () => {
+    const needed = maxVideoBytes(PAID_SPEC, 90) + 1e9;
+    const refunded = async (id: string) => {
+      expect(status(id)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
+      expect(h.store.account(h.account.id)?.credits).toBe(100);
+      expect(await worker.runOnce()).toBe(false);
+    };
+
+    it('turns down a video that might not fit before rendering it, and asks once', async () => {
+      worker = workerWith({ url, token, presets: h.catalog.version }, 3);
+      const id = await ask(PAID_SPEC);
+      h.disk.free = needed - 1;
+      await worker.runOnce();
+      expect(h.rendered).toEqual([]);
+      expect(logged.some((line) => line.startsWith('could not write'))).toBe(false);
+      await refunded(id);
+      h.disk.free = 1e12;
+      const fits = await ask(PAID_SPEC);
+      h.disk.free = needed;
+      await worker.runOnce();
+      expect(status(fits).status).toBe('done');
+    });
+
+    it('keeps the room for the video while it is made', async () => {
+      await ask(PAID_SPEC);
+      let duringRender: unknown;
+      h.disk.free = 5e9 + maxVideoBytes(PAID_SPEC, 90);
+      worker = workerWith({ url, token, presets: h.catalog.version }, 1, async (input) => {
+        const result = await renderMp4(input);
+        duringRender = await h.upload().catch((error: unknown) => error);
+        return result;
+      });
+      await worker.runOnce();
+      expect(duringRender).toMatchObject({ code: 'busy' });
+      await h.upload();
+    });
+
+    it('waits with a finished video, and does not make it again if that never helps', async () => {
+      worker = workerWith({ url, token, presets: h.catalog.version }, 2);
+      h.renderer.before = () => {
+        h.disk.free = 0;
+      };
+      const id = await ask(PAID_SPEC);
+      answer = (request) => {
+        if (request.url.includes('/video') && logged.length > 0) h.disk.free = 1e12;
+        return undefined;
+      };
+      await worker.runOnce();
+      expect(status(id).status).toBe('done');
+
+      answer = () => undefined;
+      const second = await ask(PAID_SPEC);
+      h.store.addCredits(h.account.id, 3, 'the first', 1);
+      await worker.runOnce();
+      expect(h.rendered).toHaveLength(2);
+      await refunded(second);
+    });
+
+    it('hands out nothing while it is full, and goes on by itself', async () => {
+      const id = await ask();
+      h.disk.free = 0.9e9;
+      expect(await worker.runOnce()).toBe(false);
+      expect(status(id)).toMatchObject({ status: 'queued', attempts: 0 });
+      h.disk.free = 1e12;
+      await worker.runOnce();
+      expect(status(id).status).toBe('done');
+    });
+  });
+
   it('counts a try once when the answer to it got lost', async () => {
     await ask();
     let lost = 1;
@@ -201,7 +278,7 @@ describe('workerRoutes', () => {
     const upload = (owner: string) => send(`renders/${id}/upload?owner=${owner}`);
     expect((await upload('')).status).toBe(409);
     const { job } = (await (
-      await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 1 })
+      await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 2 })
     ).json()) as { job: object };
     expect(job).not.toHaveProperty('accountId');
     expect(await (await upload('worker-a')).text()).toBe('song');
@@ -227,7 +304,7 @@ describe('workerRoutes', () => {
     expect((await post('claim', { owner: 'x' })).status).toBe(400);
     expect((await send('claim', { method: 'POST', body: 'nonsense' })).status).toBe(400);
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 1 });
+    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 2 });
     const empty = await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT' });
     expect(empty.status).toBe(400);
   });
@@ -236,7 +313,7 @@ describe('workerRoutes', () => {
     await ask(PAID_SPEC);
     await ask(PAID_SPEC);
     const claim = async (owner: string) =>
-      (await post('claim', { owner, presets: h.catalog.version, protocol: 1 })).json();
+      (await post('claim', { owner, presets: h.catalog.version, protocol: 2 })).json();
     expect(await claim('worker-a')).toMatchObject({ job: { attempts: 1 } });
     expect(await claim('worker-b')).toEqual({ job: null, tookOver: false });
   });
@@ -245,7 +322,7 @@ describe('workerRoutes', () => {
     const id = await ask();
     const chosen = { presets: ['x'], durationSeconds: 1 };
     const claim = (owner: string) =>
-      post('claim', { owner, presets: h.catalog.version, protocol: 1 });
+      post('claim', { owner, presets: h.catalog.version, protocol: 2 });
     const video = (owner: string, body: string) =>
       send(`renders/${id}/video?owner=${owner}`, { method: 'PUT', body });
     await claim('worker-a');
@@ -286,7 +363,7 @@ describe('workerRoutes', () => {
 
   it('keeps the finished video when the database is locked for a moment', async () => {
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 1 });
+    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 2 });
     const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
     await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
     await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT', body: MP4 });
@@ -303,7 +380,7 @@ describe('workerRoutes', () => {
 
   it('keeps the finished video when the database cannot save', async () => {
     const id = await ask();
-    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 1 });
+    await post('claim', { owner: 'worker-a', presets: h.catalog.version, protocol: 2 });
     const chosen = { tryId: randomUUID(), presets: ['x'], durationSeconds: 1 };
     await post(`renders/${id}/tries`, { owner: 'worker-a', ...chosen });
     await send(`renders/${id}/video?owner=worker-a`, { method: 'PUT', body: MP4 });

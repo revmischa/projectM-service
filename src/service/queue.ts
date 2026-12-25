@@ -1,3 +1,4 @@
+import { maxVideoBytes } from '../render/spec.ts';
 import type { Storage } from '../storage/storage.ts';
 import { uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
@@ -26,7 +27,10 @@ export interface Queue {
   renew(id: string, owner: string): Promise<boolean>;
   /** Copies the song to a local file. */
   fetchUpload(job: Job, owner: string, path: string, signal: AbortSignal): Promise<void>;
-  /** Called before each time it is rendered. Throws a LimitReachedError if that is too often. */
+  /**
+   * Called before each time it is rendered. Throws a LimitReachedError if that is too often, and a
+   * NoRoomError if the video might not fit where it has to go.
+   */
   startTry(
     id: string,
     owner: string,
@@ -57,12 +61,25 @@ export class LimitReachedError extends Error {
   override name = 'LimitReachedError';
 }
 
+/** The disk of the worker or of the service has no room for this video. */
+export class NoRoomError extends Error {
+  override name = 'NoRoomError';
+}
+
+/** What the videos that are being made can take, each of them `copies` times. */
+export const reservedBytes = (store: Store, copies: number): number =>
+  store
+    .rendering()
+    .reduce((sum, { spec, seconds }) => sum + maxVideoBytes(spec, seconds) * copies, 0);
+
 export const FAILURES = {
   bad_audio: 'We could not find any audio in that file',
   audio_too_long: 'The audio is too long for this kind of video',
   bad_picture: 'These presets came out black, white or frozen. Try others',
   timeout: 'This took too long. Try another file, other presets or a lower quality',
   render_failed: 'Rendering failed. Bought credits were returned, please try again',
+  no_room:
+    'We have no room for a video of this size right now. Bought credits were returned. Try again later, or a lower quality',
   /** It came out badly, and our limits don't allow another try. */
   busy: "This came out black, white or frozen, and we can't try other presets now.",
   internal: 'Something went wrong on our side. Bought credits were returned, please try again',
@@ -103,7 +120,7 @@ export class LocalQueue implements Queue {
     for (const { id } of abandoned) this.#log('took over a render', { id });
     if (abandoned.length > 0) return { tookOver: true };
     // What waits stays in the queue until there is room for it again.
-    if (this.#budget.refusal(now)) return {};
+    if (this.#budget.refusal(now) || !(await this.#storage.hasRoom(0))) return {};
     return { job: this.#store.claimRender(owner, now + this.#leaseMs) };
   }
 
@@ -120,6 +137,11 @@ export class LocalQueue implements Queue {
     owner: string,
     chosen: { presets: string[]; durationSeconds: number },
   ) {
+    const render = this.#store.renderOf(id, owner);
+    if (!render) return false;
+    if (!(await this.#storage.hasRoom(maxVideoBytes(render.spec, chosen.durationSeconds)))) {
+      throw new NoRoomError('The service has no room for this video');
+    }
     return this.#store.transaction(() => {
       const now = this.#now();
       const refusal = this.#budget.refusal(now);

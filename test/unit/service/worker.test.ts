@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
 import { SandboxBrokenError } from '../../../src/render/sandbox.ts';
+import { maxVideoBytes } from '../../../src/render/spec.ts';
 import type { RenderLimits } from '../../../src/service/budget.ts';
 import { LocalQueue } from '../../../src/service/queue.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
@@ -37,6 +38,7 @@ function other(options: Partial<WorkerOptions>) {
       ...(options.leaseMs ? { leaseMs: options.leaseMs } : {}),
     }),
     ...{ catalog: h.catalog, render: h.render, now: () => h.clock.now },
+    freeBytes: async () => h.disk.free,
     ...{ presetPath: (path) => path, workDir: join(h.dir, 'work') },
     log: (message) => logged.push(message),
     ...options,
@@ -346,11 +348,9 @@ describe('a full disk', () => {
   });
 
   it('is noticed when a tool only says that it failed', async () => {
-    let free = 2e9;
     const { worker } = other({
-      freeBytes: async () => free,
       render: async () => {
-        free = 0;
+        h.disk.free = 0;
         throw new RenderError('render_failed', 'Renderer exited with 1');
       },
     });
@@ -360,6 +360,57 @@ describe('a full disk', () => {
     // Not even started while there is no room.
     await expect(worker.runOnce()).rejects.toThrow('The disk is full');
     expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
+  });
+
+  it('turns down a video that might not fit before rendering it', async () => {
+    const needed = maxVideoBytes(PAID_SPEC, h.renderer.durationSeconds) * 2 + 1e9;
+    const tooBig = await start(PAID_SPEC);
+    h.disk.free = needed - 1;
+    expect(await h.worker.runOnce()).toBe(true);
+    expect(h.rendered).toEqual([]);
+    expect(fresh(tooBig)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
+    expect(credits()).toBe(5);
+
+    for (const [spec, free] of [
+      [FREE_SPEC, needed - 1],
+      [PAID_SPEC, needed],
+    ] as const) {
+      h.disk.free = 1e12;
+      const fits = await start(spec);
+      h.disk.free = free;
+      await h.worker.runOnce();
+      expect(fresh(fits).status).toBe('done');
+    }
+  });
+
+  it.each([
+    [
+      'while rendering',
+      new RenderError('render_failed', 'Exited', { cause: 'No space left on device' }),
+    ],
+    ['while saving', noSpace()],
+  ])(
+    'gives up a video when the disk fills up %s, and returns the credits',
+    async (_when, error) => {
+      h.renderer.before = () => {
+        throw error;
+      };
+      const renderId = await start(PAID_SPEC);
+      await h.worker.runOnce().catch(() => {});
+      expect(await h.worker.runOnce()).toBe(false);
+      expect(h.rendered).toHaveLength(1);
+      expect(fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
+      expect(credits()).toBe(5);
+    },
+  );
+
+  it('is not what a tool says about a song', async () => {
+    h.renderer.beforeDecoding = () => {
+      throw new RenderError('bad_audio', 'no audio', { cause: 'No space left on device' });
+    };
+    const renderId = await start(PAID_SPEC);
+    expect(await h.worker.runOnce()).toBe(true);
+    expect(fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'bad_audio' } });
   });
 });
 

@@ -6,7 +6,7 @@ import type { RenderInput, RenderResult } from '../../../src/render/render.ts';
 import type { RenderSpec } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import type { OpenIdProvider } from '../../../src/service/openid.ts';
-import { LocalQueue } from '../../../src/service/queue.ts';
+import { LocalQueue, reservedBytes } from '../../../src/service/queue.ts';
 import { RenderService, type RenderServiceOptions } from '../../../src/service/service.ts';
 import { SignIn } from '../../../src/service/sign-in.ts';
 import { Store } from '../../../src/service/store.ts';
@@ -38,11 +38,12 @@ export async function harness(
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
   const store = new Store(join(dir, 'db.sqlite'));
+  /** Room on the disk that has everything. */
+  const disk = { free: 1e12 };
+  const freeBytes = async () => disk.free;
   const storage = new LocalStorage({
-    dir: join(dir, 'files'),
-    baseUrl,
-    secret: 's',
-    keepFreeBytes: 0,
+    ...{ dir: join(dir, 'files'), baseUrl, secret: 's', freeBytes },
+    reservedBytes: () => reservedBytes(store, 2),
   });
   const catalog = new PresetCatalog(presets);
   const budget = new RenderBudget(store, limits);
@@ -66,7 +67,7 @@ export async function harness(
   };
   const worker = new Worker({
     queue: new LocalQueue({ store, storage, budget, now }),
-    ...{ catalog, render, now },
+    ...{ catalog, render, now, freeBytes },
     presetPath: (path) => path,
     workDir: join(dir, 'work'),
     log: () => {},
@@ -85,7 +86,20 @@ export async function harness(
     await rm(dir, { recursive: true, force: true });
   };
   return {
-    ...{ dir, clock, store, storage, catalog, service, signIn, rendered, renderer, render, worker },
+    ...{
+      dir,
+      disk,
+      clock,
+      store,
+      storage,
+      catalog,
+      service,
+      signIn,
+      rendered,
+      renderer,
+      render,
+      worker,
+    },
     ...{ account, caller, upload, close },
   };
 }

@@ -352,6 +352,21 @@ describe('createRender', () => {
     await other();
   });
 
+  it('takes only so many videos a day from someone that it has no room for', async () => {
+    // Enough for a song, and for no video of 20 minutes.
+    h.disk.free = 6e9;
+    h.renderer.durationSeconds = 1200;
+    for (let i = 0; i < 10; i++) {
+      expect((await finished(PAID_SPEC)).error?.code).toBe('no_room');
+    }
+    expect(h.rendered).toEqual([]);
+    expect(credits()).toBe(5);
+    await expect(finished(PAID_SPEC)).rejects.toThrow(code('busy'));
+    h.clock.now += DAY + 1;
+    h.disk.free = 1e12;
+    expect((await finished(PAID_SPEC)).status).toBe('done');
+  });
+
   it('limits uploads per account and per IP address', () => {
     for (let i = 0; i < 30; i++) h.service.createUpload(h.caller);
     expect(() => h.service.createUpload(h.caller)).toThrow(code('rate_limited'));
