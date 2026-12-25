@@ -250,7 +250,7 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
 - **Textures** come from the texture pack and are in the same position.
 - **Preset names** include profanity and worse. Those are shown as "Untitled" and the start of the id,
   by the word list in `src/presets/names.ts`. The code behind the page can still have such words in it.
-- **Software.** projectM is LGPL and this repo is GPL. Running them as a service is fine. x264 is
+- **Software.** projectM is LGPL and this repo is AGPL. Running them as a service is fine. x264 is
   GPL. H.264 has a patent pool, whose terms for a paid service need checking.
 
 ## Phases
@@ -271,6 +271,7 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
 
 Made:
 
+- The name is Trackmelt, at trackmelt.com. Passkeys only work on one domain, so it stays.
 - The preset licensing risk is accepted.
 - Free credits in a preview first. Prices come after the benchmark.
 - AWS, in us-west-2. GPU functions on Lambda if they can render, otherwise Batch. Videos in R2, because
@@ -280,5 +281,4 @@ Open:
 
 1. How much the preview may cost a month.
 2. Prices, after the benchmark.
-3. Name and domain. Before people make passkeys, since those only work on one domain.
-4. A Stripe account, or another seller that handles sales tax. Not needed for the preview.
+3. A Stripe account, or another seller that handles sales tax. Not needed for the preview.

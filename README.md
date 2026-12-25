@@ -1,7 +1,7 @@
-# projectM service
+# Trackmelt
 
 Upload an audio file, get back a video of [projectM](https://github.com/projectM-visualizer/projectm)
-visualizing it.
+visualizing it. It will run at trackmelt.com, and isn't open yet.
 
 This is being rebuilt from scratch, see [the plan](docs/PLAN.md). The 2024 prototype (a Rust Lambda
 deployed with CDK) is in the git history.
