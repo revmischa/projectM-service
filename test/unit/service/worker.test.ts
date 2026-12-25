@@ -79,7 +79,7 @@ describe('Worker', () => {
         // Too soon after the one before.
         await onProgress?.({ seconds: seconds + 1, durationSeconds: 90, framePath });
         const progress = await h.service.progress(await fresh(renderId));
-        seen.push([progress, (await h.service.frame(h.account, renderId)).equals(jpeg)]);
+        seen.push([progress, (await h.service.frame(h.account, renderId)).jpeg.equals(jpeg)]);
       }
     };
     await h.worker.runOnce();
@@ -108,7 +108,8 @@ describe('Worker', () => {
       await h.worker.runOnce();
       return renderId;
     };
-    const shown = async (id: string) => String((await h.service.frame(h.account, id)).subarray(3));
+    const shown = async (id: string) =>
+      String((await h.service.frame(h.account, id)).jpeg.subarray(3));
 
     it('stays for as long as the video', async () => {
       const deleted = await make(jpeg('cover'));

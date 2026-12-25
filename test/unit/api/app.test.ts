@@ -114,6 +114,7 @@ describe('API', () => {
         headers: { authorization: `Bearer ${key}` },
       });
       expect(frame.headers.get('content-type')).toBe('image/jpeg');
+      expect(frame.headers.get('cache-control')).toBe('no-store');
       expect(Buffer.from(await frame.arrayBuffer())).toEqual(jpeg);
       const others = { authorization: `Bearer ${apiKey}` };
       expect((await app.request(body.frameUrl, { headers: others })).status).toBe(404);
@@ -124,6 +125,9 @@ describe('API', () => {
     expect(done).toMatchObject({ status: 'done', progress: null, secondsLeft: null });
     expect(done.frameUrl).toBe(`${path}/frame.jpg`);
     expect((await app.request(done.frameUrl)).status).toBe(401);
+    const headers = { authorization: `Bearer ${key}` };
+    const cover = await app.request(done.frameUrl, { headers });
+    expect(cover.headers.get('cache-control')).toBe('private, max-age=3600');
     await call('DELETE', path);
     expect((await call('GET', path)).body.frameUrl).toBeNull();
   });

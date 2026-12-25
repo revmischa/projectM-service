@@ -647,9 +647,23 @@ async function freshUrl(card, render) {
   throw new Error('This video has been deleted');
 }
 
+/** Someone can have many videos, and most of them are far down the page. */
+function loadWhenNear(video, cover) {
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some(({ isIntersecting }) => isIntersecting)) return;
+      observer.disconnect();
+      if (cover) video.poster = cover;
+      video.preload = 'metadata';
+    },
+    { rootMargin: '400px' },
+  );
+  observer.observe(video);
+}
+
 function finished(card, render) {
-  const video = el('video', { src: render.videoUrl, controls: true, preload: 'metadata' });
-  if (render.frameUrl) video.poster = render.frameUrl;
+  const video = el('video', { src: render.videoUrl, controls: true, preload: 'none' });
+  loadWhenNear(video, render.frameUrl);
   let renewedAt = 0;
   video.onerror = () => {
     // Or a video that is really broken would be loaded forever.
