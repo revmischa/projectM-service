@@ -413,7 +413,7 @@ describe('workerRoutes', () => {
     vi.spyOn(h.storage, 'hasRoom').mockReturnValueOnce(never);
     const claims = await Promise.all(
       ['worker-a', 'worker-b'].map((owner) =>
-        post('claim', { owner, presets: h.catalog.version, protocol: 2 }),
+        post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL }),
       ),
     );
     expect(claims.map(({ status }) => status).sort()).toEqual([200, 500]);
@@ -421,7 +421,7 @@ describe('workerRoutes', () => {
     expect(owners).toHaveLength(1);
     await ask(PAID_SPEC);
     answerLate(true);
-    await post('claim', { owner: 'worker-c', presets: h.catalog.version, protocol: 2 });
+    await post('claim', { owner: 'worker-c', presets: h.catalog.version, protocol: PROTOCOL });
     expect(h.store.activeOwners(h.clock.now)).toEqual(owners);
     expect(h.store.queuedRenders()).toBe(1);
   });
