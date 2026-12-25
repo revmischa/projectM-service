@@ -601,6 +601,7 @@ dialog p {
 #sample {
   display: block;
   width: 100%;
+  aspect-ratio: 16 / 9;
   margin: 0.75rem 0;
   background: #000;
 }
