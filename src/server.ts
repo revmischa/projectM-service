@@ -124,7 +124,7 @@ export async function startServer(
     '/',
     healthRoutes({ commit, store, ...(remoteWorker ? { remoteWorker } : { worker }) }),
   );
-  app.route('/', pageRoutes());
+  app.route('/', pageRoutes({ catalog, dataDir: config.dataDir }));
 
   const server = await listen(app.fetch, config);
   log('listening', { url: config.publicUrl, presets: catalog.size, commit });

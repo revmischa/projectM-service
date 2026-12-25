@@ -1,9 +1,10 @@
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline, Readable, Transform } from 'node:stream';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
+import { z } from 'zod';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { ServiceError } from '../service/errors.ts';
 import type { LocalStorage } from '../storage/local.ts';
@@ -156,9 +157,26 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
     });
 }
 
+const loopsSchema = z.array(z.object({ id: z.string(), name: z.string() }));
+
 /** The website. */
-export function pageRoutes() {
-  return new Hono().get('/*', serveStatic({ root: join(import.meta.dirname, '../../public') }));
+export function pageRoutes(options: { catalog?: PresetCatalog; dataDir?: string } = {}) {
+  const { catalog, dataDir } = options;
+  const app = new Hono();
+  // Loops of our own in `<dataDir>/backdrop` take the place of the few in the repository.
+  if (catalog && dataDir) {
+    app.get('/backdrop/index.json', async (c, next) => {
+      const text = await readFile(join(dataDir, 'backdrop/index.json'), 'utf8').catch(() => null);
+      if (text === null) return next();
+      const loops = loopsSchema.parse(JSON.parse(text)).filter(({ id }) => catalog.get(id));
+      return loops.length > 0 ? c.json(loops) : next();
+    });
+    const files = serveStatic({ root: dataDir });
+    app.get('/backdrop/:name{\\w+\\.(jpg|mp4|milk)}', (c, next) =>
+      catalog.get(c.req.param('name').split('.')[0] ?? '') ? files(c, next) : next(),
+    );
+  }
+  return app.get('/*', serveStatic({ root: join(import.meta.dirname, '../../public') }));
 }
 
 /** What belongs to a preset: a picture, and the equations and shaders it is made of. */

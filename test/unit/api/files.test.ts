@@ -1,9 +1,10 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { expect, it } from 'vitest';
-import { fileRoutes } from '../../../src/api/files.ts';
+import { fileRoutes, pageRoutes } from '../../../src/api/files.ts';
+import { PresetCatalog } from '../../../src/presets/catalog.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
 
 // An error that nobody handles fails the whole test run, as it would stop the service.
@@ -28,4 +29,27 @@ it('does not mind when a download is given up', async () => {
   const whole = await (await app.request('/samples/a.mp4')).arrayBuffer();
   expect(whole.byteLength).toBe(5000 * 1024);
   await rm(dir, { recursive: true });
+});
+
+it('shows loops of our own instead of those in the repository, without removed presets', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'files-test-'));
+  const catalog = new PresetCatalog([{ id: 'kept', name: 'Kept', path: 'a.milk', category: 'A' }]);
+  const app = pageRoutes({ catalog, dataDir });
+  const list = async () => (await app.request('/backdrop/index.json')).json();
+  const ours = await list();
+  expect(ours).toHaveLength(4);
+
+  const folder = join(dataDir, 'backdrop');
+  await mkdir(folder);
+  const write = (ids: string[]) =>
+    writeFile(join(folder, 'index.json'), JSON.stringify(ids.map((id) => ({ id, name: id }))));
+  await write(['kept', 'gone']);
+  await writeFile(join(folder, 'kept.jpg'), 'a picture');
+  expect(await list()).toEqual([{ id: 'kept', name: 'kept' }]);
+  expect(await (await app.request('/backdrop/kept.jpg')).text()).toBe('a picture');
+  await writeFile(join(folder, 'gone.jpg'), 'a picture');
+  expect((await app.request('/backdrop/gone.jpg')).status).toBe(404);
+  await write(['gone']);
+  expect(await list()).toEqual(ours);
+  await rm(dataDir, { recursive: true });
 });

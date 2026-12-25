@@ -10,7 +10,7 @@ const loops = [loop, example];
 const canvas = $('stage-video');
 const code = $('stage-code');
 
-const EACH_MS = 40_000;
+const EACH_MS = 30_000;
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 let backdrops = [];
@@ -153,4 +153,9 @@ setInterval(() => {
 
 drawControls();
 backdrops = await fetch('/backdrop/index.json').then((response) => response.json());
+// Another order each time, or most people would only ever see the first few.
+for (let i = backdrops.length - 1; i > 0; i--) {
+  const other = Math.floor(Math.random() * (i + 1));
+  [backdrops[i], backdrops[other]] = [backdrops[other], backdrops[i]];
+}
 showLoop();
