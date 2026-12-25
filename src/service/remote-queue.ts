@@ -81,6 +81,8 @@ export class RemoteQueue implements Queue {
   readonly #tries = new WeakMap<object, string>();
   /** The video that is on its way, and the parts that are there. */
   #sending: Sending | undefined;
+  /** How often the video of this render was started over. */
+  #restarts = 0;
   #isBusy = false;
 
   constructor(options: RemoteQueueOptions) {
@@ -97,6 +99,7 @@ export class RemoteQueue implements Queue {
 
   async claim(owner: string) {
     this.#sending = undefined;
+    this.#restarts = 0;
     const { presets, url, filesOrigin: files } = this.#options;
     const body = { owner, presets, protocol: PROTOCOL, service: new URL(url).origin, files };
     const { job, tookOver, isBusy = false } = await this.#post('claim', body, claimedSchema);
@@ -187,10 +190,14 @@ export class RemoteQueue implements Queue {
     this.#sending = undefined;
   }
 
-  /** The next try sends all of it again. */
-  #startOver(): UnreachableError {
+  /** The next try sends all of it again. Not often, since a video can have many GB. */
+  #startOver(): Error {
     this.#sending = undefined;
-    return new UnreachableError('The parts of the video that were sent are gone');
+    const message = 'The parts of the video that were sent are gone';
+    if (this.#restarts >= MAX_RESTARTS)
+      return new RefusedError(`${message}, and not for the first time`);
+    this.#restarts++;
+    return new UnreachableError(message);
   }
 
   #isOurs(link: string): boolean {
@@ -280,6 +287,9 @@ export class RemoteQueue implements Queue {
     }
   }
 }
+
+/** How often a video is sent again from the start, after its parts were lost. */
+const MAX_RESTARTS = 2;
 
 interface Sending {
   render: string;
