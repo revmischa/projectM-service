@@ -79,9 +79,19 @@ body {
 }
 
 nav {
-  justify-self: end;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  justify-self: stretch;
   min-height: 2.5rem;
+}
+
+.brand {
   background: var(--back);
+  padding: 0.35rem 0.75rem;
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
 }
 
 h1 {
@@ -380,6 +390,10 @@ button.quiet {
   background: none;
   color: inherit;
   font-weight: 400;
+}
+
+nav button.quiet {
+  background: var(--back);
 }
 
 button.quiet:hover {
