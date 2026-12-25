@@ -38,9 +38,9 @@ changes only that function, takes seconds, and needs no emptying of the cache. `
 The functions in `infra/edge/` run in CloudFront's own JavaScript, which has no destructuring, spreading or `for … of`. A
 test refuses what isn't on [the list](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/functions-javascript-runtime-20.html).
 
-A deploy that stops halfway can be repeated. On `prod`, everything stops if trackmelt.com or its www has an A, AAAA or CNAME
-record that doesn't lead to this site. `prod` can't be deleted: Alchemy refuses any plan that would delete or replace a part
-of it.
+A deploy that stops halfway can be repeated. If it was killed, Alchemy keeps the stage locked for another minute. On `prod`,
+everything stops if trackmelt.com or its www has an A, AAAA or CNAME record that doesn't lead to this site. `prod` can't be
+deleted: Alchemy refuses any plan that would delete or replace a part of it.
 
 ## Withdrawing a loop or a sample
 
