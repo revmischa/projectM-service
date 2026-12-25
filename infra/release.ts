@@ -73,6 +73,9 @@ export function createRelease(parts: Omit<Release, 'id'>): Release {
   return releaseSchema.parse({ id: sha256(text).slice(0, HASH_LENGTH), ...parts });
 }
 
+/** What the folders of all releases are in. */
+export const FOLDERS = ['page', 'lists', 'backdrop', 'presets', 'samples'] as const;
+
 /** Where the files of a release are in the bucket. */
 export function foldersOf({ page, lists, backdrop, presets, samples }: Release): string[] {
   return [
@@ -97,11 +100,11 @@ export function withPageOf({ index, files, page }: Release, media: Release): Rel
 }
 
 /**
- * Folders of loops and samples that this release doesn't show, given all files in the bucket. The
- * pages stay, to go back to.
+ * Folders of loops and samples that none of these releases shows, given all files in the bucket.
+ * The pages stay, to go back to.
  */
-export function outdatedFolders(keys: string[], release: Release): string[] {
-  const current = new Set(foldersOf(release));
+export function outdatedFolders(keys: string[], releases: Release[]): string[] {
+  const current = new Set(releases.flatMap(foldersOf));
   const folders = keys.flatMap(
     (key) => /^((?:lists|backdrop|presets|samples\/[\w-]+)\/[0-9a-f]{12})/.exec(key)?.[1] ?? [],
   );
