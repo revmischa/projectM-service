@@ -33,6 +33,8 @@ import { tierFor } from './tiers.ts';
 const PICTURE_TRIES = 3;
 /** Time for everything between two sandbox commands, or between two looks at the queue. */
 const SLACK_MS = 2 * 60_000;
+/** An idle worker wouldn't notice that Docker has stopped. */
+const CHECK_AGAIN_MS = 5 * 60_000;
 /** How often to try writing something down while the queue doesn't answer, waiting longer each time. */
 const RECORD_TRIES = 5;
 /** How often to say how far it is. */
@@ -88,6 +90,9 @@ export class Worker {
   readonly #leaseMs: number;
   /** When it should have made progress by. In the past until the first look at the queue. */
   #deadline = Number.NEGATIVE_INFINITY;
+  /** Whether it got as far as asking for work the last time. */
+  #canWork = false;
+  #checkedAt = Number.NEGATIVE_INFINITY;
   /** Whether the current render was started. That takes long, so a full disk is no reason to do it again. */
   #started = false;
   /** Files or containers of a dead worker may be around, or of this one after Docker failed. */
@@ -102,6 +107,14 @@ export class Worker {
   /** False if it is stuck, or if nothing has worked for a while, or yet. */
   healthy(): boolean {
     return this.#now() <= this.#deadline;
+  }
+
+  /**
+   * False from when something goes wrong here, until it is ready for work again. Unlike `healthy`, it doesn't
+   * mind how long something takes, such as sending a large video.
+   */
+  canWork(): boolean {
+    return this.#canWork;
   }
 
   #allow(ms: number): void {
@@ -122,12 +135,16 @@ export class Worker {
     while (!stopping.aborted) {
       let worked = false;
       try {
-        if (failed) await this.#options.checkSandbox?.();
+        if (failed || this.#now() - this.#checkedAt >= CHECK_AGAIN_MS) {
+          await this.#options.checkSandbox?.();
+          this.#checkedAt = this.#now();
+        }
         worked = await this.runOnce(stopping);
         failed = false;
         this.#allow(0);
       } catch (error) {
         failed = true;
+        this.#canWork = false;
         this.#options.log('worker failed, trying again', { level: 'error', ...describe(error) });
       }
       if (worked) continue;
@@ -154,6 +171,7 @@ export class Worker {
       ({ job: render, tookOver } = await queue.claim(this.#owner));
       if (tookOver) this.#leftovers = true;
     }
+    this.#canWork = true;
     if (!render) return false;
     const lost = new AbortController();
     const renewing = setInterval(async () => {

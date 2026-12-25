@@ -606,6 +606,32 @@ describe('when Docker fails', () => {
   });
 });
 
+it('notices that Docker has stopped while there is nothing to do', {
+  timeout: 20_000,
+}, async () => {
+  let works = true;
+  let checks = 0;
+  const { worker } = other({
+    checkSandbox: async () => {
+      checks++;
+      if (!works) throw new Error('no Docker');
+    },
+  });
+  const stop = new AbortController();
+  const running = worker.run(stop.signal, 1);
+  await expect.poll(() => worker.canWork()).toBe(true);
+  works = false;
+  await new Promise((done) => setTimeout(done, 50));
+  expect(worker.canWork()).toBe(true);
+  expect(checks).toBe(1);
+  h.clock.now += 5 * 60_000;
+  await expect.poll(() => worker.canWork()).toBe(false);
+  works = true;
+  await expect.poll(() => worker.canWork()).toBe(true);
+  stop.abort();
+  await running;
+});
+
 describe('a full disk', () => {
   /** The machine may be busy. */
   const patient = { timeout: 8000 };
@@ -643,6 +669,19 @@ describe('a full disk', () => {
     await expect.poll(() => worker.healthy(), patient).toBe(true);
     stop.abort();
     await running;
+  });
+
+  it('keeps it from working, until there is room', async () => {
+    let free = 0;
+    const { worker } = other({ freeBytes: async () => free });
+    const seen: boolean[] = [];
+    expect(worker.canWork()).toBe(false);
+    await expect(worker.runOnce()).rejects.toThrow('full');
+    seen.push(worker.canWork());
+    free = Number.POSITIVE_INFINITY;
+    await worker.runOnce();
+    seen.push(worker.canWork());
+    expect(seen).toEqual([false, true]);
   });
 
   it('is noticed when a tool only says that it failed', async () => {
