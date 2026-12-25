@@ -67,7 +67,8 @@ export async function harness(
   const catalog = new PresetCatalog(presets);
   const budget = new RenderBudget(store, limits);
   const service = new RenderService({ store, storage, catalog, budget, now, ...serviceOptions });
-  const signIn = new SignIn({ store, service, google, publicUrl: baseUrl, now });
+  const { log = () => {} } = serviceOptions;
+  const signIn = new SignIn({ store, service, google, publicUrl: baseUrl, now, log });
 
   const rendered: { presets: string[]; input: RenderInput }[] = [];
   const renderer = {
@@ -77,22 +78,25 @@ export async function harness(
     beforeDecoding: (): void | Promise<void> => {},
     /** Throw to fail a render. */
     before: (_attempt: number): void => {},
+    /** Can say how far it is. */
+    during: (_input: RenderInput): void | Promise<void> => {},
   };
   const render = async (input: RenderInput): Promise<RenderResult> => {
     const { durationSeconds } = renderer;
     await renderer.beforeDecoding();
     rendered.push({ presets: await input.choosePresets(durationSeconds), input });
     renderer.before(rendered.length);
+    await renderer.during(input);
     await writeFile(input.outputPath, `video of ${await readFile(input.audioPath, 'utf8')}`);
     if (renderer.videoBytes) await truncate(input.outputPath, renderer.videoBytes);
     return { durationSeconds, renderSeconds: 1 };
   };
   const worker = new Worker({
-    queue: new LocalQueue({ store, storage, copies, budget, now }),
+    queue: new LocalQueue({ store, storage, copies, budget, now, log }),
     ...{ catalog, render, now, freeBytes },
     presetPath: (path) => path,
     workDir,
-    log: () => {},
+    log,
   });
 
   const { account } = await service.createAccount('192.0.2.1');

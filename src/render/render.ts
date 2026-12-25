@@ -1,6 +1,6 @@
-import { copyFile, lstat, mkdir, mkdtemp, rename } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readdir, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { normalizeArgv, probeArgv, renderArgv, thumbnailArgv } from './pipeline.ts';
+import { FRAME_SECONDS, normalizeArgv, probeArgv, renderArgv, thumbnailArgv } from './pipeline.ts';
 import { removeTree } from './remove.ts';
 import { type Mount, type Sandbox, SandboxLimitError, SandboxTimeoutError } from './sandbox.ts';
 import { type RenderSpec, SPEC_DEFAULTS, videoFormat } from './spec.ts';
@@ -35,6 +35,16 @@ export interface RenderInput {
   outputPath: string;
   spec: RenderSpec;
   maxDurationSeconds: number;
+  /** Called about once a second when there is something new. */
+  onProgress?: (progress: RenderProgress) => void;
+}
+
+export interface RenderProgress {
+  /** How much of the video there is. */
+  seconds: number;
+  durationSeconds: number;
+  /** A JPEG of about how far it is. Gone a few seconds later. It isn't checked in any way. */
+  framePath: string;
 }
 
 export interface RenderResult {
@@ -43,6 +53,7 @@ export interface RenderResult {
 }
 
 const PREPARE_TIMEOUT_MS = 120_000;
+const PROGRESS_MS = 1000;
 
 export async function renderVideo(sandbox: Sandbox, input: RenderInput): Promise<RenderResult> {
   // Next to the output, so the finished file can be moved into place atomically.
@@ -60,6 +71,7 @@ export async function renderVideo(sandbox: Sandbox, input: RenderInput): Promise
       presets,
       presetCount: presetPaths.length,
       durationSeconds,
+      onProgress: input.onProgress,
     });
     const renderSeconds = (performance.now() - started) / 1000;
 
@@ -126,15 +138,18 @@ interface Prepared {
   presets: string;
   presetCount: number;
   durationSeconds: number;
+  onProgress: RenderInput['onProgress'];
 }
 
 async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
   const dir = join(files.work, 'video');
-  await mkdir(dir);
+  const frames = join(files.work, 'frames');
+  await Promise.all([mkdir(dir), mkdir(frames)]);
   const argv = renderArgv({
     audio: '/in/audio.wav',
     presetDir: '/in/presets',
     output: '/out/video.mp4',
+    frameDir: '/frames',
     format: videoFormat(spec),
     presetSeconds: files.presetCount > 1 ? spec.presetSeconds : 0,
     reaction: spec.reaction ?? SPEC_DEFAULTS.reaction,
@@ -145,9 +160,11 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
     { host: files.wav, container: '/in/audio.wav' },
     { host: files.presets, container: '/in/presets' },
     { host: dir, container: '/out', writable: true },
+    { host: frames, container: '/frames', writable: true },
   ];
   const timeoutMs = renderTimeoutMs(spec, files.durationSeconds, sandbox.gpu);
-  const result = await sandbox.run({ argv, mounts, timeoutMs, gpu: true });
+  const stopWatching = watchFrames(frames, files);
+  const result = await sandbox.run({ argv, mounts, timeoutMs, gpu: true }).finally(stopWatching);
   if (result.exitCode !== 0) {
     throw new RenderError('render_failed', `Renderer exited with ${result.exitCode}`, {
       cause: result.stderr,
@@ -156,6 +173,26 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
   const video = join(dir, 'video.mp4');
   if (!(await isPlainFile(video))) throw new RenderError('render_failed', 'There is no video');
   return video;
+}
+
+/** Reports each new frame. Returns what stops it. */
+function watchFrames(dir: string, { durationSeconds, onProgress }: Prepared): () => void {
+  if (!onProgress) return () => {};
+  let last = 0;
+  const timer = setInterval(async () => {
+    const names = await readdir(dir).catch(() => []);
+    const numbers = names
+      .filter((name) => /^\d{5}\.jpg$/.test(name))
+      .map((name) => parseInt(name, 10));
+    // The latest may not be written to the end yet.
+    const number = numbers.sort((a, b) => a - b).at(-2) ?? 0;
+    const framePath = join(dir, `${String(number).padStart(5, '0')}.jpg`);
+    const seconds = Math.min(number * FRAME_SECONDS, durationSeconds);
+    if (seconds <= last || !(await isPlainFile(framePath))) return;
+    last = seconds;
+    onProgress({ seconds, durationSeconds, framePath });
+  }, PROGRESS_MS);
+  return () => clearInterval(timer);
 }
 
 /**

@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, statfs } from 'node:fs/promises';
+import { constants, mkdir, open, readdir, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import type { Log } from '../log.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { removeTree } from '../render/remove.ts';
-import { RenderError, type RenderInput, type RenderResult } from '../render/render.ts';
+import {
+  RenderError,
+  type RenderInput,
+  type RenderProgress,
+  type RenderResult,
+} from '../render/render.ts';
 import { SandboxBrokenError, type SandboxJob } from '../render/sandbox.ts';
 import { maxVideoBytes, presetCount } from '../render/spec.ts';
 import { VIDEOS_KEEP_FREE_BYTES } from '../storage/storage.ts';
+import { MAX_FRAME_CHARS } from './progress.ts';
 import {
   type FailureCode,
   type Job,
@@ -28,6 +35,8 @@ const PICTURE_TRIES = 3;
 const SLACK_MS = 2 * 60_000;
 /** How often to try writing something down while the queue doesn't answer, waiting longer each time. */
 const RECORD_TRIES = 5;
+/** How often to say how far it is. */
+const REPORT_MS = 5000;
 
 export interface WorkerOptions {
   queue: Queue;
@@ -44,8 +53,9 @@ export interface WorkerOptions {
   freeBytes?: () => Promise<number>;
   leaseMs?: number;
   slackMs?: number;
+  reportMs?: number;
   recordTries?: number;
-  log: (message: string, details: Record<string, unknown>) => void;
+  log: Log;
   now?: () => number;
 }
 
@@ -57,6 +67,13 @@ class NoMoreTriesError extends Error {
 class DiskFullError extends Error {
   override name = 'DiskFullError';
 }
+
+interface StepTimes {
+  fetchSeconds: number;
+  workSeconds: number;
+  storeSeconds: number;
+}
+const seconds = (from: number, to: number) => Math.round((to - from) / 100) / 10;
 
 /**
  * Takes renders off the queue one at a time. While it has one, it keeps renewing a
@@ -103,7 +120,7 @@ export class Worker {
         this.#allow(0);
       } catch (error) {
         failed = true;
-        this.#options.log('worker failed, trying again', describe(error));
+        this.#options.log('worker failed, trying again', { level: 'error', ...describe(error) });
       }
       if (worked) continue;
       await sleep(failed ? pollMs * 10 : pollMs, undefined, { signal: stopping }).catch(() => {});
@@ -179,7 +196,7 @@ export class Worker {
         log('render put back', { id });
         record = () => queue.requeue(id, this.#owner, { countAttempt: false });
       } else if (noRoom) {
-        log('render failed', { id, code: 'no_room', ...describe(error) });
+        log('render failed', { level: 'error', id, code: 'no_room', ...describe(error) });
         record = () => queue.fail(id, this.#owner, 'no_room');
       } else if (isFull || waits) {
         log('render put back', { id, ...describe(error) });
@@ -189,7 +206,8 @@ export class Worker {
         record = () => queue.requeue(id, this.#owner, { countAttempt: true });
       } else {
         const code = failureCode(error);
-        log('render failed', { id, code, ...describe(error) });
+        const level = OURS.has(code) ? 'error' : 'info';
+        log('render failed', { level, id, code, ...describe(error) });
         record = () => queue.fail(id, this.#owner, code);
       }
     }
@@ -242,25 +260,35 @@ export class Worker {
     this.#leftovers = false;
   }
 
-  async #render(render: Job, signal: AbortSignal): Promise<RenderResult> {
+  async #render(render: Job, signal: AbortSignal): Promise<RenderResult & StepTimes> {
     const { queue, workDir } = this.#options;
     const work = join(workDir, this.#owner);
     await mkdir(work, { recursive: true });
     try {
       const audioPath = join(work, 'upload');
       const outputPath = join(work, 'video.mp4');
+      const started = performance.now();
       await this.#record(() => queue.fetchUpload(render, this.#owner, audioPath, signal), {
         signal,
       });
+      const fetched = performance.now();
       const job = { owner: this.#owner, signal, allow: (ms: number) => this.#allow(ms) };
       const result = await this.#renderWithRetries(render, { audioPath, outputPath }, job);
+      const rendered = performance.now();
       if (!(await this.#record(() => queue.renew(render.id, this.#owner), { signal })))
         throw new Error('Lost the lease');
       await this.#record(() => queue.storeVideo(render.id, this.#owner, outputPath, signal), {
         signal,
         waitForRoom: true,
       });
-      return result;
+      const stored = performance.now();
+      return {
+        ...result,
+        fetchSeconds: seconds(started, fetched),
+        // With all tries, and the checks before and after.
+        workSeconds: seconds(fetched, rendered),
+        storeSeconds: seconds(rendered, stored),
+      };
     } catch (error) {
       // A container may still be running. Then the folder stays, for `#removeLeftovers`.
       this.#leftovers = error instanceof SandboxBrokenError;
@@ -270,6 +298,21 @@ export class Worker {
     }
   }
 
+  /** Passes on how far it is, but not all the time. It's no problem if that fails. */
+  #reporter(id: string) {
+    const { queue, log, reportMs = REPORT_MS } = this.#options;
+    let next = Number.NEGATIVE_INFINITY;
+    return async ({ seconds, framePath }: RenderProgress) => {
+      if (this.#now() < next) return;
+      next = this.#now() + reportMs;
+      try {
+        await queue.renew(id, this.#owner, { seconds, frame: await readFrame(framePath) });
+      } catch (error) {
+        log('could not say how far a render is', { id, ...describe(error) });
+      }
+    };
+  }
+
   async #renderWithRetries(
     render: Job,
     files: { audioPath: string; outputPath: string },
@@ -277,6 +320,7 @@ export class Worker {
   ): Promise<RenderResult> {
     const { catalog, queue } = this.#options;
     const { spec, selection } = render;
+    const onProgress = this.#reporter(render.id);
     let previous: string[] | null = null;
 
     for (let attempt = 1; ; attempt++) {
@@ -304,7 +348,7 @@ export class Worker {
       try {
         const { maxDurationSeconds } = tierFor(render.credits);
         return await this.#options.render(
-          { ...files, spec, choosePresets, maxDurationSeconds },
+          { ...files, spec, choosePresets, maxDurationSeconds, onProgress },
           job,
         );
       } catch (error) {
@@ -316,6 +360,26 @@ export class Worker {
     }
   }
 }
+
+/** The picture for people to look at, unless it is gone already or isn't one. */
+async function readFrame(path: string): Promise<string | undefined> {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+  // The renderer can still change what is there, so everything goes by what was opened.
+  const file = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK).catch(() => undefined);
+  if (!file) return undefined;
+  try {
+    const stats = await file.stat();
+    if (!stats.isFile() || stats.size > MAX_FRAME_CHARS * 0.75) return undefined;
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(stats.size), 0, stats.size, 0);
+    const bytes = buffer.subarray(0, bytesRead);
+    return bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? bytes.toString('base64') : undefined;
+  } finally {
+    await file.close();
+  }
+}
+
+/** What a song or preset can't be blamed for. */
+const OURS = new Set<FailureCode>(['internal', 'render_failed', 'timeout']);
 
 function describe(error: unknown): Record<string, unknown> {
   return { error: String(error), cause: String((error as Error).cause ?? '') };

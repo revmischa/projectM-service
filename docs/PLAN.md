@@ -95,13 +95,21 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **The worker** asks for work every 5 seconds today, which alone is half of the million requests, and a transaction each time.
   With nothing to do it will ask every 30 seconds, about 86,000 times a month. What that costs in DSQL has to be measured
   before relying on the free part.
+- **A real cluster** before anyone uses it: the tests of races run on it, since conflicts only show at the end of a transaction there
+  and nobody waits for a lock. 20 tries may be too few for what all renders share. Backing up and restoring too. What it costs to
+  save a picture of each video every five seconds also gets measured. If it's too much, the pictures go to S3.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
+- **Limits on downloads** need another way before step 4. The server counts what it sends, and it won't see what CloudFront gets from
+  S3. Nothing extra is charged, but one person could use up the 100 GB. For example, a link for each download that
+  the server counts when it gives it out.
 - **Downloads** go through CloudFront, never straight from S3, where a GB costs $0.09 after the first 100 GB a
   month. Only the worker reads songs there directly, a few MB each.
 - **To try early** on the test stage: a request with a key, one with a body, a webhook from Stripe, an MCP call, and one
   straight to the function, which has to fail.
 
 ### Logs and costs
+
+The service writes [its log](OPERATIONS.md#logs) already. Sending the worker's along, alerts and costs come next.
 
 - **What is logged**: one JSON line for each thing that happens. Renders (queued, started, finished, failed and why, with how long
   each step took), sign-ins, credits, purchases, webhooks, deletions, the worker's comings and goings, refused requests by
@@ -373,6 +381,11 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
    - Prices, from what renders cost and how long they take. The benchmark has short clips, so whole songs in each quality first.
    - One simple way to pay at first: Stripe's own checkout page, since the code for it is there. PayPal would need code of
      its own for payments, refunds and disputes. First Stripe's test mode: a purchase, a refund, a dispute and a webhook that comes twice.
+   - Sales tax: with Stripe's [Managed Payments](https://docs.stripe.com/payments/managed-payments), Stripe is the seller. It
+     registers, files and pays the tax, and handles disputes. It only takes certain digital products, made without a
+     person. To ask Stripe: whether credits for rendering videos count, and what it costs. It needs a price that was made in the
+     dashboard, with a tax code, where the code now names the amount itself. Stripe's customers can then also ask Stripe for a refund, for up to 60 days,
+     so credits that were used have to be dealt with.
    - Before any money is taken: terms that make uploaders responsible for their music, refund rules, a privacy page, a
      takedown address with a registered agent, sales tax, and the checks and the warning for flashes.
    - A lawyer's look at the terms, the presets and the patents on H.264 and HEVC. Until then, consider offering only presets

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import type { Log } from '../log.ts';
 import { folderSize } from '../render/size.ts';
 import { maxVideoBytes } from '../render/spec.ts';
 import type { Storage } from '../storage/storage.ts';
 import { uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
+import type { Progress } from './progress.ts';
 import { lockOf, type Render, type RenderFailure, type Store } from './store.ts';
 import { tierFor } from './tiers.ts';
 
@@ -29,8 +31,8 @@ export interface Queue {
    * have left files and containers. Then there is no job yet, so that those can go first.
    */
   claim(owner: string): Promise<{ job?: Job | undefined; tookOver?: boolean }>;
-  /** Has to be called more often than once per lease. */
-  renew(id: string, owner: string): Promise<boolean>;
+  /** Has to be called more often than once per lease. Can say how far it is. */
+  renew(id: string, owner: string, progress?: Progress): Promise<boolean>;
   /** Copies the song to a local file. */
   fetchUpload(job: Job, owner: string, path: string, signal: AbortSignal): Promise<void>;
   /**
@@ -121,7 +123,7 @@ export interface LocalQueueOptions {
   budget?: RenderBudget;
   leaseMs?: number;
   diskMs?: number;
-  log?: (message: string, details: Record<string, unknown>) => void;
+  log?: Log;
   now?: () => number;
 }
 
@@ -167,23 +169,36 @@ export class LocalQueue implements Queue {
   async claim(owner: string, { alone = false } = {}) {
     const now = this.#now();
     const abandoned = await this.#store.releaseAbandoned(now, MAX_ATTEMPTS, internalError);
-    for (const { id } of abandoned) this.#log('took over a render', { id });
+    for (const { id } of abandoned)
+      this.#log('worker gone during a render', { level: 'error', id });
     if (abandoned.length > 0) return { tookOver: true };
-    // An idle worker asks every second, and the rest is more work.
+    // An idle worker asks all the time, and the rest is more work.
     if ((await this.#store.queuedRenders()) === 0) return {};
     // What waits stays in the queue until there is room for it again.
     if ((await this.#budget.refusal(now)) || !(await this.#hasRoom(0))) return {};
     const leaseUntil = now + this.#leaseMs;
-    return {
-      job: await this.#store.claimRender(owner, leaseUntil, { now, alone }),
-    };
+    const job = await this.#store.claimRender(owner, leaseUntil, { now, alone });
+    if (job) {
+      const { id, accountId, attempts, createdAt } = job;
+      const seconds = Math.round((now - createdAt) / 1000);
+      this.#log('render started', { id, accountId, attempts, secondsSinceQueued: seconds });
+    }
+    return { job };
   }
 
   /** With `maxMs`, not for longer than that. */
-  async renew(id: string, owner: string, { maxMs = Number.POSITIVE_INFINITY } = {}) {
+  async renew(
+    id: string,
+    owner: string,
+    progress?: Progress,
+    { maxMs = Number.POSITIVE_INFINITY } = {},
+  ) {
     const now = this.#now();
     const claimedAfter = Math.max(0, now - maxMs);
-    return this.#store.renewLease(id, owner, now + this.#leaseMs, { claimedAfter });
+    return this.#store.renewLease(id, owner, now + this.#leaseMs, {
+      claimedAfter,
+      progress: progress && { ...progress, saidAt: now },
+    });
   }
 
   async fetchUpload({ uploadId }: Job, _owner: string, path: string) {
@@ -221,17 +236,27 @@ export class LocalQueue implements Queue {
   /** The video has to be in its place already. */
   async finish(id: string, owner: string) {
     const bytes = await this.#storage.size(videoKey(id));
-    return this.#store.transaction(async () => {
+    const now = this.#now();
+    const render = await this.#store.transaction(async () => {
       const render = await this.#store.renderOf(id, owner);
-      if (!render) return false;
-      const now = this.#now();
+      if (!render) return undefined;
       const expiresAt = now + tierFor(render.credits).keepVideoMs;
-      return this.#store.finishRender(id, owner, { now, expiresAt, bytes });
+      const isFinished = await this.#store.finishRender(id, owner, { now, expiresAt, bytes });
+      return isFinished ? render : undefined;
     });
+    if (!render) return false;
+    const { accountId, credits, spec, durationSeconds, attempts, createdAt } = render;
+    this.#log('render finished', {
+      ...{ id, accountId, credits, quality: spec.quality, fps: spec.fps, durationSeconds },
+      ...{ bytes, attempts, secondsSinceQueued: Math.round((now - createdAt) / 1000) },
+    });
+    return true;
   }
 
   async requeue(id: string, owner: string, options: { countAttempt: boolean }) {
-    return this.#store.requeueRender(id, owner, options);
+    const isDone = await this.#store.requeueRender(id, owner, options);
+    if (isDone) this.#log('render put back in the queue', { id, ...options });
+    return isDone;
   }
 
   async fail(id: string, owner: string, code: FailureCode) {
@@ -240,7 +265,11 @@ export class LocalQueue implements Queue {
     const now = this.#now();
     const refusal = code === 'busy' ? await this.#budget.refusal(now) : null;
     const until = code === 'busy' ? ` ${refusal ?? 'Try again later'}` : '';
-    return this.#store.failRender(render, owner, { code, message: FAILURES[code] + until }, now);
+    const failure = { code, message: FAILURES[code] + until };
+    const isDone = await this.#store.failRender(render, owner, failure, now);
+    const { accountId, credits, attempts } = render;
+    if (isDone) this.#log('render gave up', { id, accountId, credits, attempts, code });
+    return isDone;
   }
 
   async activeOwners() {

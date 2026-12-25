@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
@@ -58,6 +59,96 @@ describe('Worker', () => {
     expect(await h.storage.exists(videoKey(renderId))).toBe(true);
     expect(await readdir(join(h.dir, 'work'))).toEqual([]);
     expect(await h.worker.runOnce()).toBe(false);
+  });
+
+  it('says how far it is, with a picture', async () => {
+    const renderId = await start();
+    expect(await h.service.progress(await fresh(renderId))).toEqual({ made: 0, secondsLeft: 120 });
+    const jpeg = Buffer.from('ffd8ff00ffd9', 'hex');
+    const framePath = join(h.dir, 'frame.jpg');
+    const seen: unknown[] = [];
+    h.renderer.during = async ({ onProgress }) => {
+      for (const [seconds, frame] of [
+        [30, jpeg],
+        [45, Buffer.from('<svg onload="alert(1)">')],
+        [60, Buffer.concat([jpeg, Buffer.alloc(200_000)])],
+      ] as const) {
+        h.clock.now += 10_000;
+        await writeFile(framePath, frame);
+        await onProgress?.({ seconds, durationSeconds: 90, framePath });
+        // Too soon after the one before.
+        await onProgress?.({ seconds: seconds + 1, durationSeconds: 90, framePath });
+        const progress = await h.service.progress(await fresh(renderId));
+        seen.push([progress, (await h.service.frame(h.account, renderId)).equals(jpeg)]);
+      }
+    };
+    await h.worker.runOnce();
+    const at = (seconds: number, left: number) => [
+      { made: seconds / 90, secondsLeft: left },
+      // What isn't a small JPEG doesn't replace the last one.
+      true,
+    ];
+    expect(seen).toEqual([at(30, 22), at(45, 22), at(60, 17)]);
+    const done = await fresh(renderId);
+    expect(await h.service.progress(done)).toBeNull();
+    await expect(h.service.frame(h.account, renderId)).rejects.toMatchObject({ code: 'not_found' });
+    await h.service.cleanUp();
+    expect(await h.store.frame(renderId)).toBeNull();
+  });
+
+  it('only passes on pictures that are files of the renderer', async () => {
+    const renderId = await start();
+    const jpeg = Buffer.from('ffd8ff00ffd9', 'hex');
+    await writeFile(join(h.dir, 'private.jpg'), jpeg);
+    await symlink(join(h.dir, 'private.jpg'), join(h.dir, 'link.jpg'));
+    execFileSync('mkfifo', [join(h.dir, 'pipe.jpg')]);
+    await mkdir(join(h.dir, 'folder.jpg'));
+    const names = ['link', 'pipe', 'folder', 'missing'];
+    const made: unknown[] = [];
+    h.renderer.during = async ({ onProgress }) => {
+      for (const [i, name] of names.entries()) {
+        h.clock.now += 10_000;
+        const framePath = join(h.dir, `${name}.jpg`);
+        await onProgress?.({ seconds: 10 + i, durationSeconds: 100, framePath });
+        made.push(await h.store.madeSeconds(renderId), await h.store.frame(renderId));
+      }
+    };
+    await h.worker.runOnce();
+    expect(made).toEqual([10, null, 11, null, 12, null, 13, null]);
+  });
+
+  it('forgets how far a worker was that died', async () => {
+    const renderId = await start();
+    const queue = new LocalQueue({
+      ...{ store: h.store, storage: h.storage, copies: 2, now: () => h.clock.now },
+    });
+    await queue.claim('first');
+    await queue.startTry(renderId, 'first', { presets: [id(1)], durationSeconds: 90 });
+    h.clock.now += 50_000;
+    expect(await queue.renew(renderId, 'first', { seconds: 60, frame: 'AAAA' })).toBe(true);
+    expect(await h.service.progress(await fresh(renderId))).toMatchObject({ made: 2 / 3 });
+
+    h.clock.now += 61_000;
+    expect(await queue.claim('second')).toEqual({ tookOver: true });
+    await queue.claim('second');
+    // Too late.
+    expect(await queue.renew(renderId, 'first', { seconds: 70, frame: 'AAAA' })).toBe(false);
+    expect(await h.service.progress(await fresh(renderId))).toEqual({ made: 0, secondsLeft: 45 });
+    await expect(h.service.frame(h.account, renderId)).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('starts from zero with other presets', async () => {
+    const renderId = await start();
+    const made: unknown[] = [];
+    h.renderer.during = async ({ onProgress }) => {
+      made.push((await h.service.progress(await fresh(renderId)))?.made);
+      h.clock.now += 10_000;
+      await onProgress?.({ seconds: 45, durationSeconds: 90, framePath: '/nothing' });
+      made.push((await h.service.progress(await fresh(renderId)))?.made);
+      if (made.length === 2) throw new RenderError('bad_picture', 'mostly black');
+    };
+    await h.worker.runOnce();
+    expect(made).toEqual([0, 0.5, 0, 0.5]);
   });
 
   it('repeats a short list', async () => {

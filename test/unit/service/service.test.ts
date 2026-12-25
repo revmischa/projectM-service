@@ -187,7 +187,9 @@ describe('payments', () => {
       expired.length = 0;
       await h.close();
       h = await harness({
-        log: (...line) => logged.push(line),
+        log: (message, details = {}) => {
+          if (details.level === 'error') logged.push([message, details]);
+        },
         expireCheckout: async (id) => {
           expired.push(id);
           if (id === 'paid') throw new Error('It is not open');
@@ -622,7 +624,9 @@ describe('videos', () => {
   it('goes on cleaning up when a step fails, and reports that', async () => {
     const logged: unknown[] = [];
     await h.close();
-    h = await harness({ log: (message, details) => logged.push([message, details]) });
+    h = await harness({
+      log: (message, details) => details?.level === 'error' && logged.push([message, details]),
+    });
     const old = await finished();
     h.clock.now += 3 * DAY + 1;
     h.store.forgetAddresses = async () => {
@@ -633,6 +637,30 @@ describe('videos', () => {
     expect(await h.storage.exists(uploadKey(old.uploadId))).toBe(false);
     const details = { level: 'error', step: 'addresses', error: 'Error: no' };
     expect(logged).toEqual([['clean up failed', details]]);
+  });
+
+  it('goes on with the next file when one can not be deleted', async () => {
+    const logged: unknown[] = [];
+    await h.close();
+    h = await harness({
+      log: (message, details) => details?.level === 'error' && logged.push([message, details]),
+    });
+    const first = await finished();
+    h.clock.now += 1000;
+    const second = await finished();
+    h.clock.now += 3 * DAY + 1;
+    const remove = h.storage.delete.bind(h.storage);
+    h.storage.delete = async (key) => {
+      if (key === videoKey(first.id)) throw new Error('no');
+      await remove(key);
+    };
+    await h.service.cleanUp();
+    expect(await h.storage.exists(videoKey(second.id))).toBe(false);
+    const details = { level: 'error', id: first.id, error: 'Error: no' };
+    expect(logged).toEqual([['could not delete a file', details]]);
+    h.storage.delete = remove;
+    await h.service.cleanUp();
+    expect(await h.storage.exists(videoKey(first.id))).toBe(false);
   });
 
   it('never deletes an upload that a new video uses', async () => {

@@ -4,6 +4,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { createMiddleware } from 'hono/factory';
 import { HTTPException } from 'hono/http-exception';
 import { secureHeaders } from 'hono/secure-headers';
+import { addDetails, type Log } from '../log.ts';
 import { CREDIT_PACK, type Payments } from '../payments/payments.ts';
 import { ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
@@ -13,6 +14,7 @@ import { requestLimit } from './client.ts';
 import { type DownloadEnv, Downloads } from './downloads.ts';
 import { llmsTxt } from './llms.ts';
 import { handleMcp } from './mcp.ts';
+import { RequestLog, routeOf } from './request-log.ts';
 import { HangUp, hangUp, limitRequests, type RequestLimitOptions } from './requests.ts';
 import {
   accountSchema,
@@ -46,7 +48,8 @@ export interface AppOptions extends RequestLimitOptions {
   signIn: SignIn;
   /** Left out if nothing is for sale. */
   payments?: Payments;
-  log: (message: string, details: Record<string, unknown>) => void;
+  log: Log;
+  requestLog?: RequestLog;
   requestsPerMinute?: number;
   /** Counts everything that is sent. By default there is only a limit on copies of a video. */
   downloads?: Downloads;
@@ -145,6 +148,20 @@ const routes = {
     request: idParam,
     responses: { 200: json(renderSchema, 'The render'), ...errors },
   }),
+  frame: createRoute({
+    method: 'get',
+    path: '/v1/renders/{id}/frame.jpg',
+    summary: 'See the part of a video that is being made',
+    security,
+    request: idParam,
+    responses: {
+      200: {
+        content: { 'image/jpeg': { schema: z.string().openapi({ format: 'binary' }) } },
+        description: 'A small picture',
+      },
+      ...errors,
+    },
+  }),
   retryRender: createRoute({
     method: 'post',
     path: '/v1/renders/{id}/retry',
@@ -203,6 +220,7 @@ export function createApp(options: AppOptions) {
       if (!result.success) throw new ServiceError('invalid_request', z.prettifyError(result.error));
     },
   });
+  app.use((options.requestLog ?? new RequestLog(log, options.now)).middleware());
   app.use(limitRequests(options));
   app.use(
     secureHeaders({
@@ -250,7 +268,9 @@ export function createApp(options: AppOptions) {
     if (error instanceof HTTPException) {
       return c.json({ error: { code: 'invalid_request', message: error.message } }, error.status);
     }
-    log('request failed', { path: c.req.path, error: error.stack ?? String(error) });
+    log('request failed', {
+      ...{ level: 'error', route: routeOf(c), error: error.stack ?? String(error) },
+    });
     return c.json(
       { error: { code: 'internal', message: 'Something went wrong on our side' } },
       500,
@@ -269,6 +289,7 @@ export function createApp(options: AppOptions) {
     const visitor = await signIn.account(token);
     if (visitor) {
       checkOrigin(c, signIn);
+      addDetails({ accountId: visitor.id });
       c.set('account', visitor);
       c.set('session', token);
       c.header('cache-control', 'no-store');
@@ -278,7 +299,9 @@ export function createApp(options: AppOptions) {
       const message = 'Send your API key as "Authorization: Bearer <key>"';
       throw new ServiceError('unauthorized', message);
     }
-    c.set('account', await service.authenticate(key));
+    const account = await service.authenticate(key);
+    addDetails({ accountId: account.id });
+    c.set('account', account);
     await next();
   });
   for (const path of [
@@ -348,6 +371,11 @@ export function createApp(options: AppOptions) {
     const render = await service.getRender(c.get('account'), c.req.valid('param').id);
     return c.json(await toRenderView(service, render), 200);
   });
+  app.openapi(routes.frame, async (c) => {
+    const frame = await service.frame(c.get('account'), c.req.valid('param').id);
+    const headers = { 'content-type': 'image/jpeg', 'x-content-type-options': 'nosniff' };
+    return c.body(frame, 200, { ...headers, 'cache-control': 'no-store' });
+  });
   app.openapi(routes.retryRender, async (c) => {
     const { id } = c.req.valid('param');
     const render = await service.retryRender(caller(c), id, c.req.valid('json'));
@@ -385,7 +413,7 @@ export function createApp(options: AppOptions) {
     scheme: 'bearer',
   });
   app.post('/mcp', async (c) =>
-    handleMcp(c.req.raw, { service, caller: caller(c), ...(payments ? { payments } : {}) }),
+    handleMcp(c.req.raw, { service, log, caller: caller(c), ...(payments ? { payments } : {}) }),
   );
   // There are no sessions, so there is nothing to listen to or to end.
   app.all('/mcp', (c) => {

@@ -189,6 +189,16 @@ export const renderSchema = z
     uploadId: z.string(),
     status: z.enum(['queued', 'rendering', 'done', 'failed']),
     queuePosition: z.number().int().nullable().openapi({ description: 'How many are ahead of it' }),
+    progress: z.number().min(0).max(1).nullable().openapi({
+      description: 'How much of the video there is, from 0 to 1. Null once it is done or failed',
+    }),
+    secondsLeft: z.number().int().nullable().openapi({
+      description:
+        'A guess at how long until it is done, with the wait in line. Null while rendering is paused',
+    }),
+    frameUrl: z.string().nullable().openapi({
+      description: 'A small JPEG of the part that is being made. Needs the same key',
+    }),
     quality: renderSpecSchema.shape.quality,
     fps: renderSpecSchema.shape.fps,
     presetSeconds: z.number(),
@@ -276,11 +286,17 @@ export async function toRenderView(
   render: Render,
 ): Promise<z.infer<typeof renderSchema>> {
   const { spec } = render;
+  const progress = await service.progress(render);
   return {
     id: render.id,
     uploadId: render.uploadId,
     status: render.status,
     queuePosition: await service.queuePosition(render),
+    progress: progress && Math.round(progress.made * 1000) / 1000,
+    secondsLeft: progress?.secondsLeft ?? null,
+    frameUrl: progress?.made
+      ? `/v1/renders/${render.id}/frame.jpg?at=${Math.round(progress.made * 1000)}`
+      : null,
     ...spec,
     reaction: spec.reaction ?? SPEC_DEFAULTS.reaction,
     transitionSeconds: spec.transitionSeconds ?? SPEC_DEFAULTS.transitionSeconds,

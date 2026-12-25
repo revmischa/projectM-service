@@ -116,6 +116,22 @@ const post = (path: string, body: object) =>
   });
 
 describe('a worker on another machine', () => {
+  it('says how far it is, with a picture', async () => {
+    const id = await ask();
+    const jpeg = Buffer.from('ffd8ff00ffd9', 'hex');
+    let during: unknown;
+    h.renderer.during = async ({ onProgress }) => {
+      h.clock.now += 10_000;
+      const framePath = join(h.dir, 'frame.jpg');
+      await writeFile(framePath, jpeg);
+      await onProgress?.({ seconds: 45, durationSeconds: 90, framePath });
+      const progress = await h.service.progress(await status(id));
+      during = [progress?.made, await h.service.frame(h.account, id)];
+    };
+    await worker.runOnce();
+    expect(during).toEqual([0.5, jpeg]);
+  });
+
   it('renders like one next to the database', async () => {
     const id = await ask();
     expect(await worker.runOnce()).toBe(true);
@@ -126,6 +142,8 @@ describe('a worker on another machine', () => {
     expect(await worker.runOnce()).toBe(false);
     expect(await remote.silentSeconds(h.clock.now + 5000)).toBe(5);
     expect(await new RemoteWorker(h.store).silentSeconds(h.clock.now + 5000)).toBe(5);
+    expect(await remote.isGone(h.clock.now + 60_000)).toBe(false);
+    expect(await remote.isGone(h.clock.now + 180_000)).toBe(true);
   });
 
   it('reports failures, which gives the credits back', async () => {

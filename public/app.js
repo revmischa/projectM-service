@@ -1,3 +1,4 @@
+import { notify, notifyButton, showProgress } from './progress.js';
 import { follow, reveal } from './stage.js';
 
 const $ = (id) => document.getElementById(id);
@@ -68,9 +69,6 @@ async function exclusively(work) {
 
 // API
 
-/** How far this computer's clock is behind the server's. */
-let clockBehindMs = 0;
-
 async function call(method, path, body, headers = {}, signal = undefined) {
   let response;
   let answer;
@@ -83,7 +81,6 @@ async function call(method, path, body, headers = {}, signal = undefined) {
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    clockBehindMs = Date.parse(response.headers.get('date')) - Date.now() || 0;
     if (response.status === 204) return null;
     answer = await response.json();
   } catch {
@@ -533,9 +530,7 @@ const clock = (seconds) =>
 const price = (credits) => (credits ? `, ${plural(credits, 'credit')}` : '');
 const isWorking = ({ status }) => status === 'queued' || status === 'rendering';
 
-function statusText({ status, queuePosition, error, videoUrl, expiresAt }) {
-  if (status === 'queued') return queuePosition ? `${queuePosition} ahead in line` : 'Up next';
-  if (status === 'rendering') return 'Rendering. This takes about as long as the song';
+function statusText({ status, error, videoUrl, expiresAt }) {
   if (error?.code === 'audio_too_long') {
     return `The song is too long. It can be up to ${maxMinutes()}`;
   }
@@ -554,30 +549,32 @@ function addVideo(render, first) {
   if (first) card.scrollIntoView({ block: innerWidth < 960 ? 'start' : 'nearest' });
 }
 
-/** Counts up while a video is made. By the server's clock, since this one may be wrong. */
-setInterval(() => {
-  for (const time of document.querySelectorAll('time[data-since]')) {
-    const seconds = (Date.now() + clockBehindMs - Number(time.dataset.since)) / 1000;
-    time.textContent = clock(Math.max(0, seconds));
-  }
-}, 1000);
+const LEAVE = 'You can close this page. The video will be here when you come back.';
+const TITLE = document.title;
 
-function progress(render) {
-  const time = el('time', { textContent: '0:00' });
-  time.dataset.since = Date.parse(render.createdAt);
-  const leave = 'You can close this page. The video will be here when you come back.';
-  return [el('progress'), el('p', { className: 'hint' }, time, ` since you asked. ${leave}`)];
+/** For someone in another tab. With several videos, the latest answer counts. */
+function showInTitle({ status }, progress) {
+  if (status === 'rendering') document.title = `${progress.percent()}% - ${TITLE}`;
+  else document.title = status === 'done' && document.hidden ? `Done - ${TITLE}` : TITLE;
 }
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && document.title.startsWith('Done')) document.title = TITLE;
+});
 
 function drawVideo(card, render) {
   const name = songNames[render.uploadId] ?? 'Song';
   const working = isWorking(render);
-  const hint = el('p', { className: 'hint', textContent: statusText(render) });
+  const progress = working ? showProgress(render) : null;
   const focused = card.contains(document.activeElement);
   card.replaceChildren(
     el('h3', { textContent: `${name}, ${render.quality}` }),
-    hint,
-    ...(working ? progress(render) : []),
+    ...(progress
+      ? [
+          ...progress.elements,
+          el('p', { className: 'hint', textContent: LEAVE }),
+          ...notifyButton(),
+        ]
+      : [el('p', { className: 'hint', textContent: statusText(render) })]),
     ...(render.status === 'queued' ? [cancelButton(render)] : []),
     ...(render.videoUrl ? finished(card, render) : []),
   );
@@ -589,11 +586,11 @@ function drawVideo(card, render) {
   if (render.videoUrl) drawKeep();
   // What had the focus is gone. Without this, the next Tab starts at the top of the page.
   if (focused) card.focus();
-  if (working) watch(card, hint, render);
+  if (working) watch(card, progress, render);
 }
 
 /** Draws the card again only when the status changes, so that Cancel keeps the focus. */
-async function watch(card, hint, render) {
+async function watch(card, progress, render) {
   let now = render;
   let wait = FIRST_POLL_MS;
   while (now.status === render.status) {
@@ -601,7 +598,8 @@ async function watch(card, hint, render) {
     if (!card.isConnected) return;
     try {
       now = await call('GET', `/v1/renders/${render.id}`);
-      hint.textContent = statusText(now);
+      progress.update(now);
+      showInTitle(now, progress);
       wait = FIRST_POLL_MS;
     } catch {
       // Probably a dropped connection. Keep trying, but slower.
@@ -609,6 +607,9 @@ async function watch(card, hint, render) {
     }
   }
   drawVideo(card, now);
+  if (!isWorking(now)) showInTitle(now);
+  if (now.status === 'done') notify('Your video is done', songNames[now.uploadId] ?? '');
+  if (now.status === 'failed') notify("Your video didn't work out", statusText(now));
   if (!isWorking(now)) await showAccount().catch(() => {});
 }
 
