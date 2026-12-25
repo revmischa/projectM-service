@@ -40,7 +40,11 @@ const jobSchema = z.object({
   credits: z.number(),
   attempts: z.number(),
 });
-const claimedSchema = z.object({ job: jobSchema.nullable(), tookOver: z.boolean() });
+const claimedSchema = z.object({
+  job: jobSchema.nullable(),
+  tookOver: z.boolean(),
+  isBusy: z.boolean().optional(),
+});
 const mineSchema = z.object({ mine: z.boolean() });
 const triedSchema = z.union([
   mineSchema,
@@ -74,16 +78,26 @@ export class RemoteQueue implements Queue {
   readonly #tries = new WeakMap<object, string>();
   /** The video that is on its way, and the parts that are there. */
   #sending: Sending | undefined;
+  #isBusy = false;
 
   constructor(options: RemoteQueueOptions) {
     this.#options = options;
+  }
+
+  /**
+   * Whether another worker had a render at the last claim. That may be this one before it was restarted, and
+   * nothing tells when its time is up.
+   */
+  get isBusy(): boolean {
+    return this.#isBusy;
   }
 
   async claim(owner: string) {
     this.#sending = undefined;
     const { presets, url } = this.#options;
     const body = { owner, presets, protocol: PROTOCOL, service: new URL(url).origin };
-    const { job, tookOver } = await this.#post('claim', body, claimedSchema);
+    const { job, tookOver, isBusy = false } = await this.#post('claim', body, claimedSchema);
+    this.#isBusy = isBusy;
     return { job: job ?? undefined, tookOver };
   }
 

@@ -14,7 +14,7 @@ const OPEN_SECONDS = 20;
 /** In case a message gets lost. */
 const LOOK_ANYWAY_MS = 10 * 60_000;
 /** When it can't listen, or the service has no doorbell, it asks as often as without one. */
-const ASK_MS = 5000;
+export const ASK_MS = 5000;
 const TRY_AGAIN_MS = 10_000;
 /** Someone waits for their order to be taken. */
 const RING_MS = 3000;
@@ -92,6 +92,8 @@ export class Listener {
       try {
         const access = await login();
         if (access) {
+          // With a clock that is wrong, it would get one after the other.
+          if (this.#isEnding(access)) throw new Error('The login ends too soon');
           client = new SQSClient({
             region: new URL(access.url).hostname.split('.')[1] ?? '',
             credentials: access.credentials,
@@ -109,6 +111,9 @@ export class Listener {
         // Once, not every ten seconds for as long as it lasts.
         if (!failed) this.#log('could not listen', { level: 'error', error: String(error) });
         failed = true;
+        // Whoever waits for a ring has to ask again.
+        this.#isListening = false;
+        this.#wake();
       } finally {
         client?.destroy();
         this.#isListening = false;
@@ -120,10 +125,11 @@ export class Listener {
   /** Until the login is about to end. */
   async #listen(
     client: SQSClient,
-    { url, expiresAt }: DoorbellLogin,
+    access: DoorbellLogin,
     stopping: AbortSignal,
     works: () => void,
   ): Promise<void> {
+    const { url } = access;
     do {
       const receive = new ReceiveMessageCommand({
         ...{ QueueUrl: url, MaxNumberOfMessages: 10 },
@@ -144,7 +150,11 @@ export class Listener {
       this.#ring();
       const Entries = Messages.map(({ ReceiptHandle }, i) => ({ Id: `${i}`, ReceiptHandle }));
       await client.send(new DeleteMessageBatchCommand({ QueueUrl: url, Entries }));
-    } while (!stopping.aborted && this.#now() < expiresAt - EARLY_MS);
+    } while (!stopping.aborted && !this.#isEnding(access));
+  }
+
+  #isEnding({ expiresAt }: DoorbellLogin): boolean {
+    return this.#now() >= expiresAt - EARLY_MS;
   }
 
   #ring(): void {

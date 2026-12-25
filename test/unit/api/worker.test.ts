@@ -508,7 +508,7 @@ describe('workerRoutes', () => {
         await post('claim', { owner, presets: h.catalog.version, protocol: PROTOCOL, service: url })
       ).json();
     expect(await claim('worker-a')).toMatchObject({ job: { attempts: 1 } });
-    expect(await claim('worker-b')).toEqual({ job: null, tookOver: false });
+    expect(await claim('worker-b')).toEqual({ job: null, tookOver: false, isBusy: true });
   });
 
   it('does so when two ask at the same moment, and counts a try that is sent twice once', async () => {
@@ -720,6 +720,15 @@ describe('workerRoutes', () => {
     await expect(store()).rejects.toThrow('do not fit');
     viaHttps.mockRestore();
     bucket.close();
+  });
+
+  it('says when another worker is busy, since nothing tells when that one is gone', async () => {
+    await ask();
+    const queue = new RemoteQueue({ url, token, presets: h.catalog.version });
+    expect((await queue.claim('worker-a')).job).toBeDefined();
+    expect(queue.isBusy).toBe(false);
+    expect((await queue.claim('worker-b')).job).toBeUndefined();
+    expect(queue.isBusy).toBe(true);
   });
 
   it('gives a login to listen, and only for a queue', async () => {

@@ -128,6 +128,7 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   lost, it also looks by itself every ten minutes. It gets a login from the back function that lasts an hour and is good for this
   one queue. The code for both ends is there. Without a queue, the worker asks every five seconds as before. Still to do: who
   gives out the login, and the page has to go by the alarm, since a worker that listens now calls the service rarely.
+  And the worker has to stop listening while it can't render, or the alarm stays quiet.
 - **Its sign of life** is that open request, also while it renders. SQS counts them, and an alarm goes off when there are none for
   15 minutes. That works without the functions, for as long as its login lasts. No data counts as
   bad, and the all-clear can come 15 minutes late. The alarm also tells the database, which the page goes by. Each worker has a

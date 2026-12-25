@@ -1,5 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { CreateQueueCommand, GetQueueAttributesCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import {
+  CreateQueueCommand,
+  GetQueueAttributesCommand,
+  SQSClient,
+  type SQSClientConfig,
+} from '@aws-sdk/client-sqs';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import {
   type DoorbellLogin,
@@ -16,6 +24,8 @@ let url: string;
 let stopping: AbortController;
 let running: Promise<void> | undefined;
 let logged: string[];
+let onLog: (message: string) => void;
+let hours: number;
 
 beforeAll(async () => {
   aws = await startStandIn();
@@ -30,6 +40,8 @@ beforeEach(async () => {
   url = QueueUrl ?? '';
   stopping = new AbortController();
   logged = [];
+  onLog = () => {};
+  hours = 0;
 });
 afterEach(async () => {
   stopping.abort();
@@ -39,10 +51,14 @@ afterEach(async () => {
 const access = (expiresAt = Date.now() + HOUR): DoorbellLogin => ({
   ...{ url, expiresAt, credentials: aws.config.credentials },
 });
-function listen(login: ListenerOptions['login']) {
+function listen(login: ListenerOptions['login'], config: SQSClientConfig = {}) {
   const listener = new Listener({
-    ...{ login, tryAgainMs: 50, log: (message: string) => logged.push(message) },
-    client: { ...aws.config, useQueueUrlAsEndpoint: false },
+    ...{ login, tryAgainMs: 50, now: () => Date.now() + hours * HOUR },
+    log: (message) => {
+      logged.push(message);
+      onLog(message);
+    },
+    client: { ...aws.config, useQueueUrlAsEndpoint: false, ...config },
   });
   running = listener.run(stopping.signal);
   return listener;
@@ -83,15 +99,46 @@ it('remembers a ring from during a render, and only once', async () => {
 
 it('gets a new login before the old one ends, and after trouble', async () => {
   let logins = 0;
+  onLog = (message) => {
+    // An hour goes by as soon as it works.
+    if (message === 'listening again') hours++;
+  };
   const listener = listen(async () => {
     logins++;
     if (logins < 3) throw new Error('no connection');
-    // The first that works has almost ended.
-    return access(logins === 3 ? Date.now() + 1000 : undefined);
+    return access(Date.now() + (hours + 1) * HOUR);
   });
   await expect.poll(() => logins).toBe(4);
   await listener.wait(stopping.signal);
   expect(logged).toEqual(['could not listen', 'listening again']);
+});
+
+it('pauses after a login that ends too soon', async () => {
+  let logins = 0;
+  listen(async () => {
+    logins++;
+    return access(Date.now() + 60_000);
+  });
+  await new Promise((done) => setTimeout(done, 500));
+  expect(logins).toBeGreaterThan(1);
+  expect(logins).toBeLessThan(12);
+  expect(logged).toEqual(['could not listen']);
+});
+
+it('asks again as soon as it can no longer listen', async () => {
+  // Has nothing at first, and then something is wrong.
+  const server = createServer((_request, response) => {
+    if (answers++ > 0) setTimeout(() => response.writeHead(400).end('{}'), 300);
+    else response.end('{}');
+  });
+  let answers = 0;
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  const endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const listener = listen(async () => access(), { endpoint });
+  await listener.wait(stopping.signal);
+  expect(await timed(listener)).toBeLessThan(3000);
+  expect(logged).toEqual(['could not listen']);
+  server.close();
 });
 
 it('stops at once', async () => {

@@ -196,7 +196,9 @@ export function workerRoutes(
       throw new ServiceError('conflict', message);
     }
     return inTurn(async () => {
-      if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
+      if ((await queue.activeOwners()).length > 0) {
+        return c.json({ job: null, tookOver: false, isBusy: true });
+      }
       const { job, tookOver = false } = await queue.claim(owner, { alone: true });
       return c.json({ job: job ? toJob(job) : null, tookOver });
     });
