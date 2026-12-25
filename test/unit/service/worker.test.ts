@@ -164,7 +164,7 @@ describe('a render whose worker died', () => {
 
     const failure = { code: 'internal', message: '' };
     expect(h.store.failRender(render, 'slow', failure, h.clock.now)).toBe(false);
-    expect(h.store.finishRender(renderId, 'slow', 1, 2)).toBe(false);
+    expect(h.store.finishRender(renderId, 'slow', { now: 1, expiresAt: 2, bytes: 3 })).toBe(false);
     expect(h.store.requeueRender(renderId, 'slow', { countAttempt: true })).toBe(false);
     expect(h.store.startTry(renderId, 'slow', { presets: [], durationSeconds: 1 }, 1)).toBe(false);
     expect(h.store.renewLease(renderId, 'slow', 1)).toBe(false);
@@ -273,39 +273,51 @@ describe('when Docker fails', () => {
     expect(await readdir(join(h.dir, 'work'))).toEqual([]);
   });
 
-  it('waits for it to work before taking the next one', async () => {
-    let works = false;
-    let checks = 0;
+  it('waits for it to work before taking the next one', { timeout: 30_000 }, async () => {
+    type Answer = (error?: Error) => void;
+    const broken = new SandboxBrokenError('no daemon');
+    let onCheck = (_answer: Answer) => {};
+    /** The worker waits for the answer, so it does nothing else until the test gives one. */
+    const nextCheck = () =>
+      new Promise<Answer>((resolve) => {
+        onCheck = resolve;
+      });
+    let renders = 0;
     const { worker, logged } = other({
       render: async (input) => {
-        if (!works) throw new SandboxBrokenError('no daemon');
+        if (++renders === 2) throw broken;
         return h.render(input);
       },
-      checkSandbox: async () => {
-        checks++;
-        if (!works) throw new SandboxBrokenError('no daemon');
-      },
+      checkSandbox: () =>
+        new Promise((resolve, reject) => {
+          onCheck((error) => (error ? reject(error) : resolve()));
+        }),
     });
-    const renderId = await start();
+    const second = await start();
+    // Those that cost credits go first.
+    const first = await start(PAID_SPEC);
     const stop = new AbortController();
+    const checking = nextCheck();
     const running = worker.run(stop.signal, 1);
-    await expect.poll(() => checks).toBeGreaterThan(2);
-    expect(worker.healthy()).toBe(false);
-    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
-    expect(logged).toContain('worker failed, trying again');
-    works = true;
-    await expect.poll(() => fresh(renderId).status).toBe('done');
-    await expect.poll(() => worker.healthy()).toBe(true);
+    let answer = await checking;
+    for (let i = 0; i < 2; i++) {
+      answer(broken);
+      answer = await nextCheck();
+      expect(worker.healthy()).toBe(false);
+      expect(fresh(first)).toMatchObject({ status: 'queued', attempts: 0 });
+    }
+    expect(logged).toEqual(Array(2).fill('worker failed, trying again'));
 
-    works = false;
-    const next = await start();
-    const before = checks;
-    await expect.poll(() => checks).toBeGreaterThan(before + 2);
-    expect(fresh(next)).toMatchObject({ status: 'queued', attempts: 1 });
+    answer();
+    answer = await nextCheck();
+    expect(fresh(first).status).toBe('done');
+    expect(fresh(second)).toMatchObject({ status: 'queued', attempts: 1 });
+    expect(worker.healthy()).toBe(true);
     h.clock.now += 10 * 60_000;
     expect(worker.healthy()).toBe(false);
-    works = true;
-    await expect.poll(() => fresh(next).status).toBe('done');
+
+    answer();
+    await expect.poll(() => fresh(second).status, { timeout: 20_000 }).toBe('done');
     stop.abort();
     await running;
   });

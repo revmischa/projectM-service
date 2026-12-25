@@ -15,9 +15,10 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+/** With the address of a public service, but none of the other settings that one needs. */
 const script = (name: string, dataDir: string, ...args: string[]) =>
   promisify(execFile)(process.execPath, [`scripts/${name}.ts`, ...args], {
-    env: { ...process.env, DATA_DIR: dataDir },
+    env: { ...process.env, DATA_DIR: dataDir, PUBLIC_URL: 'https://example.com' },
   });
 
 it('brings the service back in an empty folder', async () => {

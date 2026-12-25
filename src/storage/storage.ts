@@ -4,6 +4,8 @@ export interface Storage {
   uploadUrl(key: string, options: { maxBytes: number; expiresAt: number }): string;
   downloadUrl(key: string, options: { filename: string; expiresAt: number }): string;
   exists(key: string): Promise<boolean>;
+  /** In bytes. 0 if it doesn't exist. */
+  size(key: string): Promise<number>;
   /** Copies the object to a local file. */
   fetch(key: string, path: string): Promise<void>;
   /** Moves a local file into storage. */

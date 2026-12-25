@@ -45,6 +45,10 @@ const envSchema = z.object({
   MAX_RENDERS_PER_DAY: z.coerce.number().int().min(0).optional(),
   /** The same for a calendar month in UTC. */
   MAX_RENDERS_PER_MONTH: z.coerce.number().int().min(0).optional(),
+  /** All finished videos together, until they expire or are deleted. */
+  MAX_STORED_GB: z.coerce.number().min(0).optional(),
+  /** The same for one account. A tenth of MAX_STORED_GB if not set. */
+  MAX_STORED_GB_PER_ACCOUNT: z.coerce.number().min(0).optional(),
   /**
    * Leaves rendering to a worker on another machine that knows this token, see `pnpm worker`.
    * Without it, this process renders.
@@ -62,14 +66,26 @@ const envSchema = z.object({
 
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
 const LISTEN_LOCAL = ['localhost', '127.0.0.1', '::1'];
+/** What others can use up. On a public address, no limit has to be a decision. */
+const COST_LIMITS = [
+  ...['MAX_RENDERS_PER_DAY', 'MAX_RENDERS_PER_MONTH'],
+  ...['MAX_DOWNLOAD_GB_PER_DAY', 'MAX_STORED_GB'],
+] as const;
 export const isLocal = (url: string) => LOCAL_HOSTS.includes(new URL(url).hostname);
+
+/** `NAME=` in an env file means that it isn't set. As a number it would be 0. */
+const withoutEmpty = (env: NodeJS.ProcessEnv) =>
+  Object.fromEntries(Object.entries(env).filter(([, value]) => value?.trim()));
+
+/** For scripts that only work with the files, so that they run without the other settings. */
+export function dataDirOf(env: NodeJS.ProcessEnv): string {
+  return resolve(envSchema.pick({ DATA_DIR: true }).parse(withoutEmpty(env)).DATA_DIR);
+}
 
 export type Config = ReturnType<typeof loadConfig>;
 
 export function loadConfig(env: NodeJS.ProcessEnv) {
-  // `NAME=` in an env file means that it isn't set. As a number it would be 0.
-  const set = Object.entries(env).filter(([, value]) => value?.trim());
-  const values = envSchema.parse(Object.fromEntries(set));
+  const values = envSchema.parse(withoutEmpty(env));
   const { STRIPE_SECRET_KEY: secretKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = values;
   if (values.PAYMENTS === 'stripe' && !(secretKey && webhookSecret)) {
     throw new Error('PAYMENTS=stripe needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
@@ -89,7 +105,14 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   if (isPublic && !values.LINK_SECRET) {
     throw new Error('A public PUBLIC_URL needs a LINK_SECRET of at least 32 characters');
   }
+  const isReachable = isPublic || !LISTEN_LOCAL.includes(values.HOST);
+  const missing = COST_LIMITS.filter((name) => values[name] === undefined);
+  if (isReachable && missing.length > 0) {
+    const why = 'A service that other machines can reach, by its PUBLIC_URL or HOST,';
+    throw new Error(`${why} needs ${missing.join(', ')}. The README has numbers to start with`);
+  }
   const total = values.MAX_DOWNLOAD_GB_PER_DAY ?? Number.POSITIVE_INFINITY;
+  const stored = values.MAX_STORED_GB ?? Number.POSITIVE_INFINITY;
   return {
     payments: values.PAYMENTS,
     stripe: secretKey && webhookSecret ? { secretKey, webhookSecret } : undefined,
@@ -97,19 +120,24 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     host: values.HOST,
     port: values.PORT,
     publicUrl,
-    dataDir: resolve(values.DATA_DIR),
+    dataDir: dataDirOf(env),
     commit: values.COMMIT,
     renderer: {
       image: values.RENDERER_IMAGE,
       gpu: values.RENDERER_GPU,
-      rootlessOnly: (isPublic || !LISTEN_LOCAL.includes(values.HOST)) && !values.ALLOW_ROOT_DOCKER,
+      rootlessOnly: isReachable && !values.ALLOW_ROOT_DOCKER,
       ...(values.RENDERER_CPUS ? { cpus: values.RENDERER_CPUS } : {}),
     },
     workerToken: values.WORKER_TOKEN,
     linkSecret: values.LINK_SECRET ?? randomBytes(32).toString('hex'),
     proxies: values.PROXIES,
     startingCredits: values.STARTING_CREDITS,
-    renderLimits: { perDay: values.MAX_RENDERS_PER_DAY, perMonth: values.MAX_RENDERS_PER_MONTH },
+    renderLimits: {
+      perDay: values.MAX_RENDERS_PER_DAY,
+      perMonth: values.MAX_RENDERS_PER_MONTH,
+      storedBytes: stored * 1e9,
+      storedBytesPerAccount: (values.MAX_STORED_GB_PER_ACCOUNT ?? stored / 10) * 1e9,
+    },
     downloadLimits: {
       total: total * 1e9,
       perAccount: (values.MAX_DOWNLOAD_GB_PER_DAY_PER_ACCOUNT ?? total / 10) * 1e9,

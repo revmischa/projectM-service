@@ -48,6 +48,19 @@ export function maxVideoBytes(
   return Math.ceil((kbps * 1000 * durationSeconds) / 8);
 }
 
+/** A song that nobody has looked at yet. */
+const USUAL_SECONDS = 4 * 60;
+/** How much of the most the videos in docs/PLAN.md took: 63 to 65%. */
+const USUAL_SHARE = 0.65;
+
+/** About what a video will take, also before the length of its song is known. */
+export function usualVideoBytes(
+  spec: Pick<RenderSpec, 'quality' | 'fps'>,
+  durationSeconds = USUAL_SECONDS,
+): number {
+  return Math.ceil(maxVideoBytes(spec, durationSeconds) * USUAL_SHARE);
+}
+
 /** How many presets a song of this length gets through. */
 export function presetCount(durationSeconds: number, presetSeconds: number): number {
   return Math.max(1, Math.ceil(durationSeconds / presetSeconds));

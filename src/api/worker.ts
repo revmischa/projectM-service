@@ -94,7 +94,10 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   /** The render that is being made. Forgotten on a restart, which only makes this less strict. */
   let current: { id: string; since: number; tries: Set<string> } | undefined;
 
-  /** One at a time, since claims and tries look at something, wait for the disk, and then change it. */
+  /**
+   * One at a time, since claims and tries look at something, wait for the disk, and then change it.
+   * The queue only waits so long for the disk, so each turn ends.
+   */
   let last: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(work: () => Promise<T>): Promise<T> => {
     const done = last.then(work);
@@ -169,7 +172,7 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
       published = true;
     };
     try {
-      return c.json({ mine: await queue.finish(render.id, owner, publish) });
+      return c.json({ mine: await queue.finish(render.id, owner, { key: pending, publish }) });
     } catch (error) {
       // Saving can still fail after it. The worker asks again, and has to find its video.
       if (published) storage.rename(video, pending);

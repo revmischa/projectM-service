@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   maxVideoBytes,
   presetCount,
+  type Quality,
   renderSpecSchema,
+  usualVideoBytes,
   videoFormat,
 } from '../../../src/render/spec.ts';
 
@@ -39,6 +41,16 @@ describe('maxVideoBytes', () => {
   it('leaves room for the sound and the container', () => {
     expect(maxVideoBytes({ quality: '4k', fps: 60 }, 1200) / 1e9).toBeCloseTo(9.2, 1);
     expect(maxVideoBytes({ quality: '720p', fps: 30 }, 0)).toBe(0);
+  });
+});
+
+describe('usualVideoBytes', () => {
+  it('is close to what songs of 4 minutes took', () => {
+    const megabytes = (quality: Quality) => usualVideoBytes({ quality, fps: 30 }) / 1e6;
+    expect(megabytes('720p') / 159).toBeCloseTo(1, 1);
+    expect(megabytes('1080p') / 311).toBeCloseTo(1, 1);
+    expect(megabytes('4k') / 900).toBeCloseTo(1, 1);
+    expect(usualVideoBytes({ quality: '4k', fps: 30 }, 480) / 1e6).toBeCloseTo(1798, 0);
   });
 });
 

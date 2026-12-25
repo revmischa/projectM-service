@@ -110,6 +110,10 @@ set these as well when it runs on a public address:
   in a calendar month in UTC. Rendering one again because it came out black or frozen counts again. Neither
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
   came out black fails and is refunded.
+- `MAX_STORED_GB` limits the room that finished videos take together, until they expire or are deleted. New ones are
+  refused once it is full, or will be with those that are waiting, going by what such videos usually take. If they
+  turn out larger, the last ones wait until there is room again, so at most one video goes over it. An account gets a
+  tenth of it, or what `MAX_STORED_GB_PER_ACCOUNT` says, plus what it had waiting when it got there.
 - `MAX_DOWNLOAD_GB_PER_DAY` limits everything that is sent in a day, the website's own files included. The videos
   of one account get at most a tenth of it, and one address a fifth, unless
   `MAX_DOWNLOAD_GB_PER_DAY_PER_ACCOUNT` and `MAX_DOWNLOAD_GB_PER_DAY_PER_NETWORK` say otherwise. The first two
@@ -117,6 +121,21 @@ set these as well when it runs on a public address:
   choose a total that is many times that. At 0 the website and the API don't answer either. The count is not
   exact, so set a spending cap or a limit in the firewall at your provider as well. See
   [Downloads](docs/OPERATIONS.md#downloads).
+
+It doesn't start without these limits when `PUBLIC_URL` or `HOST` lets other machines reach it, and says which ones are
+missing. For a preview on a disk of 100 GB, these are numbers to start with. 0 allows nothing, and a very large number
+is as good as no limit.
+
+```sh
+MAX_RENDERS_PER_DAY=50
+MAX_RENDERS_PER_MONTH=500
+MAX_DOWNLOAD_GB_PER_DAY=50
+MAX_STORED_GB=40
+```
+
+40 GB is enough for 500 free videos a month, which are kept for 3 days, but not for as many paid ones, which are kept
+for 30. It holds about 130 songs of 4 minutes in 1080p, or 44 in 4K, and is full after that. 500 of them a month take
+160 GB in 1080p and 450 GB in 4K, so set `MAX_STORED_GB` and the disk to what you want to sell.
 
 Uploads are refused when less than 5 GB of disk is free, on top of what the video that is being made can
 still take. One that no video is made from is deleted after two hours, the others after three days. A video

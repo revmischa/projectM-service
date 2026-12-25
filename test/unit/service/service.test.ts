@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
+import type { RenderLimits } from '../../../src/service/budget.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
 import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
 import { DAY, FREE_SPEC, harness, id, PAID_SPEC } from './harness.ts';
@@ -503,6 +504,88 @@ describe('videos', () => {
     await h.service.deleteVideo(h.account, render.id);
     expect(h.service.videoUrl(h.service.getRender(h.account, render.id))).toBeNull();
     expect(await h.storage.exists(videoKey(render.id))).toBe(false);
+  });
+
+  describe('with a limit on what is stored', () => {
+    /** Each video of the harness is "video of song". */
+    const VIDEO = 13;
+    const limited = async (limits: RenderLimits) => {
+      await h.close();
+      h = await harness({ startingCredits: 100, limits });
+    };
+
+    it('refuses new ones from an account that has its share, until it makes room', async () => {
+      await limited({ storedBytesPerAccount: 2 * VIDEO });
+      const first = await finished(PAID_SPEC);
+      await finished(PAID_SPEC);
+      const full = expect.objectContaining({
+        code: 'rate_limited',
+        message: expect.stringContaining('Delete some'),
+      });
+      await expect(finished(PAID_SPEC)).rejects.toThrow(full);
+      await expect(
+        h.service.retryRender(h.caller, first.id, { keep: [], drop: [] }),
+      ).rejects.toThrow(full);
+      const { account } = h.service.createAccount('192.0.2.9');
+      const request = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
+      await h.service.createRender({ account, ip: '192.0.2.9' }, request);
+      await h.worker.runOnce();
+
+      await h.service.deleteVideo(h.account, first.id);
+      expect((await finished(PAID_SPEC)).status).toBe('done');
+    });
+
+    const GB = 1e9;
+    const ask = async (from = h.caller, spec = PAID_SPEC) => {
+      const request = { uploadId: await h.upload(from.account), spec, selection: random };
+      return h.service.createRender(from, request);
+    };
+    const full = expect.objectContaining({
+      code: 'busy',
+      message: 'We have no room to keep more videos right now. Try again later',
+    });
+
+    it('refuses new ones from everybody when it is full, and lets waiting ones wait', async () => {
+      await limited({ storedBytes: 3 * GB });
+      // Larger than they were expected to be.
+      h.renderer.videoBytes = 1.5 * GB;
+      const ids: string[] = [];
+      for (let i = 0; i < 3; i++) ids.push((await ask()).id);
+      for (let i = 0; i < 3; i++) await h.worker.runOnce();
+      const statuses = () => ids.map((id) => h.service.getRender(h.account, id).status).sort();
+      expect(statuses()).toEqual(['done', 'done', 'queued']);
+      await expect(ask()).rejects.toThrow(full);
+
+      // One that expired takes room until its file is gone.
+      h.clock.now += 30 * DAY + 1;
+      expect(await h.worker.runOnce()).toBe(false);
+      await h.service.cleanUp();
+      await h.worker.runOnce();
+      expect(statuses()).toEqual(['done', 'done', 'done']);
+    });
+
+    it('keeps room for waiting ones, so that nobody pays for one that has to wait for it', async () => {
+      await limited({ storedBytes: 0.8 * GB });
+      const people = [1, 2, 3, 4, 5, 6].map((n) => {
+        const ip = `192.0.2.${n + 10}`;
+        return { account: h.service.createAccount(ip).account, ip };
+      });
+      const asked = people.flatMap((person) => [1, 2, 3, 4, 5].map(() => ask(person)));
+      const results = await Promise.allSettled(asked);
+      const refused = results.filter((it) => it.status === 'rejected');
+      expect(refused.map(({ reason }) => reason)).toEqual(Array(29).fill(full));
+      const spent = people.map(({ account }) => 100 - (h.store.account(account.id)?.credits ?? 0));
+      expect(spent.sort()).toEqual([0, 0, 0, 0, 0, 3]);
+    });
+
+    it('expects less of a song that turns out to be short', async () => {
+      await limited({ storedBytes: 0.5 * GB });
+      const { id } = await ask();
+      await expect(ask()).rejects.toThrow(full);
+      h.store.claimRender('worker', h.clock.now + 60_000);
+      h.store.startTry(id, 'worker', { presets: [], durationSeconds: 90 }, h.clock.now);
+      await ask();
+    });
   });
 
   it('cleans up expired videos and uploads, but not ones still needed', async () => {

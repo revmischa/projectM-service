@@ -12,6 +12,9 @@ export const MAX_ATTEMPTS = 2;
 /** A worker that hasn't renewed its lease for this long is taken to be dead. */
 export const LEASE_MS = 60_000;
 
+/** How long the disk gets to say how much is free, which takes a working one no time. */
+const DISK_MS = 10_000;
+
 /** What a worker needs to know about a render. Not whose it is. */
 export type Job = Pick<Render, 'id' | 'uploadId' | 'spec' | 'selection' | 'credits' | 'attempts'>;
 
@@ -116,6 +119,7 @@ export interface LocalQueueOptions {
   copies: Copies;
   budget?: RenderBudget;
   leaseMs?: number;
+  diskMs?: number;
   log?: (message: string, details: Record<string, unknown>) => void;
   now?: () => number;
 }
@@ -127,6 +131,7 @@ export class LocalQueue implements Queue {
   readonly #copies: Copies;
   readonly #budget: RenderBudget;
   readonly #leaseMs: number;
+  readonly #diskMs: number;
   readonly #log: NonNullable<LocalQueueOptions['log']>;
   readonly #now: () => number;
 
@@ -136,8 +141,25 @@ export class LocalQueue implements Queue {
     this.#copies = options.copies;
     this.#budget = options.budget ?? new RenderBudget(options.store);
     this.#leaseMs = options.leaseMs ?? LEASE_MS;
+    this.#diskMs = options.diskMs ?? DISK_MS;
     this.#log = options.log ?? (() => {});
     this.#now = options.now ?? Date.now;
+  }
+
+  /**
+   * Throws if the disk doesn't answer, so that others get their turn. An answer that still comes after
+   * that is ignored, or it could claim something that belongs to one of them by then.
+   */
+  async #hasRoom(videoBytes: number): Promise<boolean> {
+    let timer: NodeJS.Timeout | undefined;
+    const tooLong = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('The disk does not answer')), this.#diskMs);
+    });
+    try {
+      return await Promise.race([this.#storage.hasRoom(videoBytes), tooLong]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   async claim(owner: string) {
@@ -146,7 +168,7 @@ export class LocalQueue implements Queue {
     for (const { id } of abandoned) this.#log('took over a render', { id });
     if (abandoned.length > 0) return { tookOver: true };
     // What waits stays in the queue until there is room for it again.
-    if (this.#budget.refusal(now) || !(await this.#storage.hasRoom(0))) return {};
+    if (this.#budget.refusal(now) || !(await this.#hasRoom(0))) return {};
     return { job: this.#store.claimRender(owner, now + this.#leaseMs) };
   }
 
@@ -166,7 +188,7 @@ export class LocalQueue implements Queue {
     const render = this.#store.renderOf(id, owner);
     if (!render) return false;
     const most = maxVideoBytes(render.spec, chosen.durationSeconds) * this.#copies;
-    if (!(await this.#storage.hasRoom(most))) {
+    if (!(await this.#hasRoom(most))) {
       throw new NoRoomError('The service has no room for this video');
     }
     return this.#store.transaction(() => {
@@ -181,15 +203,19 @@ export class LocalQueue implements Queue {
     await this.#storage.store(videoKey(id), path);
   }
 
-  /** `publish` puts the video in its place. If either fails, neither has happened. */
-  async finish(id: string, owner: string, publish?: () => void) {
+  /**
+   * `video` says where the video is, if that isn't its place yet, and `publish` puts it there. If
+   * either fails, neither has happened.
+   */
+  async finish(id: string, owner: string, video?: { key: string; publish: () => void }) {
+    const bytes = await this.#storage.size(video?.key ?? videoKey(id));
     return this.#store.transaction(() => {
       const render = this.#store.renderOf(id, owner);
       if (!render) return false;
       const now = this.#now();
       const expiresAt = now + tierFor(render.credits).keepVideoMs;
-      if (!this.#store.finishRender(id, owner, now, expiresAt)) return false;
-      publish?.();
+      if (!this.#store.finishRender(id, owner, { now, expiresAt, bytes })) return false;
+      video?.publish();
       return true;
     });
   }
