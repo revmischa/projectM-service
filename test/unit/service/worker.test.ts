@@ -160,6 +160,28 @@ describe('Worker', () => {
     expect(seen).toEqual([0, 1]);
   });
 
+  it('only sends the newest once an earlier one got through', async () => {
+    await start();
+    const renewLease = h.store.renewLease.bind(h.store);
+    const stuck = Promise.withResolvers<void>();
+    const sent: unknown[] = [];
+    h.store.renewLease = async (id, owner, until, options) => {
+      if (options?.progress) sent.push(options.progress.seconds);
+      if (sent.length === 1) await stuck.promise;
+      return renewLease(id, owner, until, options);
+    };
+    h.renderer.during = async ({ onProgress }) => {
+      const reports = [10, 20, 30, 40].map((seconds) => {
+        h.clock.now += 10_000;
+        return onProgress?.({ seconds, durationSeconds: 90 });
+      });
+      stuck.resolve();
+      await Promise.all(reports);
+    };
+    await h.worker.runOnce();
+    expect(sent).toEqual([10, 40]);
+  });
+
   it('starts from zero with other presets', async () => {
     const renderId = await start();
     const made: unknown[] = [];

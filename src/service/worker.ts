@@ -281,12 +281,14 @@ export class Worker {
 
   /**
    * Passes on how far it is, but not all the time, except for the end. It's no problem if that fails.
-   * One at a time, so that an earlier one never replaces a later one. `settled` waits for the last.
+   * One at a time, so that an earlier one never replaces a later one. Of those that come meanwhile, only
+   * the newest waits. `settled` waits for both.
    */
   #reporter(id: string) {
     const { queue, log, reportMs = REPORT_MS } = this.#options;
     let next = Number.NEGATIVE_INFINITY;
-    let last = Promise.resolve();
+    let waiting: RenderProgress | undefined;
+    let sending: Promise<void> | undefined;
     const send = async ({ seconds, framePath }: RenderProgress) => {
       try {
         const frame = framePath && (await readFrame(framePath));
@@ -295,13 +297,22 @@ export class Worker {
         log('could not say how far a render is', { id, ...describe(error) });
       }
     };
-    const report = (progress: RenderProgress): Promise<void> => {
-      if (this.#now() < next && progress.seconds < progress.durationSeconds) return last;
-      next = this.#now() + reportMs;
-      last = last.then(() => send(progress));
-      return last;
+    const sendAll = async () => {
+      while (waiting) {
+        const progress = waiting;
+        waiting = undefined;
+        await send(progress);
+      }
+      sending = undefined;
     };
-    return { report, settled: () => last };
+    const report = async (progress: RenderProgress): Promise<void> => {
+      if (this.#now() < next && progress.seconds < progress.durationSeconds) return;
+      next = this.#now() + reportMs;
+      waiting = progress;
+      sending ??= sendAll();
+      await sending;
+    };
+    return { report, settled: async () => sending };
   }
 
   async #renderWithRetries(
