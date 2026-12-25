@@ -15,7 +15,7 @@ import { DAY } from '../service/harness.ts';
 
 const GB = 1e9;
 const MB = 1e6;
-const LOOP = '/backdrop/1f349e9a1d41.mp4';
+const LOOP = '/backdrop/c4023e169814.mp4';
 let dir: string;
 let storage: LocalStorage;
 let clock: number;

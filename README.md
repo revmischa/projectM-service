@@ -177,8 +177,8 @@ renders others into `data/backdrop`, which isn't in this repository, and the pag
 page goes through twelve by itself and then repeats them, since each takes a few megabytes.
 
 `pnpm backdrop` leaves out presets that flash over a large part of the picture. That check is rough and doesn't
-prove that a loop is safe for everyone. With `--public` it replaces the four, and a test fails if one of them is in
-`presets/removed.json`.
+prove that a loop is safe for everyone. With `--public` it replaces the four, and tests fail if one of them is in
+`presets/removed.json` or flashes too much.
 
 People without a song at hand can try one of ours, and watch what came out of it. `pnpm samples list.json`
 makes those from songs and finished videos and puts them in `data/samples`, which isn't in this repository.

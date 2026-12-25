@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promis
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadCatalog } from '../src/presets/pack.ts';
-import { FLASH_GRID, flashingShare } from '../src/render/flashing.ts';
+import { FLASH_GRID, flashingShare, MAX_FLASHING } from '../src/render/flashing.ts';
 import { renderVideo } from '../src/render/render.ts';
 import { DockerSandbox } from '../src/render/sandbox.ts';
 import { renderSpecSchema } from '../src/render/spec.ts';
@@ -13,7 +13,6 @@ import { writeSong } from './song.ts';
 const WARM_UP = 8;
 const LOOP = 10;
 const FPS = 24;
-const MAX_FLASHING = 0.1;
 /** How many are rendered at the same time. */
 const AT_ONCE = 3;
 
