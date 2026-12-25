@@ -5,7 +5,14 @@ import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { loadCatalog } from '../src/presets/pack.ts';
 import { DockerSandbox } from '../src/render/sandbox.ts';
-import { mainPlaylist, STREAMS, streamArgs, streamName } from '../src/render/streams.ts';
+import {
+  CODECS,
+  listName,
+  mainPlaylist,
+  STREAMS,
+  streamArgs,
+  streamName,
+} from '../src/render/streams.ts';
 
 const [listFile, outDir = 'data/samples'] = process.argv.slice(2);
 if (!listFile) {
@@ -14,8 +21,11 @@ if (!listFile) {
 }
 
 const FILE_ENDINGS = [
-  ...['.mp3', '.jpg', '.m3u8'],
-  ...STREAMS.flatMap((stream) => ['.m3u8', '.mp4'].map((type) => streamName('', stream) + type)),
+  ...['.mp3', '.jpg'],
+  ...CODECS.map((codec) => `${listName('', codec)}.m3u8`),
+  ...CODECS.flatMap((codec) => STREAMS.map((stream) => streamName('', codec, stream))).flatMap(
+    (name) => [`${name}.m3u8`, `${name}.mp4`],
+  ),
   // From before there were several qualities.
   ...['.webm', '.mp4'],
 ];
@@ -66,7 +76,8 @@ const catalog = await loadCatalog('data/presets/index.json', [
   'presets/removed.json',
   'presets/screened-out.json',
 ]);
-const sandbox = new DockerSandbox({ image: 'projectm-renderer', cpus: 8 });
+const gpu = process.env.RENDERER_GPU === 'true';
+const sandbox = new DockerSandbox({ image: 'projectm-renderer', cpus: 8, gpu });
 const from = dirname(resolve(listFile));
 await mkdir(dirname(out), { recursive: true });
 const work = await mkdtemp(`${out}.`);
@@ -80,8 +91,9 @@ async function ffmpeg(...args: string[]) {
       { host: from, container: '/from', writable: false },
       { host: work, container: '/to', writable: true },
     ],
-    // 4K takes a while: many minutes for a long song.
-    timeoutMs: 2 * 60 * 60_000,
+    // 4K takes a while without a GPU: hours for a long song.
+    timeoutMs: 6 * 60 * 60_000,
+    gpu,
   });
   if (exitCode !== 0) throw new Error(stderr);
 }
@@ -92,9 +104,17 @@ const list = [];
 for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of samples) {
   await ffmpeg('-i', `/from/${audio}`, '-vn', '-b:a', '256k', `/to/${id}.mp3`);
   const name = `${id}-${version}`;
-  for (const stream of STREAMS) await ffmpeg(...streamArgs(`/from/${video}`, '/to', name, stream));
-  const playlists = STREAMS.map((s) => readFile(join(work, `${streamName(name, s)}.m3u8`), 'utf8'));
-  await writeFile(join(work, `${name}.m3u8`), mainPlaylist(name, await Promise.all(playlists)));
+  for (const codec of CODECS) {
+    const playlists: string[] = [];
+    for (const stream of STREAMS) {
+      const job = { input: `/from/${video}`, folder: '/to', id: name, codec, stream, gpu };
+      await ffmpeg(...streamArgs(job));
+      const file = join(work, `${streamName(name, codec, stream)}.m3u8`);
+      playlists.push(await readFile(file, 'utf8'));
+    }
+    const list = join(work, `${listName(name, codec)}.m3u8`);
+    await writeFile(list, mainPlaylist(name, codec, playlists));
+  }
   const still = ['-ss', String(posterSeconds), '-i', `/from/${video}`, '-frames:v', '1'];
   await ffmpeg(...still, '-vf', 'scale=1280:-2', '-q:v', '4', `/to/${id}.jpg`);
   const shown = presets.map((preset, i) => {

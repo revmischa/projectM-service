@@ -3,6 +3,10 @@
 /** How often a video may be broken in a way that starting its decoder again can help with. */
 const REPAIRS = 2;
 
+/** 4K at 60 frames, the most there is. HEVC looks better, and has a list of its own. */
+const HEVC = 'video/mp4; codecs="hvc1.1.6.L153.B0"';
+const listOf = (video, playsHevc) => `${video}${playsHevc ? '-hevc' : ''}.m3u8`;
+
 /** Fewer than it does by itself, which takes most of a minute before anyone hears about it. */
 function retries({ default: policy }) {
   const errorRetry = { ...policy.errorRetry, maxNumRetry: 2, retryDelayMs: 1000 };
@@ -10,8 +14,8 @@ function retries({ default: policy }) {
 }
 
 /**
- * Returns a function that loads a video and plays it. Nothing is loaded before that. Calls
- * `onProblem` if it can't be played, or can't go on.
+ * Returns a function that loads a video, given its address without the ending, and plays it.
+ * Nothing is loaded before that. Calls `onProblem` if it can't be played, or can't go on.
  */
 export async function createPlayer(video, onProblem) {
   // Some browsers can do all of this themselves.
@@ -23,8 +27,9 @@ export async function createPlayer(video, onProblem) {
   const play = () => video.play().catch(() => {});
   if (!Hls) {
     video.addEventListener('error', () => video.hasAttribute('src') && onProblem());
-    return (url) => {
-      video.src = url;
+    const playsHevc = video.canPlayType(HEVC) !== '';
+    return (address) => {
+      video.src = listOf(address, playsHevc);
       play();
     };
   }
@@ -40,8 +45,9 @@ export async function createPlayer(video, onProblem) {
     manifestLoadPolicy: retries(manifestLoadPolicy),
     playlistLoadPolicy: retries(playlistLoadPolicy),
   };
+  const playsHevc = (window.ManagedMediaSource ?? window.MediaSource).isTypeSupported(HEVC);
   let hls;
-  return (url) => {
+  return (address) => {
     hls?.destroy();
     const current = new Hls(config);
     hls = current;
@@ -60,7 +66,7 @@ export async function createPlayer(video, onProblem) {
       // Until it knows how large the player is, or it may start with 4K.
       if (current.autoLevelCapping === -1) current.autoLevelCapping = 0;
     });
-    current.loadSource(url);
+    current.loadSource(listOf(address, playsHevc));
     current.attachMedia(video);
     play();
   };
