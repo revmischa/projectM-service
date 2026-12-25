@@ -283,6 +283,10 @@ So a GPU does help: 3 times faster at 1080p with half the CPU, and close to 4 ti
 quarter of it. About 5 seconds of each GPU run is startup and shader compilation, so longer songs do
 better than this. A 60 second song at 720p on 8 threads took 46.5 seconds.
 
+Since then, the image has a saved list of GStreamer's plugins, so a job no longer looks at all of
+them first. A 36 second song at 1080p30 went from 11.8 to 10.2 seconds on the GPU (medians of 6
+runs each). On the CPU it saves about 0.3 seconds.
+
 ### Estimated cost of a 4 minute song
 
 The clip times above, times 20, at on-demand prices in us-east-1 on 2026-12-22. These are estimates:
