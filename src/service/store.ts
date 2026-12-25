@@ -1095,10 +1095,15 @@ export class Store {
     }));
   }
 
-  /** What a worker is through with since then, for what it cost. */
+  /**
+   * What a worker is through with since then, for what it cost. It stops counting when the lease ends:
+   * after that it waited, for another worker or for someone to notice that the worker is gone.
+   */
   async rendered(since: number): Promise<Rendered[]> {
     const rows = await this.#all(
-      `SELECT spec, status, duration_seconds, finished_at - claimed_at AS took, bytes FROM renders
+      `SELECT spec, status, duration_seconds, bytes,
+         least(finished_at, lease_until) - claimed_at AS took
+       FROM renders
        WHERE status IN ('done', 'failed') AND created_at >= ? AND claimed_at IS NOT NULL`,
       since,
     );

@@ -220,8 +220,9 @@ compared. Options: `--gpu`, `--cpus`, `--parallel`, `--formats 1080p60,4k30`, `-
 
 `pnpm costs --per-hour 0.41` does the same for the videos that people made in the last 30 days, and compares it with
 what their credits bring in after the card fee. Options: `--days`, `--minutes`, `--per-gb-month`, `--fee 2.9+30`. Without a
-`DATABASE_URL`, stop the service first. An attempt whose worker died isn't counted, and neither is the time that a machine
-waits for work, which matters if it's paid by the hour.
+`DATABASE_URL`, stop the service first. Credits that were given away bring in nothing, so the real income is lower. If a
+video's worker died, only the last attempt counts. The time that a machine waits for work isn't in there either, which matters if
+it's paid by the hour.
 
 ## Presets
 

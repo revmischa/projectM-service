@@ -13,5 +13,7 @@ if (!target) {
 Copies the database and DATA_DIR. Stop the service first, unless it has a DATABASE_URL.`);
   process.exit(2);
 }
+// It has everyone's songs and videos.
+process.umask(0o077);
 await backUp(databaseOf(process.env), target, { databaseOnly: values['database-only'] });
 console.log(`The backup is in ${target}`);

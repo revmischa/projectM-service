@@ -151,6 +151,29 @@ describe('Worker', () => {
     expect(await h.store.rendered(h.clock.now + 1)).toEqual([]);
   });
 
+  it('does not count waiting as work', async () => {
+    const queue = new LocalQueue({
+      ...{ store: h.store, storage: h.storage, copies: 2, now: () => h.clock.now },
+    });
+    const canceled = await start();
+    await queue.claim('worker');
+    h.clock.now += 10_000;
+    await queue.requeue(canceled, 'worker', { countAttempt: false });
+    h.clock.now += 5 * 60 * 60_000;
+    await h.service.deleteVideo(h.account, canceled);
+
+    const abandoned = await start();
+    for (const owner of ['first', 'second']) {
+      await queue.claim(owner);
+      // Off for the night.
+      h.clock.now += 8 * 60 * 60_000;
+      await queue.claim('someone');
+    }
+    expect((await fresh(abandoned)).status).toBe('failed');
+    const took = (await h.store.rendered(0)).map(({ tookMs }) => tookMs);
+    expect(took).toEqual([60_000, 60_000]);
+  });
+
   it('starts from zero with other presets', async () => {
     const renderId = await start();
     const made: unknown[] = [];

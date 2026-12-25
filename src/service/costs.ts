@@ -33,9 +33,11 @@ export interface Usage {
   cost: number | null;
 }
 
+export const kindOf = ({ quality, fps }: RenderSpec) => `${quality}${fps}`;
+
 /** Leaves out kinds of which none was finished. The cheapest to make comes first. */
 export function usageByKind(rendered: Rendered[], prices?: Prices): Usage[] {
-  const kinds = Map.groupBy(rendered, ({ spec }) => `${spec.quality}${spec.fps}`);
+  const kinds = Map.groupBy(rendered, ({ spec }) => kindOf(spec));
   const sum = (all: Rendered[], of: (one: Rendered) => number) =>
     all.reduce((total, one) => total + of(one), 0);
   return [...kinds]

@@ -1,8 +1,10 @@
 // Shows what the videos of the last days took and cost, to set prices with.
+import { access } from 'node:fs/promises';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { databaseOf } from '../src/config.ts';
 import { CREDIT_PACK } from '../src/payments/payments.ts';
-import { creditIncome, usageByKind } from '../src/service/costs.ts';
+import { creditIncome, kindOf, usageByKind } from '../src/service/costs.ts';
 import { connect } from '../src/service/database.ts';
 import { Store } from '../src/service/store.ts';
 
@@ -36,10 +38,21 @@ const income = creditIncome(CREDIT_PACK, {
   cents: number('fee', cents),
 });
 
-const store = new Store(await connect(databaseOf(process.env)));
+process.umask(0o077);
+const database = databaseOf(process.env);
+if (!database.url) {
+  // Opening it would make a new one.
+  const folder = join(database.dataDir, 'database');
+  await access(folder).catch(() => {
+    console.error(`There is no database in ${folder}. Set DATA_DIR or DATABASE_URL`);
+    process.exit(1);
+  });
+}
+const store = new Store(await connect(database));
 try {
-  const usage = usageByKind(await store.rendered(Date.now() - days * 24 * 60 * 60 * 1000), prices);
-  if (usage.length === 0) console.log(`No videos were made in the last ${days} days`);
+  const rendered = await store.rendered(Date.now() - days * 24 * 60 * 60 * 1000);
+  const usage = usageByKind(rendered, prices);
+  if (usage.length === 0) console.log(`No videos were finished in the last ${days} days`);
   else {
     const song = `A ${minutes} minute song`;
     console.log(
@@ -57,6 +70,15 @@ try {
     }
     if (!prices)
       console.log('\nWith --per-hour <dollars> for the machine, it also says what they cost.');
+  }
+  const kinds = new Set(usage.map(({ kind }) => kind));
+  const lost = rendered.filter(({ spec }) => !kinds.has(kindOf(spec)));
+  if (lost.length > 0) {
+    const machineMinutes = lost.reduce((sum, { tookMs }) => sum + tookMs, 0) / 60_000;
+    const which = [...new Set(lost.map(({ spec }) => kindOf(spec)))].join(', ');
+    console.log(
+      `\nNot included: ${lost.length} failed in ${which}, where none was finished. They took ${machineMinutes.toFixed(1)} minutes`,
+    );
   }
 } finally {
   await store.close();
