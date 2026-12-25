@@ -80,6 +80,7 @@ export async function startServer(
   app.route(
     '/',
     fileRoutes(storage, {
+      samples: join(config.dataDir, 'samples'),
       isKnown: (key) => store.isFileKnown(key),
       maxBytesPerDay: config.maxDownloadBytesPerDay,
     }),

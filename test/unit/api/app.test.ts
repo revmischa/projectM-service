@@ -29,7 +29,15 @@ function start(maxBytesPerDay?: number) {
     log: (message) => logged.push(message),
   });
   const isKnown = (key: string) => h.store.isFileKnown(key);
-  app.route('/', fileRoutes(h.storage, { isKnown, now: () => h.clock.now, maxBytesPerDay }));
+  app.route(
+    '/',
+    fileRoutes(h.storage, {
+      isKnown,
+      now: () => h.clock.now,
+      maxBytesPerDay,
+      samples: join(h.dir, 'samples'),
+    }),
+  );
   app.route(
     '/',
     payments.routes((purchase) => h.service.addPurchase(purchase)),
@@ -286,6 +294,36 @@ describe('API', () => {
     };
     await send('before');
     await send('during');
+  });
+
+  it('serves the samples, if there are any', async () => {
+    expect((await call('GET', '/samples/index.json')).body).toEqual({ samples: [] });
+    expect((await app.request('/samples/a.mp4')).status).toBe(404);
+    await mkdir(join(h.dir, 'samples'));
+    await writeFile(join(h.dir, 'samples/a.mp4'), '0123456789');
+    await writeFile(join(h.dir, 'secret.mp4'), 'no');
+    const part = await app.request('/samples/a.mp4', { headers: { range: 'bytes=2-4' } });
+    expect([part.status, part.headers.get('content-type'), await part.text()]).toEqual([
+      ...[206, 'video/mp4', '234'],
+    ]);
+    for (const path of ['..%2Fsecret.mp4', 'a.txt', '.mp4']) {
+      expect((await app.request(`/samples/${path}`)).status).toBe(404);
+    }
+  });
+
+  it('keeps most of the daily downloads for videos', async () => {
+    start(100);
+    const { body } = await call('POST', '/v1/renders', { uploadId: await upload() });
+    await h.worker.runOnce();
+    const { videoUrl } = (await call('GET', `/v1/renders/${body.id}`)).body;
+    await mkdir(join(h.dir, 'samples'));
+    await writeFile(join(h.dir, 'samples/a.mp4'), '0123456789');
+    const sample = async () => (await app.request('/samples/a.mp4')).text();
+    expect([await sample(), await sample()]).toEqual(['0123456789', '0123456789']);
+    expect(await sample()).toContain('busy');
+    expect(await (await app.request(videoUrl)).text()).toBe('video of song');
+    h.clock.now += DAY;
+    expect(await sample()).toBe('0123456789');
   });
 
   it('searches presets', async () => {
