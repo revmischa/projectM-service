@@ -39,10 +39,10 @@ const sandbox = new DockerSandbox({
 });
 const work = await mkdtemp(resolve('data/.backdrop-'));
 
-async function ffmpeg(...args: string[]) {
+async function ffmpeg(folder: string, ...args: string[]) {
   const { exitCode, stdout, stderr } = await sandbox.run({
     argv: ['ffmpeg', '-v', 'error', '-y', ...args],
-    mounts: [{ host: work, container: '/work', writable: true }],
+    mounts: [{ host: folder, container: '/work', writable: true }],
     timeoutMs: 120_000,
   });
   if (exitCode !== 0) throw new Error(stderr);
@@ -105,14 +105,18 @@ try {
     for (let preset = waiting.shift(); preset; preset = waiting.shift()) {
       const { id, path, name } = preset;
       const source = resolve('data/presets/pack', path);
+      // One for each, since the sandbox limits how much a folder can hold.
+      const folder = join(work, id);
+      await mkdir(folder);
       await renderVideo(sandbox, {
-        ...{ audioPath, outputPath: join(work, `${id}-full.mp4`), maxDurationSeconds: 60 },
+        ...{ audioPath, outputPath: join(folder, 'full.mp4'), maxDurationSeconds: 60 },
         choosePresets: () => [source],
         spec: renderSpecSchema.parse({ quality: '720p', fps: 30, presetSeconds: 60 }),
       });
-      const [full, loop, still] = [`/work/${id}-full.mp4`, `/work/${id}.mp4`, `/work/${id}.jpg`];
+      const [full, loop, still] = ['/work/full.mp4', `/work/${id}.mp4`, `/work/${id}.jpg`];
       const encode = ['-an', '-c:v', 'libx264', '-preset', 'slow', '-crf', '33'];
       await ffmpeg(
+        folder,
         '-i',
         full,
         '-filter_complex',
@@ -122,12 +126,13 @@ try {
         '+faststart',
         loop,
       );
+      await rm(join(folder, 'full.mp4'));
       const small = ['-vf', 'scale=64:36:flags=area,format=gray', '-f', 'rawvideo', '-'];
-      const share = flashingShare(await ffmpeg('-i', loop, ...small));
+      const share = flashingShare(await ffmpeg(folder, '-i', loop, ...small));
       console.log(id, `${Math.round(share * 100)}% flashes`, name);
       if (share > MAX_FLASHING) continue;
-      await ffmpeg('-i', loop, '-frames:v', '1', '-q:v', '6', still);
-      await copyFile(source, join(work, `${id}.milk`));
+      await ffmpeg(folder, '-i', loop, '-frames:v', '1', '-q:v', '6', still);
+      await copyFile(source, join(folder, `${id}.milk`));
       kept.add(id);
     }
   };
@@ -135,9 +140,10 @@ try {
   if (kept.size === 0) throw new Error('All of them flash too much');
   await rm(out, { recursive: true, force: true });
   await mkdir(out);
-  for (const file of await readdir(work)) {
-    if (/^[0-9a-f]{12}\.\w+$/.test(file) && kept.has(file.split('.')[0] ?? ''))
-      await copyFile(join(work, file), join(out, file));
+  for (const id of kept) {
+    for (const file of await readdir(join(work, id))) {
+      await copyFile(join(work, id, file), join(out, file));
+    }
   }
   const list = presets.filter(({ id }) => kept.has(id)).map(({ id, name }) => ({ id, name }));
   await writeFile(join(out, 'index.json'), `${JSON.stringify(list, null, 2)}\n`);
