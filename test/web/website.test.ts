@@ -135,10 +135,11 @@ async function make() {
   await videos().first().locator('video').waitFor();
 }
 
-async function buy() {
+async function buy({ hasKey = false } = {}) {
   await button('Buy credits').click();
   await button('Save with a passkey').click();
-  await button('Pay').click();
+  if (hasKey) await button('Go on to payment').click();
+  await button('Pay', true).click();
   await page.getByText('Thank you, your payment went through').waitFor();
   expect(page.url()).toBe(`${url}/`);
   await page.getByText('Credits: 5').waitFor();
@@ -518,6 +519,7 @@ it('takes a key that someone wrote down', async () => {
 
   await button('Sign in').click();
   await button('New here? Create a passkey').click();
+  await button('Done').click();
   await accountMenu().click();
   await button('Sign out', true).click();
   await button('Sign in').waitFor();
@@ -561,6 +563,60 @@ it('asks who it is before permanent changes, and then goes on', async () => {
   await button('Sign in', true).waitFor();
   expect(signIns).toHaveLength(2);
   expect(h.store.passkey(id)).toBeUndefined();
+});
+
+it('does not change an account that another tab has opened since', async () => {
+  await make();
+  const id = String(await accountId());
+  const saved = h.service.createAccount('192.0.2.1');
+  const token = h.signIn.exchangeKeys(undefined, [saved.apiKey]).token ?? '';
+  // Nobody tells the page.
+  await page.context().addCookies([{ name: 'session', value: token, url }]);
+  await page.getByText('Your data').click();
+  const footer = page.locator('footer');
+  await footer.getByRole('button', { name: 'Delete everything' }).click();
+  await footer.getByRole('button', { name: 'Really delete' }).click();
+  await page.getByText('Another account is open in this browser now').waitFor();
+  // Now it shows that one.
+  await expect.poll(() => videos().count()).toBe(0);
+  expect([h.store.isClosed(id), h.store.isClosed(saved.account.id)]).toEqual([false, false]);
+});
+
+it('deletes what older keys lead to as well', async () => {
+  const [one, two] = [1, 2].map(() => h.service.createAccount('192.0.2.1'));
+  if (!one || !two) throw new Error('No accounts');
+  await page.evaluate(`localStorage.setItem('apiKey', '${one.apiKey}');
+    localStorage.setItem('oldKeys', '["${two.apiKey}"]')`);
+  await page.reload();
+  await page.locator('#earlier').waitFor();
+  await page.getByText('Your data').click();
+  const footer = page.locator('footer');
+  await footer.getByRole('button', { name: 'Delete everything' }).click();
+  await footer.getByRole('button', { name: 'Really delete' }).click();
+  await expect.poll(() => h.store.isClosed(two.account.id)).toBe(true);
+  expect(h.store.isClosed(one.account.id)).toBe(true);
+  await expect.poll(accountId).toBeUndefined();
+});
+
+it('offers another key when an account that has one is saved, and then goes on to buy', async () => {
+  await make();
+  await page.getByText('For scripts and agents').click();
+  await button('Create a key').click();
+  await page.getByText('Copy it now').waitFor();
+  const old = await page.locator('#key').inputValue();
+  await button('Buy credits').click();
+  await button('Save with a passkey').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('can still spend the credits').waitFor();
+  expect(page.url()).toBe(`${url}/`);
+  await button('Replace key').click();
+  await dialog.getByText('The old key has stopped working').waitFor();
+  const key = await page.locator('#dialog-key').inputValue();
+  expect(h.service.authenticate(key).id).toBe(await accountId());
+  expect(() => h.service.authenticate(old)).toThrow('Unknown');
+  await button('Go on to payment').click();
+  await button('Pay', true).click();
+  await page.getByText('Credits: 5').waitFor();
 });
 
 it('changes nothing when the passkey turns out to be for another account', async () => {
@@ -663,7 +719,7 @@ it('says where the credits went when another tab changed the account during a pa
   await accountMenu(other).waitFor();
 
   await page.bringToFront();
-  await button('Pay').click();
+  await button('Pay', true).click();
   await page.getByText('The credits went to the account that you bought them with').waitFor();
   expect(await page.getByText('show up above').isVisible()).toBe(false);
   await page.getByText('Credits: 0').waitFor();
@@ -805,6 +861,41 @@ it('signs in with Google if that is set up, and says when it did not work', asyn
   }
 });
 
+it('tells other tabs about Google, and goes on with what it was for', async () => {
+  const provider = await fakeProvider(`${url}/v1/session/google/callback`);
+  try {
+    await start({ creditsForSale: true, google: provider.google });
+    await make();
+    await page.getByText('For scripts and agents').click();
+    await button('Create a key').click();
+    await page.getByText('Copy it now').waitFor();
+    const other = await page.context().newPage();
+    other.setDefaultTimeout(8000);
+    await other.goto(url);
+    await other.locator('.video video').waitFor();
+    await button('Buy credits').click();
+    await button('Continue with Google').click();
+    await page.getByText('can still spend the credits').waitFor();
+    expect(page.url()).toBe(`${url}/`);
+    await accountMenu(other).waitFor();
+    await button('Go on to payment').click();
+    await button('Pay', true).click();
+    await page.getByText('Credits: 5').waitFor();
+    await page.goto(url);
+
+    // Someone new goes straight on.
+    provider.subject = 'someone else';
+    await accountMenu().click();
+    await button('Sign out', true).click();
+    await button('Buy credits').click();
+    await button('Continue with Google').click();
+    await button('Pay', true).click();
+    await page.getByText('Credits: 5').waitFor();
+  } finally {
+    await provider.close();
+  }
+});
+
 /** Makes a video and buys credits where nobody can sign in, and expects the page to say why. */
 async function goWithout(reason: string) {
   await make();
@@ -816,7 +907,7 @@ async function goWithout(reason: string) {
   await button('Buy credits').click();
   await page.getByText('Your credits will only be in this browser').waitFor();
   await button('Buy without saving').click();
-  await button('Pay').click();
+  await button('Pay', true).click();
   await page.getByText('Credits: 5').waitFor();
 }
 
@@ -844,12 +935,12 @@ it('makes a key for scripts, shows it once and revokes it', async () => {
   await page.getByText('For scripts and agents').click();
   await button('Create a key').click();
   await page.getByText('Copy it now').waitFor();
-  const key = await page.getByLabel('Your new key').inputValue();
+  const key = await page.locator('#key').inputValue();
   expect(h.service.authenticate(key)).toMatchObject({ credits: 0 });
   await page.reload();
   await page.getByText('For scripts and agents').click();
-  await page.getByText('This account has a key').waitFor();
-  expect(await page.getByLabel('Your new key').isVisible()).toBe(false);
+  await page.getByText('This account has a key. If you lost it').waitFor();
+  expect(await page.locator('#key').isVisible()).toBe(false);
   await button('Revoke the key').click();
   await button('Create a key').waitFor();
   expect(() => h.service.authenticate(key)).toThrow('Unknown API key');
@@ -1023,7 +1114,7 @@ it('shares one account between tabs', async () => {
 
   // Browsers only make passkeys for the tab in front.
   await first.bringToFront();
-  await buy();
+  await buy({ hasKey: true });
   await other.getByText('Credits: 5').waitFor();
   await other.bringToFront();
   await accountMenu(other).click();

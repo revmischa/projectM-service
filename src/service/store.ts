@@ -450,6 +450,7 @@ export class Store {
   ): { uploads: string[]; videos: string[]; checkouts: string[] } {
     return this.transaction(() => {
       this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', closedKey(id), id);
+      this.#run('UPDATE accounts SET moved_key_hash = NULL WHERE moved_to = ?', id);
       this.#run('UPDATE renders SET idempotency_key = NULL WHERE account_id = ?', id);
       for (const table of ['sessions', 'passkeys', 'identities']) {
         this.#run(`DELETE FROM ${table} WHERE account_id = ?`, id);

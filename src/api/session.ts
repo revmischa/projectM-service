@@ -5,6 +5,7 @@ import { createMiddleware } from 'hono/factory';
 import { ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
 import { SESSION_MS, type SignIn } from '../service/sign-in.ts';
+import type { Account } from '../service/store.ts';
 import { requestLimit } from './client.ts';
 import {
   apiKeySchema,
@@ -56,6 +57,16 @@ export function checkForeignOrigin(c: Context, { origin }: Pick<SignIn, 'origin'
 export function checkOrigin(c: Context, { origin }: Pick<SignIn, 'origin'>): void {
   if (['GET', 'HEAD'].includes(c.req.method) || c.req.header('origin') === origin) return;
   throw new ServiceError('wrong_origin', `This only works on ${origin}`);
+}
+
+/**
+ * Tabs share the cookie, so another one may have signed in to a different account. The page says
+ * which one it shows, so that a permanent change can't end up in the other one.
+ */
+export function checkShown(c: Context, account: Account | undefined): void {
+  if (!account || c.req.header('x-account') === account.id) return;
+  const message = 'Another account is open in this browser now. Nothing was changed';
+  throw new ServiceError('other_account', message);
 }
 
 const json = <T>(schema: T, description: string) => ({
@@ -140,6 +151,12 @@ export function addSessionRoutes(
   const remember = (c: Context, token: string | undefined) => {
     if (token) cookie.set(c, token);
   };
+  /** The token, for a permanent change. */
+  const forChange = (c: Context) => {
+    const token = cookie.get(c);
+    checkShown(c, signIn.account(token));
+    return token;
+  };
   const countTry = requestLimit(SIGN_INS_PER_MINUTE);
   const limitTries = createMiddleware(async (c, next) => {
     countTry(clientIp(c));
@@ -181,10 +198,10 @@ export function addSessionRoutes(
     return c.json(result, 200);
   });
   app.openapi(routes.startPasskey, async (c) =>
-    c.json({ ...(await signIn.startPasskey(cookie.get(c))) }, 200),
+    c.json({ ...(await signIn.startPasskey(forChange(c))) }, 200),
   );
   app.openapi(routes.addPasskey, async (c) => {
-    cookie.set(c, await signIn.addPasskey(cookie.get(c), c.req.valid('json')));
+    cookie.set(c, await signIn.addPasskey(forChange(c), c.req.valid('json')));
     return c.body(null, 204);
   });
   app.openapi(routes.startSignIn, async (c) => {
@@ -198,7 +215,9 @@ export function addSessionRoutes(
   });
   app.openapi(routes.startGoogle, async (c) => {
     const link = c.req.valid('query').link === 'true';
-    const { url, token } = await signIn.startGoogle(cookie.get(c), { link });
+    const { url, token } = await signIn.startGoogle(link ? forChange(c) : cookie.get(c), {
+      link,
+    });
     remember(c, token);
     return c.json({ url }, 200);
   });
@@ -206,19 +225,19 @@ export function addSessionRoutes(
   app.openapi(routes.finishGoogle, async (c) => {
     try {
       cookie.set(c, await signIn.finishGoogle(cookie.get(c), c.req.valid('query'), clientIp(c)));
-      return c.redirect('/', 302);
+      return c.redirect('/?signed-in', 302);
     } catch (error) {
       if (!(error instanceof ServiceError)) throw error;
       return c.redirect(`/?problem=${error.code}`, 302);
     }
   });
   app.openapi(routes.removeSignIn, (c) => {
-    signIn.remove(cookie.get(c), c.req.valid('param'));
+    signIn.remove(forChange(c), c.req.valid('param'));
     return c.body(null, 204);
   });
-  app.openapi(routes.createKey, (c) => c.json({ apiKey: signIn.createKey(cookie.get(c)) }, 201));
+  app.openapi(routes.createKey, (c) => c.json({ apiKey: signIn.createKey(forChange(c)) }, 201));
   app.openapi(routes.revokeKey, (c) => {
-    signIn.revokeKey(cookie.get(c));
+    signIn.revokeKey(forChange(c));
     return c.body(null, 204);
   });
 }

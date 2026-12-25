@@ -392,6 +392,15 @@ describe('an account without a sign-in', () => {
 });
 
 describe('Google', () => {
+  it('leaves an account alone that another tab got while the answer was checked', async () => {
+    const { url, token } = await h.signIn.startGoogle(undefined);
+    const back = new URL((await fetch(url, { redirect: 'manual' })).headers.get('location') ?? '');
+    const answer = h.signIn.finishGoogle(token, Object.fromEntries(back.searchParams), IP);
+    const other = h.signIn.start(token, IP);
+    await expect(answer).rejects.toMatchObject(failed);
+    expect(h.signIn.account(other)).toBeDefined();
+  });
+
   it('goes on after an answer that nobody asked for', async () => {
     const one = browser();
     const { url, token } = await h.signIn.startGoogle(undefined);
@@ -647,13 +656,17 @@ describe('the keys that browsers used to keep', () => {
     const mine = credits(first.account) ?? 0;
     const keys = [first.apiKey, 'pm_unknown', second.apiKey, second.apiKey];
     const { token, ...result } = h.signIn.exchangeKeys(undefined, keys);
-    expect(result).toEqual({ unknown: [1], others: [2, 3], needsSignIn: [], forScripts: [] });
+    expect(result).toEqual({
+      ...{ unknown: [1], others: [2, 3], needsSignIn: [], forScripts: [] },
+      opened: first.account.id,
+    });
     expect(h.signIn.account(token)).toMatchObject({ id: first.account.id, credits: mine });
     expect(h.service.authenticate(second.apiKey)).toMatchObject({ credits: 7 });
 
     const moved = h.signIn.exchangeKeys(token, [second.apiKey], { move: true });
     expect(moved).toEqual({
       token: undefined,
+      opened: null,
       unknown: [],
       others: [],
       needsSignIn: [],
@@ -675,6 +688,7 @@ describe('the keys that browsers used to keep', () => {
     const again = h.signIn.exchangeKeys(undefined, [apiKey]);
     expect(again).toEqual({
       token: undefined,
+      opened: null,
       unknown: [],
       others: [],
       needsSignIn: [0],
@@ -696,7 +710,8 @@ describe('the API key', () => {
     const key = h.signIn.createKey(one.token);
     for (const move of [false, true]) {
       expect(h.signIn.exchangeKeys(undefined, [key], { move })).toEqual({
-        ...{ token: undefined, unknown: [], others: [], needsSignIn: [], forScripts: [0] },
+        ...{ token: undefined, opened: null },
+        ...{ unknown: [], others: [], needsSignIn: [], forScripts: [0] },
       });
       const other = browser();
       const mine = other.start().credits;

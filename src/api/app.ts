@@ -30,7 +30,13 @@ import {
   toUploadView,
   uploadSchema,
 } from './schemas.ts';
-import { addSessionRoutes, checkForeignOrigin, checkOrigin, sessionCookie } from './session.ts';
+import {
+  addSessionRoutes,
+  checkForeignOrigin,
+  checkOrigin,
+  checkShown,
+  sessionCookie,
+} from './session.ts';
 
 export interface AppOptions {
   service: RenderService;
@@ -307,7 +313,10 @@ export function createApp(options: AppOptions) {
   app.openapi(routes.account, (c) => c.json(toAccountView(service, c.get('account')), 200));
   app.openapi(routes.deleteAccount, async (c) => {
     const token = c.get('session');
-    if (token) signIn.checkConfirmed(token);
+    if (token) {
+      checkShown(c, c.get('account'));
+      signIn.checkConfirmed(token);
+    }
     await service.deleteAccount(c.get('account'), { confirmed: token !== undefined });
     return c.body(null, 204);
   });

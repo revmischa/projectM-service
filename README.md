@@ -92,7 +92,8 @@ things too: their refunds and disputes are remembered for 30 days and change not
 ### Previews
 
 To let people try the paid qualities for free, leave `PAYMENTS` off and set `STARTING_CREDITS`. It doesn't start with
-that and `PAYMENTS=stripe`. Always
+that and `PAYMENTS=stripe`. Don't sell credits on the database of such a preview later either, since the free
+ones that were given out are still in there. Start with a new one. Always
 set these as well when it runs on a public address:
 
 - `HOST=0.0.0.0` if a proxy on another machine or in another container has to reach it. By default it only

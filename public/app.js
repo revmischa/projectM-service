@@ -89,6 +89,8 @@ async function call(method, path, body, headers = {}, signal = undefined) {
   }
   if (response.ok) return answer;
   const { code, message } = answer.error;
+  // It shows the one that is open now, before anyone tries again.
+  if (code === 'other_account') begin().catch(() => {});
   if (code === 'unauthorized') {
     begin().catch(() => {});
     throw Object.assign(new Error('You are signed out. Sign in again'), { code, refused: true });
@@ -113,8 +115,8 @@ const costOf = (quality, fps = 30) =>
 const canPay = (credits) => credits <= account.credits;
 
 /** While a tab holds the lock, the others wait. An answer that never comes must not hold it forever. */
-const withinLock = (method, path, body) =>
-  call(method, path, body, {}, AbortSignal.timeout(15_000));
+const withinLock = (method, path, body, headers) =>
+  call(method, path, body, headers, AbortSignal.timeout(15_000));
 
 let signingUp = null;
 /** Only once it is needed: the number of new accounts from one address is limited. */
@@ -755,9 +757,12 @@ const TITLES = { 'sign-in': 'Sign in', save: 'Save this account', buy: 'Save thi
 const PASSKEY = 'A passkey is your fingerprint, face or screen lock instead of a password.';
 /** Why the dialog is open: `sign-in`, `save`, or `buy` to go on to the payment page. */
 let purpose = 'sign-in';
+/** After the first save of an account with a key, which its owner may have forgotten. */
+let keyNotice = false;
 
 function openDialog(why) {
   purpose = why;
+  keyNotice = false;
   show('');
   drawSession();
   $('account-dialog').showModal();
@@ -790,8 +795,8 @@ function signInRow({ id, provider, createdAt }) {
   remove.setAttribute('aria-label', `Remove ${name}`);
   remove.onclick = () =>
     run(remove, async () => {
-      await confirmed(() =>
-        call('DELETE', `/v1/session/sign-ins/${provider}/${encodeURIComponent(id)}`),
+      await confirmed((change) =>
+        change('DELETE', `/v1/session/sign-ins/${provider}/${encodeURIComponent(id)}`),
       );
       await showAccount();
     });
@@ -820,6 +825,13 @@ function drawSession() {
       ? 'Before you buy'
       : TITLES[purpose];
   $('dialog-text').textContent = dialogText();
+  $('key-notice').hidden = !keyNotice || !saved;
+  $('replaced-key').hidden = !$('dialog-key').value;
+  $('replace-key').hidden = Boolean($('dialog-key').value);
+  $('key-notice-text').textContent = $('dialog-key').value
+    ? 'The old key has stopped working. Copy the new one now. We will not show it again.'
+    : 'This account has a key for scripts. Whoever has it can still spend the credits and see the videos.';
+  $('after-key').textContent = purpose === 'buy' ? 'Go on to payment' : 'Done';
   $('only-way').textContent = onlyWay();
   $('only-way').hidden = !onlyWay();
   $('sign-ins').hidden = !saved;
@@ -884,19 +896,28 @@ async function askBrowser(ask) {
 async function savePasskey() {
   const wasSaved = isSaved();
   await needAccount();
-  await confirmed(async () => {
-    const options = await call('POST', '/v1/session/passkeys/options');
+  await confirmed(async (change) => {
+    const options = await change('POST', '/v1/session/passkeys/options');
     const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
     const passkey = await askBrowser(() => navigator.credentials.create({ publicKey }));
-    await call('POST', '/v1/session/passkeys', passkey);
+    await change('POST', '/v1/session/passkeys', passkey);
   });
   await showAccount();
   tabs.postMessage('changed');
-  if (!wasSaved) await finishDialog();
+  if (wasSaved) return;
+  if (session.hasKey) showKeyNotice();
+  else await finishDialog();
+}
+
+function showKeyNotice() {
+  keyNotice = true;
+  $('dialog-key').value = '';
+  drawSession();
 }
 
 /** Both can bring a new cookie, which must not replace the one of an account that another tab makes. */
-const signInCall = (path, body) => exclusively(() => withinLock('POST', path, body));
+const signInCall = (path, body, headers) =>
+  exclusively(() => withinLock('POST', path, body, headers));
 
 async function provePasskey() {
   const options = await signInCall('/v1/session/sign-in/options');
@@ -905,17 +926,28 @@ async function provePasskey() {
   await signInCall('/v1/session/sign-in', passkey);
 }
 
-/** Leaves the page. */
-async function goToGoogle({ link = false } = {}) {
-  const { url } = await signInCall(`/v1/session/google${link ? '?link=true' : ''}`);
+/** Leaves the page, which remembers why until people come back. */
+async function goToGoogle(why, startGoogle = () => signInCall('/v1/session/google')) {
+  const { url } = await startGoogle();
+  const left = { why, id: session.account?.id, wasSaved: isSaved() };
+  try {
+    sessionStorage.setItem('left', JSON.stringify(left));
+  } catch {}
   location.href = url;
 }
 
-/** Some changes need a recent sign-in. This asks for one if so, and then does it after all. */
+/** Says which account the page means, since another tab may have opened a different one. */
+const shown = (id) => ({ 'x-account': id ?? '' });
+
+/**
+ * For permanent changes to the account that the page shows now. Some need a recent sign-in. This
+ * asks for one if so, and then makes the change after all.
+ */
 async function confirmed(action) {
   const id = session.account?.id;
+  const change = (method, path, body) => call(method, path, body, shown(id));
   try {
-    return await action();
+    return await action(change, id);
   } catch (error) {
     if (error.code !== 'confirm_first') throw error;
   }
@@ -928,25 +960,22 @@ async function confirmed(action) {
       throw new Error(`${error.message}, or sign out and in again with Google`);
     }
     await showAccount();
-    if (session.account?.id === id) return action();
+    if (session.account?.id === id) return action(change, id);
     tabs.postMessage('changed');
     await begin();
     throw new Error('That passkey is for another account, which is open now. Nothing was changed');
   }
   if (!has('google')) throw new Error(`Sign in again first, with your passkey. ${noPasskeys}`);
-  try {
-    sessionStorage.setItem('confirming', id);
-  } catch {}
-  await goToGoogle();
+  await goToGoogle('confirm');
   throw new Error('Sign in with Google again, and then repeat this');
 }
 
-/** Back from Google, which only shows who it is. What it was for has to be asked again. */
-function takeConfirming() {
+/** Why someone went to Google from this tab. */
+function takeLeft() {
   try {
-    const id = sessionStorage.getItem('confirming');
-    sessionStorage.removeItem('confirming');
-    return id;
+    const left = JSON.parse(sessionStorage.getItem('left'));
+    sessionStorage.removeItem('left');
+    return left;
   } catch {
     return null;
   }
@@ -971,8 +1000,24 @@ $('save-passkey').onclick = () => run($('save-passkey'), savePasskey);
 $('use-passkey').onclick = () => run($('use-passkey'), signInWithPasskey);
 $('use-google').onclick = () =>
   run($('use-google'), () =>
-    isSaved() ? confirmed(() => goToGoogle({ link: true })) : goToGoogle(),
+    isSaved()
+      ? confirmed((_, id) =>
+          goToGoogle('link', () =>
+            signInCall('/v1/session/google?link=true', undefined, shown(id)),
+          ),
+        )
+      : goToGoogle(purpose),
   );
+$('after-key').onclick = () => run($('after-key'), finishDialog);
+$('replace-key').onclick = () =>
+  run($('replace-key'), async () => {
+    const { apiKey } = await confirmed(async (change) => {
+      await change('DELETE', '/v1/session/key');
+      return change('POST', '/v1/session/key');
+    });
+    $('dialog-key').value = apiKey;
+    await showAccount();
+  });
 $('buy-anyway').onclick = () => run($('buy-anyway'), checkout);
 for (const [id, path] of [
   ['sign-out', '/v1/session'],
@@ -995,11 +1040,12 @@ for (const button of document.querySelectorAll('.delete-all')) {
       return;
     }
     run(button, async () => {
-      await confirmed(() => call('DELETE', '/v1/account'));
+      await confirmed((change) => change('DELETE', '/v1/account'));
       // Those from before are part of everything.
       if (!$('earlier').hidden) {
-        await exchangeKeys({ move: true });
-        await call('DELETE', '/v1/account');
+        const opened = await exchangeKeys({ move: true });
+        // If another tab has signed in since, they moved there instead, and that one stays.
+        if (opened) await call('DELETE', '/v1/account', undefined, shown(opened));
       }
       songNames = {};
       write('songs', null);
@@ -1014,25 +1060,30 @@ for (const button of document.querySelectorAll('.delete-all')) {
 $('create-key').onclick = () =>
   run($('create-key'), async () => {
     await needAccount();
-    const { apiKey } = await confirmed(() => call('POST', '/v1/session/key'));
+    const { apiKey } = await confirmed((change) => change('POST', '/v1/session/key'));
     $('key').value = apiKey;
     $('new-key').hidden = false;
     session.hasKey = true;
     drawSession();
   });
-$('copy-key').onclick = () =>
-  run($('copy-key'), async () => {
-    $('key').select();
-    try {
-      await navigator.clipboard.writeText($('key').value);
-    } catch {
-      // Not allowed, or not there without HTTPS.
-      throw new Error('This browser does not let us copy. Copy the selected key yourself');
-    }
-  });
+for (const [button, input] of [
+  ['copy-key', 'key'],
+  ['copy-dialog-key', 'dialog-key'],
+]) {
+  $(button).onclick = () =>
+    run($(button), async () => {
+      $(input).select();
+      try {
+        await navigator.clipboard.writeText($(input).value);
+      } catch {
+        // Not allowed, or not there without HTTPS.
+        throw new Error('This browser does not let us copy. Copy the selected key yourself');
+      }
+    });
+}
 $('revoke-key').onclick = () =>
   run($('revoke-key'), async () => {
-    await call('DELETE', '/v1/session/key');
+    await confirmed((change) => change('DELETE', '/v1/session/key'));
     await showAccount();
   });
 
@@ -1055,6 +1106,8 @@ $('key-form').onsubmit = (event) => {
 let hasSavedAccount = false;
 
 /**
+ * Returns the account that this opened, if any.
+ *
  * This page used to keep API keys, the only way to someone's videos and credits. Now the first one
  * becomes a session. The others stay until someone wants to move them, since that has a price. One
  * that nobody knows stays too, since that could be our mistake, and so does one whose account has a
@@ -1062,19 +1115,20 @@ let hasSavedAccount = false;
  */
 async function exchangeKeys({ move = false } = {}) {
   const kept = () => [read('apiKey'), ...JSON.parse(read('oldKeys') ?? '[]')].filter((key) => key);
-  if (kept().length === 0) return;
-  await exclusively(async () => {
+  if (kept().length === 0) return null;
+  return exclusively(async () => {
     // Another tab may have been faster.
     const keys = kept();
-    if (keys.length === 0) return;
+    if (keys.length === 0) return null;
     const answer = await withinLock('POST', '/v1/session/exchange', { keys, move });
-    const { unknown, others, needsSignIn } = answer;
+    const { unknown, others, needsSignIn, opened } = answer;
     const stay = [...unknown, ...others, ...needsSignIn];
     const left = keys.filter((_, i) => stay.includes(i));
     $('earlier').hidden = others.length === 0;
     write('apiKey', null);
     write('oldKeys', left.length > 0 ? JSON.stringify(left) : null);
     hasSavedAccount = needsSignIn.length > 0;
+    return opened;
   });
 }
 
@@ -1132,18 +1186,37 @@ async function drawPaid() {
   $('paid').hidden = false;
 }
 
+/** What someone went to Google for. */
+async function goOn({ why, id, wasSaved }) {
+  const isSame = session.account?.id === id;
+  if (why === 'confirm') {
+    openDialog('sign-in');
+    show(
+      isSame
+        ? 'Thank you, we know that it is you. Now repeat what you wanted to do'
+        : 'That Google account is for another account, which is open now. Nothing was changed',
+    );
+  } else if (!wasSaved && isSaved()) {
+    if (isSame && session.hasKey) {
+      openDialog(why);
+      showKeyNotice();
+    } else if (why === 'buy') await run($('open-account'), checkout);
+  }
+}
+
 /** The provider tells us about a payment on its own, which can take a few seconds. */
 async function welcomeBack() {
   if (hasSavedAccount && !isSaved()) show('Sign in to get to the account you have saved');
-  const confirming = takeConfirming();
+  const left = takeLeft();
   const query = new URLSearchParams(location.search);
   if (query.has('problem')) {
     history.replaceState(null, '', '/');
     show(PROBLEMS[query.get('problem')] ?? 'That did not work. Please try again');
   }
-  if (confirming && !query.has('problem') && session.account?.id === confirming) {
-    openDialog('sign-in');
-    show('Thank you, we know that it is you. Now repeat what you wanted to do');
+  if (query.has('signed-in')) {
+    history.replaceState(null, '', '/');
+    tabs.postMessage('changed');
+    if (left) await goOn(left);
   }
   if (!query.has('paid')) return;
   history.replaceState(null, '', '/');
@@ -1167,6 +1240,7 @@ async function begin() {
   $('made').hidden = true;
   // A new key that is still shown belongs to the account from before.
   $('key').value = '';
+  $('dialog-key').value = '';
   $('new-key').hidden = true;
   await showAccount();
   await drawPaid();

@@ -30,7 +30,12 @@ afterEach(stop);
 async function call(method: string, path: string, body?: unknown, headers = {}) {
   const response = await app.request(path, {
     method,
-    headers: { cookie, origin: h.signIn.origin, 'content-type': 'application/json', ...headers },
+    headers: {
+      ...{ cookie, origin: h.signIn.origin, 'content-type': 'application/json' },
+      // The page says which account it shows.
+      'x-account': h.signIn.account(cookie.split('=')[1])?.id ?? '',
+      ...headers,
+    },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   setCookie = response.headers.get('set-cookie');
@@ -185,6 +190,31 @@ it('asks for a sign-in before deleting a saved account, and refuses a key', asyn
   expect((await session()).account).toBeNull();
 });
 
+it('only makes permanent changes to the account that the page shows', async () => {
+  await call('POST', '/v1/session');
+  const shown = (await session()).account.id;
+  cookie = '';
+  await call('POST', '/v1/session');
+  const device = await save();
+  await save();
+  const before = await session();
+  for (const [method, path, body] of [
+    ['DELETE', '/v1/account'],
+    ['POST', '/v1/session/key'],
+    ['DELETE', '/v1/session/key'],
+    ['POST', '/v1/session/passkeys/options'],
+    ['POST', '/v1/session/passkeys', device.create({ challenge: 'x', user: { id: 'x' } } as never)],
+    ['POST', '/v1/session/google?link=true'],
+    ['DELETE', `/v1/session/sign-ins/passkey/${device.id}`],
+  ] as const) {
+    for (const id of [shown, '']) {
+      const answer = await call(method, path, body, { 'x-account': id });
+      expect({ path, ...answer }).toMatchObject({ path, ...refused(409, 'other_account') });
+    }
+  }
+  expect(await session()).toEqual(before);
+});
+
 it('deletes an account without a sign-in with the cookie or the key', async () => {
   await call('POST', '/v1/session');
   h.clock.now += DAY;
@@ -251,7 +281,10 @@ it('exchanges keys, and makes and revokes one', async () => {
   const { apiKey, account } = h.service.createAccount('192.0.2.7');
   const keys = [apiKey, 'pm_unknown'];
   const answer = await call('POST', '/v1/session/exchange', { keys });
-  expect(answer.body).toEqual({ unknown: [1], others: [], needsSignIn: [], forScripts: [] });
+  expect(answer.body).toEqual({
+    ...{ unknown: [1], others: [], needsSignIn: [], forScripts: [] },
+    opened: account.id,
+  });
   expect(answer.headers.get('cache-control')).toBe('no-store');
   expect(await session()).toMatchObject({ account: { id: account.id }, hasKey: true });
   expect((await call('DELETE', '/v1/session/key')).status).toBe(204);
@@ -271,7 +304,7 @@ describe('Google', () => {
     expect(setCookie).toBeNull();
     cookie = other;
     const answer = await call('GET', `${back}&scope=openid`);
-    expect([answer.status, answer.headers.get('location')]).toEqual([302, '/']);
+    expect([answer.status, answer.headers.get('location')]).toEqual([302, '/?signed-in']);
     expect((await session()).signIns).toMatchObject([{ id: 'google', provider: 'google' }]);
     const denied = await call('GET', '/v1/session/google/callback?error=access_denied');
     expect(denied.headers.get('location')).toBe('/?problem=sign_in_failed');

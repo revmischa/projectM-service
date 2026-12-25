@@ -132,7 +132,8 @@
         <summary>For scripts and agents</summary>
         <p>
           They use the <a href="/llms.txt">API</a> with a key. It can make and delete videos and spend
-          the credits of this account, so keep it secret.
+          the credits of this account, so keep it secret. Until you save the account, it can delete
+          that too.
         </p>
         <p id="key-state" role="status"></p>
         <div id="new-key" class="key" hidden>
@@ -170,6 +171,17 @@
         <button id="close-dialog" type="button" class="quiet">Close</button>
       </div>
       <p id="dialog-message" class="problem" role="alert" hidden></p>
+      <div id="key-notice" class="notice" hidden>
+        <p id="key-notice-text"></p>
+        <div id="replaced-key" class="key" hidden>
+          <input id="dialog-key" type="text" readonly aria-label="Your new key" />
+          <button id="copy-dialog-key" type="button" class="quiet">Copy</button>
+        </div>
+        <div class="actions">
+          <button id="replace-key" type="button">Replace key</button>
+          <button id="after-key" type="button" class="quiet">Done</button>
+        </div>
+      </div>
       <p id="dialog-text"></p>
       <ul id="sign-ins" class="sign-ins" hidden></ul>
       <p id="only-way" class="notice" hidden></p>

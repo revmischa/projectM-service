@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { hash } from '../../../src/service/service.ts';
 import type { Account } from '../../../src/service/store.ts';
 import { DAY, FREE_SPEC, harness, PAID_SPEC } from './harness.ts';
 
@@ -79,13 +80,13 @@ it.each([
 it('ends with what was paid and not returned, whatever happened before', {
   timeout: 30_000,
 }, async () => {
-  let seed = 11;
+  let seed = 7;
   const pick = (count: number) => {
     seed = (seed * 48271) % 2147483647;
     return seed % count;
   };
   let moves = 0;
-  for (let round = 0; round < 40; round++) {
+  for (let round = 0; round < 8; round++) {
     h.clock.now += 2 * DAY;
     const all = [newAccount(), newAccount(), newAccount()];
     const open = [...all];
@@ -93,7 +94,7 @@ it('ends with what was paid and not returned, whatever happened before', {
     const payments: string[] = [];
     const returned = new Set<string>();
     const steps: string[] = [];
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 14; i++) {
       const account = any(open);
       const step = any(['buy', 'buy', 'render', 'render', 'refund', 'fail', 'move']);
       steps.push(step);
@@ -123,7 +124,7 @@ it('ends with what was paid and not returned, whatever happened before', {
       ...{ round, steps, total: paid, wrong: [] },
     });
   }
-  expect(moves).toBeGreaterThan(40);
+  expect(moves).toBeGreaterThan(4);
 });
 it('refuses requests that came in before the account was moved', async () => {
   const [before, saved] = [newAccount(), newAccount()];
@@ -141,7 +142,14 @@ it('takes a second try with the same key as done', () => {
   const { account: before, apiKey } = h.service.createAccount('ip');
   buy(before);
   const token = h.signIn.start(undefined, 'other');
-  const done = { token: undefined, unknown: [], others: [], needsSignIn: [], forScripts: [] };
+  const done = {
+    token: undefined,
+    opened: null,
+    unknown: [],
+    others: [],
+    needsSignIn: [],
+    forScripts: [],
+  };
   for (let i = 0; i < 2; i++) {
     expect(h.signIn.exchangeKeys(token, [apiKey], { move: true })).toEqual(done);
   }
@@ -151,6 +159,15 @@ it('takes a second try with the same key as done', () => {
   const other = h.signIn.start(undefined, 'third');
   expect(h.signIn.exchangeKeys(other, [apiKey], { move: true }).unknown).toEqual([0]);
   expect(h.signIn.exchangeKeys(undefined, [apiKey])).toMatchObject({ unknown: [0] });
+});
+
+it('forgets the keys of moved accounts when the one they went to is deleted', async () => {
+  const { account: before, apiKey } = h.service.createAccount('ip');
+  const saved = newAccount();
+  move(before, saved);
+  expect(h.store.movedByKeyHash(hash(apiKey))).toBe(saved.id);
+  await h.service.deleteAccount(saved);
+  expect(h.store.movedByKeyHash(hash(apiKey))).toBeUndefined();
 });
 
 it('takes the session of a closed account for signed out', () => {

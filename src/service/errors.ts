@@ -8,6 +8,7 @@ const STATUS = {
   website_only: 403,
   not_found: 404,
   conflict: 409,
+  other_account: 409,
   idempotency_key_reused: 409,
   upload_missing: 409,
   upload_too_large: 413,

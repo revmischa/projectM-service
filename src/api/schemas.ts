@@ -117,6 +117,8 @@ export const keysSchema = z.strictObject({
   move: z.boolean().default(false),
 });
 export const exchangedSchema = z.object({
+  /** The account that this opened, if the browser had none. */
+  opened: z.string().nullable(),
   /** Which of the keys nobody knows, counted from 0. */
   unknown: z.array(z.number().int()),
   /** Which ones lead to accounts that could be moved into this one, with `move`. */

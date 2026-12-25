@@ -133,6 +133,8 @@ export class SignIn {
         all.flatMap((id, i) => (matches(id) && !isForScripts(i) ? [i] : []));
       return {
         token: target && !current ? this.#open(token, target) : undefined,
+        /** The account that this opened, if the browser had none. */
+        opened: target && !current ? target : null,
         /** Which of the keys nobody knows. */
         unknown: indexes((id) => id === undefined).filter((i) => !isMovedHere(i)),
         /** Which ones lead to accounts that could be moved into this one. */
@@ -266,6 +268,7 @@ export class SignIn {
     }).catch((error: unknown) => this.#failed(error));
     if (!verified) this.#failed('not verified');
     return this.#store.transaction(() => {
+      this.#checkStillOpen(token);
       if (!this.#store.countPasskey(passkey.id, authenticationInfo.newCounter)) {
         this.#failed('the passkey was removed');
       }
@@ -303,6 +306,7 @@ export class SignIn {
       .subject(code, expected)
       .catch((error: unknown) => this.#failed(error));
     return this.#store.transaction(() => {
+      this.#checkStillOpen(token);
       const owner = this.#store.identityOwner(google.name, subject);
       const current = this.account(token);
       // Another tab may have signed in while we asked Google.
@@ -384,6 +388,14 @@ export class SignIn {
   }
 
   /** After someone has proved whose account it is. What this browser has so far comes along. */
+  /**
+   * Another tab may have got a new session while an answer was checked. The one from here would
+   * replace it in the browser, and that can be the only way into an account.
+   */
+  #checkStillOpen(token: string | undefined): void {
+    if (!this.#store.session(hash(token ?? ''), this.#now())) this.#failed('another session');
+  }
+
   #enter(token: string | undefined, accountId: string): string {
     if (this.#store.isClosed(accountId)) this.#failed('the account is closed');
     const current = this.account(token);
