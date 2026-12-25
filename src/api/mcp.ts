@@ -43,7 +43,7 @@ export async function handleMcp(
   if (Array.isArray(body) && body.length > MAX_CALLS) {
     throw new ServiceError('invalid_request', `Send up to ${MAX_CALLS} calls in one request`);
   }
-  const server = new McpServer({ name: 'projectm-service', version: '1' }, { instructions });
+  const server = new McpServer({ name: 'trackmelt', version: '1' }, { instructions });
   const view = (render: Parameters<typeof toRenderView>[1]) => toRenderView(service, render);
   const reading = { annotations: { readOnlyHint: true } };
 

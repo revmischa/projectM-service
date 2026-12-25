@@ -1,7 +1,7 @@
-# projectM service
+# Trackmelt
 
 Upload an audio file, get back a video of [projectM](https://github.com/projectM-visualizer/projectm)
-visualizing it.
+visualizing it. It will run at trackmelt.com, and isn't open yet.
 
 This is being rebuilt from scratch, see [the plan](docs/PLAN.md). The 2024 prototype (a Rust Lambda
 deployed with CDK) is in the git history.
@@ -42,7 +42,7 @@ curl -s -H "$auth" $api/v1/renders | jq '.renders[0]'   # has videoUrl once it i
 Agents can use it over MCP at `/mcp`, with the same key:
 
 ```shell
-claude mcp add --transport http projectm $api/mcp --header "$auth"
+claude mcp add --transport http trackmelt $api/mcp --header "$auth"
 ```
 
 Everything is stored in `data/`. Settings are environment variables, listed in
