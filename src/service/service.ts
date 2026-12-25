@@ -25,6 +25,7 @@ import {
   UPLOADS_PER_DAY_PER_IP,
 } from './tiers.ts';
 
+const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How long links to upload and to download work. */
 export const LINK_MS = 60 * 60 * 1000;
@@ -459,6 +460,8 @@ export class RenderService {
   async cleanUp(): Promise<void> {
     const now = this.#now();
     await this.#store.forgetAddresses(now - DAY_MS);
+    await this.#store.finishClosing();
+    await this.#store.forgetRequests(Math.floor(now / MINUTE_MS));
     await this.#store.forgetSessions(now);
     await this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS);
     await this.#store.forgetUnknownPayments(now - KEEP_UNKNOWN_PAYMENTS_MS);

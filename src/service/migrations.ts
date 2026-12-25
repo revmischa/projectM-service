@@ -72,6 +72,7 @@ export const MIGRATIONS = [
      -- Which worker has it, and until when that one is taken to be alive.
      owner text,
      lease_until bigint,
+     claimed_at bigint,
      -- How much room the video takes, for as long as it is there.
      bytes bigint,
      UNIQUE (account_id, idempotency_key)
@@ -157,6 +158,17 @@ export const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS sent (
      day bigint PRIMARY KEY,
      bytes bigint NOT NULL
+   )`,
+  // Requests of an address in its last minute, for limits that all copies share.
+  `CREATE TABLE IF NOT EXISTS request_counts (
+     name text PRIMARY KEY,
+     minute bigint NOT NULL,
+     requests bigint NOT NULL
+   )`,
+  // When a worker on another machine was last heard of.
+  `CREATE TABLE IF NOT EXISTS workers (
+     name text PRIMARY KEY,
+     seen_at bigint NOT NULL
    )`,
   // See Store.lock.
   `CREATE TABLE IF NOT EXISTS locks (

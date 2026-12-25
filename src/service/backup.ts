@@ -28,7 +28,10 @@ import { MIGRATIONS } from './migrations.ts';
 const DUMP = 'database.jsonl';
 const ROWS_AT_ONCE = 500;
 
-/** Every table with its key, and after the ones that it refers to. Not `locks`, which only matter now. */
+/** These only matter right now. */
+export const NOT_IN_BACKUPS = ['locks', 'request_counts', 'workers'];
+
+/** Every other table with its key, and after the ones that it refers to. */
 export const TABLES: Record<string, string[]> = {
   accounts: ['id'],
   credit_entries: ['reference'],

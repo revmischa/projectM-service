@@ -6,6 +6,7 @@ import { ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
 import { SESSION_MS, type SignIn } from '../service/sign-in.ts';
 import type { Account } from '../service/store.ts';
+import { SIGN_INS_PER_MINUTE } from '../service/tiers.ts';
 import { requestLimit } from './client.ts';
 import {
   apiKeySchema,
@@ -25,9 +26,6 @@ import {
   signOutQuerySchema,
   toSessionView,
 } from './schemas.ts';
-
-/** Requests per address. Signing in takes two. */
-export const SIGN_INS_PER_MINUTE = 30;
 
 export interface SessionOptions {
   service: RenderService;
@@ -166,9 +164,11 @@ export function addSessionRoutes(
     checkShown(c, await signIn.account(token));
     return token;
   };
-  const countTry = requestLimit(SIGN_INS_PER_MINUTE);
+  // Many refused ones don't get to the database, which counts for all copies.
+  const countHere = requestLimit(SIGN_INS_PER_MINUTE);
   const limitTries = createMiddleware(async (c, next) => {
-    countTry(clientIp(c));
+    countHere(clientIp(c));
+    await signIn.countTry(clientIp(c));
     await next();
   });
   const protect = createMiddleware(async (c, next) => {

@@ -140,7 +140,8 @@ who only connected Google can't get in from a new browser.
 - Keys that people create on the page start with `pms_` and only work for the API. Where nobody can save an
   account, on plain http without Google, they are the only way back into one and start with `pm_`. After
   a move to https, those still open accounts that aren't saved.
-- An address can make 30 requests a minute to sign in, which is about 15 tries. The rest get a 429.
+- An address can make 30 requests a minute to sign in, which is about 15 tries. The rest get a 429. Copies of the
+  service count these together.
 - Changing the host name in `PUBLIC_URL` ends all sessions and makes every passkey useless.
 - When someone signs in from a browser that had an account of its own, that one is closed and `accounts.moved_to`
   says where everything went. Payments that still arrive for it go there too. Its API key stops working, and

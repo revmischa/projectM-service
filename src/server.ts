@@ -113,7 +113,7 @@ export async function startServer(
   app.route('/', presetFileRoutes(catalog, presetFiles));
 
   const queue = new LocalQueue({ store, storage, copies, budget, log, ...times });
-  const remoteWorker = token ? new RemoteWorker() : undefined;
+  const remoteWorker = token ? new RemoteWorker(store) : undefined;
   if (token) {
     app.route('/', workerRoutes({ queue, store, storage, catalog, token }, remoteWorker));
   }

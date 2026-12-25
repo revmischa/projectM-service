@@ -55,17 +55,28 @@ export interface WorkerRoutesOptions {
   now?: () => number;
 }
 
-/** Knows when the worker on another machine was last heard of. */
-export class RemoteWorker {
-  #seenAt: number | null = null;
+/** It may call many times a second. */
+const SAVE_SEEN_MS = 5000;
 
-  seen(now: number): void {
-    this.#seenAt = now;
+/** Knows when the worker on another machine was last heard of, by any copy of the service. */
+export class RemoteWorker {
+  readonly #store: Store;
+  #savedAt = Number.NEGATIVE_INFINITY;
+
+  constructor(store: Store) {
+    this.#store = store;
   }
 
-  /** Null if never since the start. */
-  silentSeconds(now: number): number | null {
-    return this.#seenAt === null ? null : Math.round((now - this.#seenAt) / 1000);
+  async seen(now: number): Promise<void> {
+    if (now - this.#savedAt < SAVE_SEEN_MS) return;
+    await this.#store.saveWorkerSeen('remote', now);
+    this.#savedAt = now;
+  }
+
+  /** Null if never. */
+  async silentSeconds(now: number): Promise<number | null> {
+    const seenAt = await this.#store.workerSeenAt('remote');
+    return seenAt === null ? null : Math.max(0, Math.round((now - seenAt) / 1000));
   }
 }
 
@@ -80,19 +91,19 @@ export function hasToken(token: string) {
  * For one worker on another machine. It only calls us, so that machine needs no open port. Its
  * token is good for the queue, one render at a time, and for the files of that render.
  */
-export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWorker()) {
+export function workerRoutes(
+  options: WorkerRoutesOptions,
+  worker = new RemoteWorker(options.store),
+) {
   const { queue, store, storage, catalog, token, now = Date.now } = options;
   const isWorker = hasToken(token);
   const app = new Hono();
 
   app.use('/worker/*', async (c, next) => {
     if (!isWorker(c)) throw new ServiceError('unauthorized', 'Wrong worker token');
-    worker.seen(now());
+    await worker.seen(now());
     await next();
   });
-
-  /** The render that is being made. Forgotten on a restart, which only makes this less strict. */
-  let current: { id: string; since: number; tries: Set<string> } | undefined;
 
   /**
    * One at a time, since claims and tries look at something, wait for the disk, and then change it.
@@ -130,27 +141,19 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     return inTurn(async () => {
       if ((await queue.activeOwners()).length > 0) return c.json({ job: null, tookOver: false });
       const { job, tookOver = false } = await queue.claim(owner, { alone: true });
-      if (job) current = { id: job.id, since: now(), tries: new Set() };
       return c.json({ job: job ? toJob(job) : null, tookOver });
     });
   });
   app.get('/worker/owners', async (c) => c.json({ owners: await queue.activeOwners() }));
   app.post('/worker/renders/:id/renew', limit, async (c) => {
     const { owner } = await read(c, onlyOwner);
-    const tooLong = current?.id === id(c) && now() - current.since > MAX_RENDER_MS;
-    return c.json({ mine: !tooLong && (await queue.renew(id(c), owner)) });
+    return c.json({ mine: await queue.renew(id(c), owner, { maxMs: MAX_RENDER_MS }) });
   });
   app.post('/worker/renders/:id/tries', limit, async (c) => {
     const { owner, tryId, ...chosen } = await read(c, trySchema);
     return inTurn(async () => {
-      // It didn't get our answer.
-      if (current?.tries.has(tryId)) {
-        return c.json({ mine: Boolean(await store.renderOf(id(c), owner)) });
-      }
       try {
-        const mine = await queue.startTry(id(c), owner, chosen);
-        if (mine) current?.tries.add(tryId);
-        return c.json({ mine });
+        return c.json({ mine: await queue.startTry(id(c), owner, chosen, tryId) });
       } catch (error) {
         if (error instanceof NoRoomError) return c.json({ noRoom: true });
         if (!(error instanceof LimitReachedError)) throw error;

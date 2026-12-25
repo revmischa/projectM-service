@@ -1,10 +1,11 @@
 // Two copies of the service on one Postgres server. PGlite has one connection, so nothing happens
 // at the same time there.
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { RenderSpec } from '../../../src/render/spec.ts';
+import { type RenderSpec, usualVideoBytes } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import { type Database, openDatabase } from '../../../src/service/database.ts';
 import { LocalQueue } from '../../../src/service/queue.ts';
@@ -14,6 +15,7 @@ import { type Account, Store } from '../../../src/service/store.ts';
 import {
   ACCOUNTS_PER_DAY_PER_IP,
   FREE_RENDERS_PER_DAY,
+  SIGN_INS_PER_MINUTE,
   UPLOADS_PER_DAY,
 } from '../../../src/service/tiers.ts';
 import type { Storage } from '../../../src/storage/storage.ts';
@@ -161,20 +163,23 @@ describe('two copies at the same moment', { timeout: 60_000 }, () => {
     expect(await balance(account)).toBe(1);
   });
 
-  it('keep to what everybody may render together', async () => {
-    await Promise.all(copies.map(({ store }) => store.close()));
-    await start({ perDay: 3 });
-    const accounts: [Account, string][] = [];
-    for (let i = 0; i < 6; i++) {
-      const account = await newAccount(3, `home${i}`);
-      accounts.push([account, await newUpload(account, `home${i}`)]);
-    }
-    const { done, errors } = await atOnce(6, (copy, i) => {
-      const [account, uploadId] = accounts[i] as [Account, string];
-      return ask(copy, account, uploadId, { ip: `home${i}`, spec: PAID_SPEC });
-    });
-    expect([done.length, errors]).toEqual([3, repeat('busy', 3)]);
-  });
+  it.each([{ perDay: 3 }, { perMonth: 3 }, { storedBytes: 2.5 * usualVideoBytes(PAID_SPEC) }])(
+    'keep to what everybody may render: %o',
+    async (limits) => {
+      await Promise.all(copies.map(({ store }) => store.close()));
+      await start(limits);
+      const accounts: [Account, string][] = [];
+      for (let i = 0; i < 6; i++) {
+        const account = await newAccount(3, `home${i}`);
+        accounts.push([account, await newUpload(account, `home${i}`)]);
+      }
+      const { done, errors } = await atOnce(6, (copy, i) => {
+        const [account, uploadId] = accounts[i] as [Account, string];
+        return ask(copy, account, uploadId, { ip: `home${i}`, spec: PAID_SPEC });
+      });
+      expect([done.length, errors]).toEqual([3, repeat('busy', 3)]);
+    },
+  );
 
   it('try only as often as the limit allows', async () => {
     await Promise.all(copies.map(({ store }) => store.close()));
@@ -320,6 +325,26 @@ describe('two copies at the same moment', { timeout: 60_000 }, () => {
     await store.setChallenge('t', 'c', NOW + DAY);
     const { done } = await atOnce(8, (copy) => copy.store.takeChallenge('t', NOW, () => true));
     expect(done.filter(Boolean)).toEqual(['c']);
+  });
+
+  it('count tries to sign in together', async () => {
+    const { done, errors } = await atOnce(SIGN_INS_PER_MINUTE + 5, ({ signIn }) =>
+      signIn.countTry('home'),
+    );
+    expect([done.length, errors]).toEqual([SIGN_INS_PER_MINUTE, repeat('rate_limited', 5)]);
+  });
+
+  it('count a try that a worker asks for again once', async () => {
+    const account = await newAccount(3);
+    await ask(copies[0], account, await newUpload(account), { spec: PAID_SPEC });
+    const render = await copies[0].store.claimRender('worker', NOW + 1000);
+    const tryId = randomUUID();
+    const chosen = { presets: [], durationSeconds: 1 };
+    const { done } = await atOnce(6, ({ queue }) =>
+      queue.startTry(render?.id ?? '', 'worker', chosen, tryId),
+    );
+    expect(done).toEqual(Array(6).fill(true));
+    expect(await copies[0].store.triesSince(0)).toBe(1);
   });
 
   it('add up what they sent', async () => {

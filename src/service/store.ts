@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import type { PaymentEvent, Purchase } from '../payments/payments.ts';
 import type { RenderSpec } from '../render/spec.ts';
 import type { Database, Queries, Row, Value } from './database.ts';
@@ -187,11 +188,11 @@ export class Store {
   }
 
   /** Changes many rows, but not all at once, since DSQL has a limit. */
-  async #inParts(change: string, key: string, where: string, value: number): Promise<void> {
+  async #inParts(change: string, key: string, where: string, ...values: Value[]): Promise<void> {
     const table = change.replace(/^(UPDATE|DELETE FROM) (\w+).*/, '$2');
     const sql = `${change} WHERE ${key} IN
       (SELECT ${key} FROM ${table} WHERE ${where} LIMIT ${ROWS_AT_ONCE})`;
-    while ((await this.transaction(() => this.#run(sql, value))) === ROWS_AT_ONCE);
+    while ((await this.transaction(() => this.#run(sql, ...values))) === ROWS_AT_ONCE);
   }
 
   // Accounts
@@ -246,6 +247,33 @@ export class Store {
     }
     // Some of these are named after an address.
     await this.#inParts('DELETE FROM locks', 'name', 'taken_at < ?', createdBefore);
+  }
+
+  /** One more request in this minute. Returns how many there are. */
+  async countRequest(name: string, minute: number): Promise<number> {
+    const sql = `INSERT INTO request_counts (name, minute, requests) VALUES (?, ?, 1)
+      ON CONFLICT (name) DO UPDATE SET minute = excluded.minute,
+        requests = CASE WHEN request_counts.minute = excluded.minute
+          THEN request_counts.requests + 1 ELSE 1 END
+      RETURNING requests`;
+    return Number((await this.#get(sql, name, minute))?.requests);
+  }
+
+  async forgetRequests(minuteBefore: number): Promise<void> {
+    await this.#inParts('DELETE FROM request_counts', 'name', 'minute < ?', minuteBefore);
+  }
+
+  async saveWorkerSeen(name: string, now: number): Promise<void> {
+    await this.#run(
+      `INSERT INTO workers (name, seen_at) VALUES (?, ?)
+       ON CONFLICT (name) DO UPDATE SET seen_at = greatest(workers.seen_at, excluded.seen_at)`,
+      ...[name, now],
+    );
+  }
+
+  async workerSeenAt(name: string): Promise<number | null> {
+    const row = await this.#get('SELECT seen_at FROM workers WHERE name = ?', name);
+    return row ? Number(row.seen_at) : null;
   }
 
   async isClosed(id: string): Promise<boolean> {
@@ -306,8 +334,21 @@ export class Store {
            (SELECT idempotency_key FROM renders WHERE account_id = ?)`,
         ...[from, to],
       );
-      for (const table of ['uploads', 'renders', 'purchases', 'checkouts']) {
+      for (const table of ['purchases', 'checkouts']) {
         await this.#run(`UPDATE ${table} SET account_id = ? WHERE account_id = ?`, to, from);
+      }
+      // What is in use goes first. If there is more, `finishClosing` moves the rest.
+      const order = {
+        uploads: 'deleted_at IS NULL DESC, created_at DESC',
+        renders:
+          "status IN ('queued', 'rendering') DESC, expires_at IS NOT NULL DESC, created_at DESC",
+      };
+      for (const [table, first] of Object.entries(order)) {
+        await this.#run(
+          `UPDATE ${table} SET account_id = ? WHERE id IN
+             (SELECT id FROM ${table} WHERE account_id = ? ORDER BY ${first} LIMIT ${ROWS_AT_ONCE})`,
+          ...[to, from],
+        );
       }
       await this.#run('DELETE FROM sessions WHERE account_id = ?', from);
       await this.#run(
@@ -321,7 +362,22 @@ export class Store {
     });
   }
 
-  /** Makes the key and every sign-in useless and returns the files and payment pages that have to go. */
+  /** Does what was too much for one transaction when accounts with a long history were closed. */
+  async finishClosing(): Promise<void> {
+    const moved = 'account_id IN (SELECT id FROM accounts WHERE moved_to IS NOT NULL)';
+    const target = '(SELECT moved_to FROM accounts WHERE accounts.id = account_id)';
+    await this.#inParts(`UPDATE uploads SET account_id = ${target}`, 'id', moved);
+    // The account may have used the same key since.
+    const set = `SET account_id = ${target}, idempotency_key = NULL`;
+    await this.#inParts(`UPDATE renders ${set}`, 'id', moved);
+    const deleted = `idempotency_key IS NOT NULL AND account_id IN (${DELETED_ACCOUNTS})`;
+    await this.#inParts('UPDATE renders SET idempotency_key = NULL', 'id', deleted);
+  }
+
+  /**
+   * Makes the key and every sign-in useless and returns the files and payment pages that have to go.
+   * If there are very many videos, `expiredRenders` has the rest.
+   */
   async closeAccount(
     id: string,
     now: number,
@@ -330,7 +386,8 @@ export class Store {
       await this.#run('UPDATE accounts SET key_hash = ? WHERE id = ?', closedKey(id), id);
       await this.#run('UPDATE accounts SET moved_key_hash = NULL WHERE moved_to = ?', id);
       await this.#run(
-        'UPDATE renders SET idempotency_key = NULL WHERE account_id = ? AND idempotency_key IS NOT NULL',
+        `UPDATE renders SET idempotency_key = NULL WHERE id IN (SELECT id FROM renders
+           WHERE account_id = ? AND idempotency_key IS NOT NULL LIMIT ${ROWS_AT_ONCE})`,
         id,
       );
       for (const table of ['sessions', 'passkeys', 'identities']) {
@@ -341,7 +398,8 @@ export class Store {
         ...[now, id],
       );
       const videos = await this.#all(
-        'UPDATE renders SET expires_at = NULL WHERE account_id = ? AND expires_at IS NOT NULL RETURNING id',
+        `UPDATE renders SET expires_at = NULL WHERE id IN (SELECT id FROM renders
+           WHERE account_id = ? AND expires_at IS NOT NULL LIMIT ${ROWS_AT_ONCE}) RETURNING id`,
         id,
       );
       const checkouts = await this.#all(
@@ -912,29 +970,29 @@ export class Store {
   /**
    * Hands the next render to a worker, paid ones first. It belongs to that worker
    * until the lease runs out, and only the owner can change it. With
-   * `aloneAt`, there is none if any worker is rendering at that time.
+   * `alone`, there is none while any worker is rendering.
    */
   async claimRender(
     owner: string,
     leaseUntil: number,
-    { aloneAt }: { aloneAt?: number | undefined } = {},
+    { now = leaseUntil, alone = false }: { now?: number; alone?: boolean } = {},
   ): Promise<Render | undefined> {
     // Looking first keeps an idle worker from changing something all the time.
     if ((await this.queuedRenders()) === 0) return undefined;
     // Two that take the same one change the same row.
     return this.transaction(async () => {
-      if (aloneAt !== undefined) {
-        await this.lock([lockOf.renders], aloneAt);
-        if ((await this.activeOwners(aloneAt)).length > 0) return undefined;
+      if (alone) {
+        await this.lock([lockOf.renders], now);
+        if ((await this.activeOwners(now)).length > 0) return undefined;
       }
       const row = await this.#get(
         `UPDATE renders SET status = 'rendering', attempts = attempts + 1, owner = ?,
-           lease_until = ?
+           lease_until = ?, claimed_at = ?
          WHERE id = (
            SELECT id FROM renders WHERE status = 'queued'
            ORDER BY credits > 0 DESC, created_at, id LIMIT 1
          ) RETURNING *`,
-        ...[owner, leaseUntil],
+        ...[owner, leaseUntil, now],
       );
       return row && toRender(row);
     });
@@ -946,8 +1004,20 @@ export class Store {
     return (await this.#run(sql, ...values, id, owner)) > 0;
   }
 
-  async renewLease(id: string, owner: string, leaseUntil: number): Promise<boolean> {
-    return this.#updateOwned(id, owner, 'lease_until = ?', leaseUntil);
+  /** Not one that was claimed too long ago. */
+  async renewLease(
+    id: string,
+    owner: string,
+    leaseUntil: number,
+    { claimedAfter = 0 } = {},
+  ): Promise<boolean> {
+    const sql = `UPDATE renders SET lease_until = ?
+      WHERE id = ? AND owner = ? AND status = 'rendering' AND claimed_at >= ?`;
+    return (await this.#run(sql, leaseUntil, id, owner, claimedAfter)) > 0;
+  }
+
+  async hasTry(id: string, tryId: string): Promise<boolean> {
+    return (await this.#count('render_tries WHERE id = ? AND render_id = ?', tryId, id)) > 0;
   }
 
   /** Called right before each time it is rendered. */
@@ -956,13 +1026,15 @@ export class Store {
     owner: string,
     { presets, durationSeconds }: { presets: string[]; durationSeconds: number },
     now: number,
+    tryId: string = randomUUID(),
   ): Promise<boolean> {
     return this.transaction(async () => {
       const set = 'presets = ?, duration_seconds = ?';
       if (!(await this.#updateOwned(id, owner, set, JSON.stringify(presets), durationSeconds))) {
         return false;
       }
-      await this.#run('INSERT INTO render_tries (render_id, started_at) VALUES (?, ?)', id, now);
+      const sql = 'INSERT INTO render_tries (id, render_id, started_at) VALUES (?, ?, ?)';
+      await this.#run(sql, tryId, id, now);
       return true;
     });
   }
@@ -1079,16 +1151,20 @@ export class Store {
     return row?.at == null ? null : Number(row.at);
   }
 
+  /** Also the ones of accounts that were deleted. */
   async expiredRenders(now: number): Promise<string[]> {
-    return (await this.#all('SELECT id FROM renders WHERE expires_at <= ?', now)).map((r) =>
-      String(r.id),
-    );
+    const sql = `SELECT id FROM renders WHERE expires_at <= ?
+      OR (expires_at IS NOT NULL AND account_id IN (${DELETED_ACCOUNTS}))`;
+    return (await this.#all(sql, now)).map((row) => String(row.id));
   }
 
   async markVideoDeleted(id: string): Promise<void> {
     await this.#run('UPDATE renders SET expires_at = NULL WHERE id = ?', id);
   }
 }
+
+const DELETED_ACCOUNTS =
+  "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%' AND moved_to IS NULL";
 
 // Never the hash of a key, which has no colon.
 const closedKey = (accountId: string) => `closed:${accountId}`;

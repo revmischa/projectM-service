@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { backUp, restore, TABLES } from '../../../src/service/backup.ts';
+import { backUp, NOT_IN_BACKUPS, restore, TABLES } from '../../../src/service/backup.ts';
 import { connect, openDatabase } from '../../../src/service/database.ts';
 import { MIGRATIONS } from '../../../src/service/migrations.ts';
 import { Store } from '../../../src/service/store.ts';
@@ -53,7 +53,7 @@ describe('a backup', { timeout: 60_000 }, () => {
     const made = MIGRATIONS.flatMap(
       (sql) => /^CREATE TABLE IF NOT EXISTS (\w+)/.exec(sql)?.[1] ?? [],
     );
-    expect([...Object.keys(TABLES), 'locks'].sort()).toEqual(made.sort());
+    expect([...Object.keys(TABLES), ...NOT_IN_BACKUPS].sort()).toEqual(made.sort());
     const known = new Set<string>();
     for (const table of Object.keys(TABLES)) {
       known.add(table);

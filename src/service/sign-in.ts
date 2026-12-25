@@ -9,9 +9,11 @@ import {
   verifyRegistrationResponse,
 } from '@simplewebauthn/server';
 import { ServiceError } from './errors.ts';
+import { limitsFor } from './network.ts';
 import type { OpenIdProvider, OpenIdRequest } from './openid.ts';
 import { hash, newApiKey, type RenderService } from './service.ts';
 import { type Account, lockOf, type SignInMethod, type Store } from './store.ts';
+import { SIGN_INS_PER_MINUTE } from './tiers.ts';
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -168,6 +170,16 @@ export class SignIn {
   }
 
   // Ways to sign in
+
+  /** Throws if this address tries too often. */
+  async countTry(ip: string): Promise<void> {
+    const minute = Math.floor(this.#now() / MINUTE_MS);
+    for (const { network, limit } of limitsFor(ip, SIGN_INS_PER_MINUTE)) {
+      if ((await this.#store.countRequest(`sign-in ${network}`, minute)) > limit) {
+        throw new ServiceError('rate_limited', 'Too many requests. Wait a minute');
+      }
+    }
+  }
 
   async signIns(account: Account): Promise<SignInMethod[]> {
     return this.#store.signIns(account.id);

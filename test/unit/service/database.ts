@@ -1,4 +1,4 @@
-import { TABLES } from '../../../src/service/backup.ts';
+import { NOT_IN_BACKUPS, TABLES } from '../../../src/service/backup.ts';
 import { type Database, migrate, openInMemory } from '../../../src/service/database.ts';
 
 const spare: Database[] = [];
@@ -24,7 +24,7 @@ export async function testDatabase(): Promise<Database> {
       if (isClosed) return;
       isClosed = true;
       // What refers to others goes first.
-      for (const table of ['locks', ...Object.keys(TABLES).reverse()]) {
+      for (const table of [...NOT_IN_BACKUPS, ...Object.keys(TABLES).reverse()]) {
         await opened.query(`DELETE FROM ${table}`);
       }
       spare.push(opened);
