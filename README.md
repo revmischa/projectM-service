@@ -48,6 +48,20 @@ claude mcp add --transport http projectm $api/mcp --header "$auth"
 Everything is stored in `data/`. Settings are environment variables, listed in
 [`src/config.ts`](src/config.ts).
 
+### Signing in
+
+Nobody has to sign in to make a video. The website makes an account the first time and remembers it with a
+cookie. To get back into it from elsewhere, people save it with a passkey, so there are no passwords or email
+addresses. Someone who signs in to an account they already have takes along the videos and bought credits
+of the browser they do it in.
+
+Passkeys need HTTPS or localhost, and belong to the host name in `PUBLIC_URL`. The site has to be opened at
+that address: anywhere else, it can't change anything. "Continue with Google" appears once it is
+[set up](docs/OPERATIONS.md#signing-in-with-google).
+
+Scripts and agents use API keys, as above. People can also create one for their own account, at the bottom of
+the page.
+
 ### Payments
 
 Credits pay for 1080p, 4K and 60 fps. `PAYMENTS=fake` sells them on a pretend payment page, and by
@@ -79,7 +93,8 @@ set these as well when it runs on a public address:
 
 - `HOST=0.0.0.0` if a proxy on another machine or in another container has to reach it. By default it only
   listens on 127.0.0.1.
-- `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart.
+- `PUBLIC_URL`, and `LINK_SECRET` so that links keep working after a restart. Choose the host name for good, since
+  passkeys only work on the one they were made for.
 - `PROXIES`, how many load balancers and CDNs of ours are in front. The limits per address need it to
   tell people apart, and it is only safe if nobody can go around those proxies. Addresses in
   `X-Forwarded-For` may have a port, which is ignored.

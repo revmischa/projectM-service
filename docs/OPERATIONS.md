@@ -75,6 +75,31 @@ SERVICE_URL=https://... WORKER_TOKEN=... RENDERER_GPU=true pnpm worker        # 
 A worker opens files from strangers. Before it does that for a public website, give it a user of its own that
 can't read anyone else's files and isn't in the `docker` group, with a rootless Docker.
 
+## Signing in with Google
+
+Passkeys work without any setup. For "Continue with Google" as well:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/auth/overview), make a project and fill in the
+   branding: name, home page and a contact address. The audience is "External", and it has to be published, or
+   only test users can sign in.
+2. Add the scope `openid`. The service asks for nothing else, so it never sees a name or an email address.
+3. Create a client of the type "Web application". Its authorized redirect URI is `PUBLIC_URL` followed by
+   `/v1/session/google/callback`, letter by letter, such as
+   `https://videos.example/v1/session/google/callback`.
+4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, and restart. With only one of them, the service doesn't
+   start.
+
+If it fails, the log has `sign-in failed` with the reason. Without the two settings the button is gone, and people
+who only connected Google can't get in from a new browser.
+
+## Sessions and passkeys
+
+- A session lasts 180 days after the last visit. Only a hash of it is stored.
+- Changing the host name in `PUBLIC_URL` ends all sessions and makes every passkey useless.
+- When someone signs in from a browser that had an account of its own, that one is closed and `accounts.moved_to`
+  says where everything went. Payments that still arrive for it go there too. Its API key stops working, and
+  free credits are not moved.
+
 ## Limits on media tools
 
 Everything that touches an upload runs in a container without network, capabilities or a writable root. It
@@ -138,7 +163,7 @@ has been checked. Don't copy `service.sqlite` yourself while the service runs: r
 `service.sqlite-wal`, so the copy would miss them.
 
 Nothing runs these on its own. Schedule them, copy the result to another machine, and delete old ones. Accounts,
-keys and credits are all in the database, and it is small, so back that up often. What was written after the last
+keys, passkeys and credits are all in the database, and it is small, so back that up often. What was written after the last
 backup is lost.
 
 To restore, stop the service, move the old `DATA_DIR` away and run:
@@ -156,9 +181,11 @@ After that:
 - Purchases, refunds and disputes since the backup are missing. Resend their webhook events from Stripe's
   dashboard, in any order. That works for 15 days, and for 30 with `stripe events resend`. An event that was already counted does nothing. An account made after the backup is
   gone, so refund what it bought.
+- Passkeys, Google accounts and API keys that people removed since the backup work again, and the ones they
+  added are gone.
 - Accounts, uploads and videos that people deleted since the backup are back, and nothing deletes them
   again. If the old database can still be read, this lists the accounts:
-  `sqlite3 service.sqlite "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%'"`. Don't keep backups for
+  `sqlite3 service.sqlite "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%' AND moved_to IS NULL"`. Don't keep backups for
   longer than you need them, since deleted files stay in there too.
 
 `pnpm test:processes` backs up a running service, restores it to an empty folder and starts it there. Still, try

@@ -180,7 +180,7 @@ the two can't drift apart.
 | `POST /v1/renders/{id}/retry` | New render with some presets kept or dropped               |
 | `DELETE /v1/renders/{id}`     | Delete the video now, or cancel it while it waits          |
 | `DELETE /v1/uploads/{id}`     | Delete the uploaded file now                               |
-| `DELETE /v1/account`          | Delete all files and the key                               |
+| `DELETE /v1/account`          | Delete all files, the key and every way to sign in         |
 | `GET /v1/presets`             | Search and filter                                          |
 | `POST /v1/checkout`           | Buy credits, returns a payment page                        |
 
@@ -202,6 +202,19 @@ One page, no framework, talking to the same API:
 4. Watch progress, then the video, with the list of presets and when each one starts. Keep or drop
    each, then retry, or render the same thing in 4K.
 
+### Accounts
+
+Nobody signs in to make their first video. The account is made then, and a cookie remembers it. After the video
+is done, the page offers to save the account with a passkey, and it asks for that before selling credits.
+
+- **Passkeys** are the main way to sign in: nothing to remember, nothing for us to leak, and no email address.
+- **Google** is optional. We ask only for an id, not for a name or an email address.
+- **Apple** needs the paid Apple Developer Program, so it isn't there. The `identities` table has a provider
+  for each row, so it could be added.
+- Signing in takes along what the browser had before, except for free credits, or making accounts would be a way
+  to collect them. Two accounts that can both be signed in to are never joined.
+- The last way to sign in can't be removed. There is no recovery for someone who loses all of them.
+
 ## Abuse and safety
 
 - **Uploads are hostile.** They are only opened in a container without network, credentials or
@@ -216,6 +229,8 @@ One page, no framework, talking to the same API:
   Accounts are free to make, so before the preview creating one needs a Turnstile check.
 - **Addresses** are stored as a keyed hash and cleared after a day, which is as far as the limits look
   back. File names never leave the browser.
+- **Sessions** are cookies that scripts can't read. A request that changes something has to come from our own
+  page. Once an account has a sign-in, its API key doesn't open a session on the website.
 - **Links** to videos are signed and expire. Ids are random and can't be guessed.
 
 ## Copyright
@@ -246,8 +261,8 @@ One page, no framework, talking to the same API:
 6. **Website and MCP server.** Done.
 7. **Preview**: infrastructure as code, one GPU function, S3 and R2, the benchmark on real instances, then a
    public preview with free credits. Needs an AWS spending limit and a Turnstile check on new accounts.
-8. **Launch**: domain, terms and privacy pages, takedown address, email sign-in to recover an
-   account, alerts and a daily spending limit.
+   Signing in with passkeys and Google is done.
+8. **Launch**: domain, terms and privacy pages, takedown address, alerts and a daily spending limit.
 
 ## Decisions
 
@@ -262,5 +277,5 @@ Open:
 
 1. How much the preview may cost a month.
 2. Prices, after the benchmark.
-3. Name and domain.
+3. Name and domain. Before people make passkeys, since those only work on one domain.
 4. A Stripe account, or another seller that handles sales tax. Not needed for the preview.
