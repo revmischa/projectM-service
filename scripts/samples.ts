@@ -104,11 +104,15 @@ const list = [];
 for (const { id, title, audio, video, posterSeconds, presetSeconds, presets } of samples) {
   await ffmpeg('-i', `/from/${audio}`, '-vn', '-b:a', '256k', `/to/${id}.mp3`);
   const name = `${id}-${version}`;
+  const outputs = CODECS.flatMap((codec) =>
+    STREAMS.map((stream) => streamArgs({ folder: '/to', id: name, codec, stream, gpu })),
+  );
+  // Reading 4K takes longer than a GPU needs for all of them. Without one, they would need too much memory.
+  for (const args of gpu ? [outputs.flat()] : outputs)
+    await ffmpeg('-i', `/from/${video}`, ...args);
   for (const codec of CODECS) {
     const playlists: string[] = [];
     for (const stream of STREAMS) {
-      const job = { input: `/from/${video}`, folder: '/to', id: name, codec, stream, gpu };
-      await ffmpeg(...streamArgs(job));
       const file = join(work, `${streamName(name, codec, stream)}.m3u8`);
       playlists.push(await readFile(file, 'utf8'));
     }

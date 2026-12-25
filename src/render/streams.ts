@@ -41,7 +41,6 @@ export const streamName = (id: string, codec: Codec, { height }: Stream) =>
   `${listName(id, codec)}-${height}`;
 
 interface StreamJob {
-  input: string;
   folder: string;
   id: string;
   codec: Codec;
@@ -50,12 +49,15 @@ interface StreamJob {
   gpu?: boolean;
 }
 
-/** For ffmpeg, to make one of them in a folder: a playlist, and a single file with all segments. */
-export function streamArgs({ input, folder, id, codec, stream, gpu = false }: StreamJob): string[] {
+/**
+ * For ffmpeg, after its input, to make one of them in a folder: a playlist, and a single file with all
+ * segments. Several can follow each other, and then the input is only read once.
+ */
+export function streamArgs({ folder, id, codec, stream, gpu = false }: StreamJob): string[] {
   const { width, height, fps } = stream;
   const file = `${folder}/${streamName(id, codec, stream)}`;
   return [
-    ...['-i', input, '-map', '0:v:0', '-map', '0:a:0', '-map_metadata', '-1'],
+    ...['-map', '0:v:0', '-map', '0:a:0', '-map_metadata', '-1'],
     ...['-vf', `scale=${width}:${height}:flags=lanczos,fps=${fps},format=yuv420p`],
     ...(gpu ? gpuEncoder(codec, stream) : cpuEncoder(codec, stream)),
     // Segments have to start at the same moments in all of them.
