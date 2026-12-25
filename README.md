@@ -249,6 +249,7 @@ pnpm install
 pnpm check            # lint, types and unit tests; CI runs the same command
 pnpm fix              # apply formatting and safe lint fixes
 pnpm test:processes   # starts, stops and kills the service, no Docker needed
+pnpm test:s3          # stores files in something that plays S3, needs Docker
 pnpm test:web         # clicks through the website in Chrome (or the browser at CHROME_PATH)
 pnpm test:render      # renders real videos, needs the image from pnpm renderer:build
 ```

@@ -8,6 +8,7 @@ After touching:
 - `src/server.ts`, the worker or migrations, run `pnpm test:processes`. It starts, stops and kills the real
   service, without Docker, and takes under two minutes.
 - `public/` or the API, run `pnpm test:web`.
+- `src/storage/s3.ts`, run `pnpm test:s3`. It needs Docker, but no account at AWS.
 - `renderer/` or `src/render/`, run `pnpm test:render` (about 20 seconds once the image is built).
 
 ## Layout
@@ -22,7 +23,7 @@ After touching:
 | `presets/`           | Blocklists                                                                             |
 | `src/render/`        | What to render and how                                                                 |
 | `src/service/`       | Accounts, sign-in, limits, credits, render queue, worker. All queries in `store.ts`    |
-| `src/storage/`       | Where files live. `LocalStorage` signs URLs like a bucket does                         |
+| `src/storage/`       | Where files live: `LocalStorage` in a folder, `S3Storage` in a bucket, not in use yet  |
 | `infra/`             | The page on AWS without the API, see `docs/HOSTING.md`. `edge/` runs at CloudFront     |
 | `src/server.ts`      | Wires everything together, `main.ts` starts it                                         |
 | `src/worker-main.ts` | A worker on another machine. `src/api/worker.ts` is the service's end of it            |
@@ -30,6 +31,7 @@ After touching:
 | `test/processes/`    | Runs the service as its own process: overlap, stop, kill, restart                      |
 | `test/render/`       | Slow tests that render real videos                                                     |
 | `test/web/`          | Browser tests of the website, with a fake renderer                                     |
+| `test/s3/`           | Storage in a bucket, with a stand-in for S3                                            |
 | `test/unit/`         | Fast tests, mirroring `src/`                                                           |
 
 ## Conventions

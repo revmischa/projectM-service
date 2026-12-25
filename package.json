@@ -20,6 +20,7 @@
     "test": "vitest run --project unit --coverage",
     "renderer:build": "docker build -t projectm-renderer renderer",
     "test:processes": "vitest run --project processes",
+    "test:s3": "vitest run --project s3",
     "test:web": "vitest run --project web",
     "test:render": "vitest run --project render",
     "render": "node scripts/render.ts",
@@ -34,6 +35,9 @@
     "presets:screen": "node scripts/screen-presets.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1197.0",
+    "@aws-sdk/cloudfront-signer": "^3.1193.0",
+    "@aws-sdk/s3-request-presigner": "^3.1197.0",
     "@aws/aurora-dsql-node-postgres-connector": "^0.1.10",
     "@electric-sql/pglite": "^0.6.4",
     "@hono/node-server": "^2.1.13",

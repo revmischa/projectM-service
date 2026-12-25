@@ -41,6 +41,8 @@ export interface Storage {
 /** Nothing is rendered below this. Uploads stop earlier, so that what is left is for videos. */
 export const VIDEOS_KEEP_FREE_BYTES = 1e9;
 
+/** What a key looks like. */
+export const KEY = /^(uploads|videos)\/[\w-]+(\.mp4)?$/;
 export const uploadKey = (uploadId: string) => `uploads/${uploadId}`;
 /** By the name in `Render.video`. */
 export const videoKey = (video: string) => `videos/${video}.mp4`;

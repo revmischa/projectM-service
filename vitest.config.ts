@@ -7,6 +7,8 @@ export default defineConfig({
       // Only wires things together. test/processes and test/render run it.
       exclude: [
         ...['src/main.ts', 'src/server.ts'],
+        // test/s3 runs it.
+        'src/storage/s3.ts',
         // These need an account at AWS.
         ...['infra/aws.ts', 'infra/cloud.ts', 'infra/site.ts', 'infra/stack.ts'],
       ],
@@ -42,6 +44,16 @@ export default defineConfig({
           hookTimeout: 60_000,
           // As long as the pages' own timeout. One second is too short on a busy machine.
           expect: { poll: { timeout: 8000 } },
+        },
+      },
+      // Needs Docker, for something that plays S3.
+      {
+        test: {
+          name: 's3',
+          include: ['test/s3/**/*.test.ts'],
+          testTimeout: 20_000,
+          // The first time, it gets the image.
+          hookTimeout: 180_000,
         },
       },
       // Needs Docker and the renderer image: pnpm renderer:build

@@ -6,7 +6,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { ServiceError } from '../service/errors.ts';
-import { type Storage, VIDEOS_KEEP_FREE_BYTES } from './storage.ts';
+import { KEY, type Storage, VIDEOS_KEEP_FREE_BYTES } from './storage.ts';
 
 /** Uploads are refused below this, so that rendering and the database keep working. */
 const KEEP_FREE_BYTES = 5e9;
@@ -24,8 +24,6 @@ export interface LocalStorageOptions {
   /** Room on the disk that has `dir`. */
   freeBytes?: () => Promise<number>;
 }
-
-const KEY = /^(uploads|videos)\/[\w-]+(\.mp4)?$/;
 
 export interface SignedRequest {
   method: 'GET' | 'PUT';
