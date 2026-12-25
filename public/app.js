@@ -1304,7 +1304,6 @@ function showSample(chosen) {
   sample = chosen;
   samplePresets.splice(0, Infinity, ...chosen.presets);
   const video = $('sample');
-  const playing = !video.paused;
   video.poster = `/samples/${chosen.id}.jpg`;
   // The browser takes the first one it can play.
   video.replaceChildren(
@@ -1315,7 +1314,6 @@ function showSample(chosen) {
     el('source', { src: `/samples/${chosen.id}.mp4`, type: 'video/mp4' }),
   );
   video.load();
-  if (playing) video.play().catch(() => {});
   for (const button of $('sample-names').children) {
     button.setAttribute('aria-pressed', button.value === chosen.id);
   }
@@ -1340,7 +1338,12 @@ async function showSamples() {
   $('sample-names').replaceChildren(
     ...samples.map((one) => {
       const button = el('button', { type: 'button', value: one.id, textContent: one.title });
-      button.onclick = () => showSample(one);
+      button.onclick = () => {
+        showSample(one);
+        $('sample')
+          .play()
+          .catch(() => {});
+      };
       return button;
     }),
   );
