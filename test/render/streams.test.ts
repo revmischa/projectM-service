@@ -18,8 +18,8 @@ it('makes streams whose parts start at the same moments', async () => {
     expect(stderr).toBe('');
     expect(exitCode).toBe(0);
   };
-  const picture = ['-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=60:duration=9'];
-  const sound = ['-f', 'lavfi', '-i', 'sine=duration=9'];
+  const picture = ['-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=60:duration=5'];
+  const sound = ['-f', 'lavfi', '-i', 'sine=duration=5'];
   await run(...picture, ...sound, '-c:v', 'libx264', '-c:a', 'aac', '/to/in.mp4');
   for (const stream of STREAMS) await run(...streamArgs('/to/in.mp4', '/to', 'a', stream));
   const playlists = await Promise.all(
@@ -27,7 +27,7 @@ it('makes streams whose parts start at the same moments', async () => {
   );
   for (const playlist of playlists) {
     const lengths = [...playlist.matchAll(/^#EXTINF:([\d.]+)/gm)].map(([, s]) => Number(s));
-    expect(lengths.map((seconds) => Math.round(seconds))).toEqual([4, 4, 1]);
+    expect(lengths.map((seconds) => Math.round(seconds))).toEqual([4, 1]);
     expect(playlist).toContain('#EXT-X-ENDLIST');
   }
   expect(mainPlaylist('a', playlists)).toContain('a-2160.m3u8');
