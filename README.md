@@ -118,7 +118,7 @@ set these as well when it runs on a public address:
 - `MAX_DOWNLOAD_GB_PER_DAY` limits everything that is sent in a day, the website's own files included. The videos
   of one account get at most a tenth of it, and one address a fifth, unless
   `MAX_DOWNLOAD_GB_PER_DAY_PER_ACCOUNT` and `MAX_DOWNLOAD_GB_PER_DAY_PER_NETWORK` say otherwise. The first two
-  copies of a video don't count toward those two. A 20 minute video in 4K60 can be 9 GB, so
+  copies of a video don't count toward those two, but may take at most 40% of the total. A 20 minute video in 4K60 can be 9 GB, so
   choose a total that is many times that. At 0 the website and the API don't answer either. The count is not
   exact, so set a spending cap or a limit in the firewall at your provider as well. See
   [Downloads](docs/OPERATIONS.md#downloads).

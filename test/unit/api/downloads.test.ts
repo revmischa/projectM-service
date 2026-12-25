@@ -143,6 +143,22 @@ describe('download limits', () => {
     expect(await until('today', () => get(second))).toBeLessThan(2.1 * MB);
   });
 
+  it('do not let one account or address use up the day with new videos', async () => {
+    const get = start({ total: 100 * MB, perAccount: MB, perNetwork: MB });
+    const next = (account: string) => {
+      let made = 0;
+      return async (from: string) => get(await video(`${account}-${made++}`, 9 * MB), from);
+    };
+    const ofAnn = next('ann');
+    // The last one is cut off.
+    const got = await until('new videos', () => ofAnn('home'));
+    expect(got / MB).toBeCloseTo(40, 0);
+    // Neither from elsewhere, nor with another account from there.
+    expect(await ofAnn('elsewhere')).toContain('new videos');
+    expect(await next('bob')('home')).toContain('new videos');
+    expect(await next('eve')('elsewhere')).toBe(9 * MB);
+  });
+
   it('keep the page going when no more videos can be sent', async () => {
     const get = start({ total: 20 * MB, perNetwork: 10 * MB });
     const url = await video('ann-1', 3 * MB);
@@ -268,9 +284,9 @@ describe('download limits', () => {
     expect(await counted()).toBe(0);
     expect(await open(link.replace('ann-1', 'ann-2'))).toContain('not valid');
     expect(await open(link.replace('extra=a', 'extra=b'))).toContain('not valid');
-    // 90% of the total is for files.
-    for (let i = 0; i < 6; i++) await open(link, { headers: { from: `visitor ${i}` } });
-    expect(await open(link, { headers: { from: 'one more' } })).toContain('all we can today');
+    // 90% of the total is for files, and a video has to fit into what is left of that.
+    for (let i = 0; i < 5; i++) await open(link, { headers: { from: `visitor ${i}` } });
+    expect(await open(link, { headers: { from: 'one more' } })).toContain('this large today');
     clock += 2 * DAY;
     expect(await open()).toContain('expired');
   });
