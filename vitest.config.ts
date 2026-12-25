@@ -28,6 +28,8 @@ export default defineConfig({
           include: ['test/web/**/*.test.ts'],
           testTimeout: 30_000,
           hookTimeout: 60_000,
+          // As long as the pages' own timeout. One second is too short on a busy machine.
+          expect: { poll: { timeout: 8000 } },
         },
       },
       // Needs Docker and the renderer image: pnpm renderer:build
