@@ -73,15 +73,18 @@ describe.concurrent('renderVideo', () => {
 
   it('reports how far it is, with a frame of that part', async () => {
     const seen: { seconds: number; frame: Buffer }[] = [];
+    let last: unknown;
     await renderVideo(sandbox, {
       ...{ audioPath: audio, outputPath: join(dir, 'progress.mp4'), maxDurationSeconds: 60 },
       choosePresets: () => [preset('green'), preset('blue'), preset('red')],
       spec,
       onProgress: ({ seconds, durationSeconds, framePath }) => {
         expect(durationSeconds).toBeCloseTo(9, 0);
-        seen.push({ seconds, frame: readFileSync(framePath) });
+        if (framePath) seen.push({ seconds, frame: readFileSync(framePath) });
+        last = { seconds, framePath };
       },
     });
+    expect(last).toEqual({ seconds: expect.closeTo(9, 0), framePath: undefined });
     const seconds = seen.map((one) => one.seconds);
     expect(seconds.length).toBeGreaterThan(0);
     expect(seconds).toEqual([...new Set(seconds)].sort((a, b) => a - b));

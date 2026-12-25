@@ -35,7 +35,7 @@ export interface RenderInput {
   outputPath: string;
   spec: RenderSpec;
   maxDurationSeconds: number;
-  /** Called about once a second when there is something new. */
+  /** Called about once a second when there is something new, and when all frames are there. */
   onProgress?: (progress: RenderProgress) => void;
 }
 
@@ -43,8 +43,11 @@ export interface RenderProgress {
   /** How much of the video there is. */
   seconds: number;
   durationSeconds: number;
-  /** A JPEG of about how far it is. Gone a few seconds later. It isn't checked in any way. */
-  framePath: string;
+  /**
+   * A JPEG of about how far it is. Gone a few seconds later. It isn't checked in any way. Left out
+   * when all frames are there.
+   */
+  framePath?: string;
 }
 
 export interface RenderResult {
@@ -74,6 +77,7 @@ export async function renderVideo(sandbox: Sandbox, input: RenderInput): Promise
       onProgress: input.onProgress,
     });
     const renderSeconds = (performance.now() - started) / 1000;
+    input.onProgress?.({ seconds: durationSeconds, durationSeconds });
 
     await verify(sandbox, input.spec, video, durationSeconds);
     await rename(video, input.outputPath);
@@ -179,6 +183,7 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
 function watchFrames(dir: string, { durationSeconds, onProgress }: Prepared): () => void {
   if (!onProgress) return () => {};
   let last = 0;
+  let isStopped = false;
   const timer = setInterval(async () => {
     const names = await readdir(dir).catch(() => []);
     const numbers = names
@@ -188,11 +193,14 @@ function watchFrames(dir: string, { durationSeconds, onProgress }: Prepared): ()
     const number = numbers.sort((a, b) => a - b).at(-2) ?? 0;
     const framePath = join(dir, `${String(number).padStart(5, '0')}.jpg`);
     const seconds = Math.min(number * FRAME_SECONDS, durationSeconds);
-    if (seconds <= last || !(await isPlainFile(framePath))) return;
+    if (seconds <= last || !(await isPlainFile(framePath)) || isStopped) return;
     last = seconds;
     onProgress({ seconds, durationSeconds, framePath });
   }, PROGRESS_MS);
-  return () => clearInterval(timer);
+  return () => {
+    isStopped = true;
+    clearInterval(timer);
+  };
 }
 
 /**

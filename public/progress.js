@@ -2,25 +2,28 @@
 
 const TICK_MS = 200;
 const FADE_MS = 800;
+/** Checking and storing the video comes after the last frame. */
+const MOST = 0.99;
 
 /** Times are guesses, so they are rounded more the longer they are. */
 export function about(seconds) {
   if (seconds < 20) return 'a few seconds';
-  if (seconds < 55) return `${Math.round(seconds / 10) * 10} seconds`;
+  if (seconds < 55) return `about ${Math.round(seconds / 10) * 10} seconds`;
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${Math.max(1, minutes)} min`;
+  if (minutes < 60) return `about ${Math.max(1, minutes)} min`;
   const hours = Math.round(minutes / 6) / 10;
-  return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+  return `about ${hours} ${hours === 1 ? 'hour' : 'hours'}`;
 }
 
 function describe({ status, queuePosition }, left) {
   if (status === 'queued') {
     const line = queuePosition ? `${queuePosition} ahead in line` : 'Up next';
     if (left === null) return `${line}. We're taking a break, and go on by ourselves later`;
-    return `${line}. Done in about ${about(left)}`;
+    return `${line}. Done in ${about(left)}`;
   }
   if (left === null) return "We're taking a break, and go on by ourselves later";
-  return `About ${about(left)} left`;
+  const time = about(left);
+  return `${time[0].toUpperCase()}${time.slice(1)} left`;
 }
 
 /**
@@ -52,10 +55,12 @@ export function showProgress(first) {
       return;
     }
     const expected = secondsLeft ? progress + ((1 - progress) * since) / secondsLeft : progress;
-    // Checking and storing the video comes after the last frame.
-    shown = Math.max(shown, Math.min(expected, 0.99));
+    shown = Math.max(shown, Math.min(expected, MOST));
     bar.value = shown;
-    text.textContent = `${Math.floor(shown * 100)}%. ${text.textContent}`;
+    if (progress >= MOST) text.textContent = 'Checking the video';
+    // It takes longer than we thought.
+    else if (shown === MOST) text.textContent = 'Almost done';
+    else text.textContent = `${Math.floor(shown * 100)}%. ${text.textContent}`;
   }
 
   /** Puts the new picture over the old one once it is there, so that nothing flickers. */
