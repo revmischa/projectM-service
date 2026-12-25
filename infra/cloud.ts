@@ -78,7 +78,7 @@ export class AwsSite implements Site {
     const { AWS_ACCOUNT_ID = '', AWS_REGION: region = '', SITE_PROD_ACCOUNT_ID } = this.#env;
     const account = this.ownsFiles ? AWS_ACCOUNT_ID : SITE_PROD_ACCOUNT_ID || AWS_ACCOUNT_ID;
     const name = filesBucketName({ account, region });
-    return (await this.#hasBucket(name)) ? new Bucket(name, this.#env, this.#out) : null;
+    return (await this.#hasBucket(name, account)) ? new Bucket(name, this.#env, this.#out) : null;
   }
 
   async deploy(release: Release | null) {
@@ -161,11 +161,13 @@ export class AwsSite implements Site {
   /** Whether there is state yet. The first deploy makes it. */
   async hasState(): Promise<boolean> {
     if (this.#localState) return (await stat(this.#localState).catch(ifMissing)) !== null;
-    return this.#hasBucket(this.#stateBucket());
+    return this.#hasBucket(this.#stateBucket(), this.#env.AWS_ACCOUNT_ID ?? '');
   }
 
-  async #hasBucket(name: string): Promise<boolean> {
-    const args = ['aws', 's3api', 'head-bucket', '--bucket', name];
+  /** Names can be guessed and taken, so one of somebody else is an error. */
+  async #hasBucket(name: string, account: string): Promise<boolean> {
+    const owner = ['--expected-bucket-owner', account];
+    const args = ['aws', 's3api', 'head-bucket', '--bucket', name, ...owner];
     const { code, stderr } = await run(args, { env: this.#env, quiet: true });
     if (code !== 0 && !stderr.includes('404')) throw new Error(stderr);
     return code === 0;

@@ -19,8 +19,8 @@ export const notesOf = (stage: Stage) => ({
   history: `stages/${stage}/history.json`,
   /** The release that was shown last, whether or not it passed the check. */
   live: `stages/${stage}/live.json`,
-  /** The release whose files are being sent. Afterwards it is the live one. */
-  next: `stages/${stage}/next.json`,
+  /** All that were sent, in full or in part, since the last one that passed. One may be shown. */
+  tried: `stages/${stage}/tried.json`,
   release: (id: string) => `stages/${stage}/releases/${id}.json`,
 });
 
@@ -78,22 +78,24 @@ async function readRelease(files: Files, stage: Stage, id: string): Promise<Rele
   return releaseSchema.parse(JSON.parse(text));
 }
 
-const readHistory = async (files: Files, stage: Stage) =>
-  historySchema.parse(JSON.parse((await files.read(notesOf(stage).history)) ?? '[]'));
+const readIds = async (files: Files, key: string) =>
+  historySchema.parse(JSON.parse((await files.read(key)) ?? '[]'));
+
+const readHistory = (files: Files, stage: Stage) => readIds(files, notesOf(stage).history);
 
 /** Null before the first, and after the stage was deleted. */
-async function readNoted(files: Files, stage: Stage, note: 'live' | 'next') {
-  const text = await files.read(notesOf(stage)[note]);
+async function readLive(files: Files, stage: Stage): Promise<Release | null> {
+  const text = await files.read(notesOf(stage).live);
   const id = releaseSchema.shape.id.nullable().parse(JSON.parse(text ?? 'null'));
   return id ? readRelease(files, stage, id) : null;
 }
 
-const readLive = (files: Files, stage: Stage) => readNoted(files, stage, 'live');
-
 /** Before anything is sent, so that the other stage doesn't take it for a leftover. */
-async function noteNext(files: Files, stage: Stage, release: Release) {
-  await files.write(notesOf(stage).release(release.id), JSON.stringify(release));
-  await files.write(notesOf(stage).next, JSON.stringify(release.id));
+async function noteTried(files: Files, stage: Stage, release: Release) {
+  const notes = notesOf(stage);
+  await files.write(notes.release(release.id), JSON.stringify(release));
+  const tried = new Set([...(await readIds(files, notes.tried)), release.id]);
+  await files.write(notes.tried, JSON.stringify([...tried]));
 }
 
 /** Sends each folder that isn't there in full. Names are enough, since their files never change. */
@@ -108,17 +110,18 @@ async function upload(files: Files, release: Release, log: Options['log']) {
 }
 
 /**
- * What the other stage shows, or is about to. If its last deploy stopped, it may still show the
- * release before that. If any of it can't be read, nothing may be deleted.
+ * What the other stage may show: the last release that passed, or one that was tried after that.
+ * If any of it can't be read, nothing may be deleted.
  */
 async function neededByOther(files: Files, stage: Stage): Promise<Release[]> {
-  const releases: (Release | null)[] = [];
+  const releases: Release[] = [];
   for (const other of stageSchema.options.filter((name) => name !== stage)) {
-    const passed = (await readHistory(files, other)).at(-1);
-    if (passed) releases.push(await readRelease(files, other, passed));
-    releases.push(await readNoted(files, other, 'live'), await readNoted(files, other, 'next'));
+    const passed = (await readHistory(files, other)).slice(-1);
+    for (const id of [...passed, ...(await readIds(files, notesOf(other).tried))]) {
+      releases.push(await readRelease(files, other, id));
+    }
   }
-  return releases.filter((release) => release !== null);
+  return releases;
 }
 
 /**
@@ -153,11 +156,12 @@ async function show(
   log: Options['log'],
 ) {
   const notes = notesOf(site.stage);
-  await noteNext(files, site.stage, release);
+  await noteTried(files, site.stage, release);
   await files.write(notes.live, JSON.stringify(release.id));
   await site.deploy(release);
   await inspect(site, release, log);
   await files.write(notes.history, JSON.stringify(withRelease(history, release.id)));
+  await files.write(notes.tried, '[]');
   await removeOutdated(site, files, release, log);
 }
 
@@ -202,7 +206,7 @@ async function deploy(site: Site, { build, log, allowFewer }: Options) {
   // The files go first, so the site never shows up without them.
   if (!files) await site.deploy(null);
   files ??= await needFiles(site);
-  await noteNext(files, site.stage, release);
+  await noteTried(files, site.stage, release);
   await upload(files, release, log);
   await show(site, files, release, await readHistory(files, site.stage), log);
 }
@@ -245,8 +249,8 @@ async function destroy(site: Site) {
   // bucket is kept for this stage.
   const files = await site.files();
   const notes = notesOf(site.stage);
-  for (const note of [notes.live, notes.next]) await files?.write(note, 'null');
-  await files?.write(notes.history, '[]');
+  await files?.write(notes.live, 'null');
+  for (const note of [notes.history, notes.tried]) await files?.write(note, '[]');
   await site.destroy();
 }
 

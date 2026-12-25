@@ -164,6 +164,8 @@ describe('the bucket with the files', () => {
     expect(await bucketOf(stage())).toBe(`trackmelt-files-${ACCOUNT}-us-west-2`);
     const elsewhere = stage({ SITE_PROD_ACCOUNT_ID: '444455556666' });
     expect(await bucketOf(elsewhere)).toBe('trackmelt-files-444455556666-us-west-2');
+    const [asked] = linesWith('head-bucket');
+    expect(asked?.line).toContain('--expected-bucket-owner 444455556666');
     expect([prod.ownsFiles, stage().ownsFiles]).toEqual([true, false]);
   });
 

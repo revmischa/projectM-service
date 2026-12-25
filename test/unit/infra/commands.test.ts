@@ -426,13 +426,34 @@ describe('two stages with one bucket', () => {
     expect([stored('c'), stored('d'), isWhole(dev)]).toEqual([false, true, true]);
   });
 
+  it('prod keeps what dev shows after several deploys that went wrong', async () => {
+    built = smallSite({ songs: ['a'] });
+    await runOn(dev, 'deploy');
+    built = smallSite({ songs: ['a', 'c'] });
+    dev.checkProblem = 'broken';
+    await expect(runOn(dev, 'deploy')).rejects.toThrow('broken');
+    for (const step of ['send samples/d', 'deploy']) {
+      built = smallSite({ songs: ['a', 'd'] });
+      dev.stopAt = step;
+      await expect(runOn(dev, 'deploy')).rejects.toThrow('Stopped');
+      built = smallSite({ songs: ['a'] });
+      await runOn(prod, 'deploy');
+      expect([step, stored('c'), await dev.status('/samples/c.mp3')]).toEqual([step, true, 200]);
+    }
+    dev.stopAt = dev.checkProblem = '';
+    await runOn(dev, 'deploy');
+    await runOn(prod, 'deploy');
+    expect([stored('a'), stored('c'), stored('d')]).toEqual([true, false, false]);
+  });
+
   it('removes nothing when it is not clear what the other stage shows', async () => {
     built = smallSite({ songs: ['a', 'c'] });
     await runOn(dev, 'deploy');
     for (const [note, text] of [
-      ['stages/dev/live.json', 'half'],
-      ['stages/dev/live.json', '"000000000000"'],
-      ['stages/dev/next.json', '{}'],
+      ['stages/dev/history.json', 'half'],
+      ['stages/dev/history.json', '["000000000000"]'],
+      ['stages/dev/tried.json', '{}'],
+      ['stages/dev/tried.json', '["000000000000"]'],
     ] as const) {
       const good = prod.bucket?.get(note) ?? '';
       prod.bucket?.set(note, text);
