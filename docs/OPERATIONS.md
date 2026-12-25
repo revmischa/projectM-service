@@ -260,6 +260,8 @@ pnpm backup /backups/$(date +%F)                    # everything in DATA_DIR, ex
 pnpm backup /backups/db-$(date +%FT%H%M) --database-only
 ```
 
+It needs `DATA_DIR` and none of the other settings, and so does `pnpm restore`.
+
 The service can keep running. The folder only gets its final name once the backup is complete and its database
 has been checked. Don't copy `service.sqlite` yourself while the service runs: recent changes are in
 `service.sqlite-wal`, so the copy would miss them.

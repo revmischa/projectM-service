@@ -73,12 +73,19 @@ const COST_LIMITS = [
 ] as const;
 export const isLocal = (url: string) => LOCAL_HOSTS.includes(new URL(url).hostname);
 
+/** `NAME=` in an env file means that it isn't set. As a number it would be 0. */
+const withoutEmpty = (env: NodeJS.ProcessEnv) =>
+  Object.fromEntries(Object.entries(env).filter(([, value]) => value?.trim()));
+
+/** For scripts that only work with the files, so that they run without the other settings. */
+export function dataDirOf(env: NodeJS.ProcessEnv): string {
+  return resolve(envSchema.pick({ DATA_DIR: true }).parse(withoutEmpty(env)).DATA_DIR);
+}
+
 export type Config = ReturnType<typeof loadConfig>;
 
 export function loadConfig(env: NodeJS.ProcessEnv) {
-  // `NAME=` in an env file means that it isn't set. As a number it would be 0.
-  const set = Object.entries(env).filter(([, value]) => value?.trim());
-  const values = envSchema.parse(Object.fromEntries(set));
+  const values = envSchema.parse(withoutEmpty(env));
   const { STRIPE_SECRET_KEY: secretKey, STRIPE_WEBHOOK_SECRET: webhookSecret } = values;
   if (values.PAYMENTS === 'stripe' && !(secretKey && webhookSecret)) {
     throw new Error('PAYMENTS=stripe needs STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET');
@@ -113,7 +120,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     host: values.HOST,
     port: values.PORT,
     publicUrl,
-    dataDir: resolve(values.DATA_DIR),
+    dataDir: dataDirOf(env),
     commit: values.COMMIT,
     renderer: {
       image: values.RENDERER_IMAGE,
