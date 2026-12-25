@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { requestFunction, responseFunction } from '../../../infra/edge.ts';
 import { SECURITY_HEADERS } from '../../../infra/headers.ts';
@@ -86,6 +87,24 @@ it('says how long a browser can keep a file', () => {
   // These can be withdrawn.
   for (const uri of ['/samples/a-1f-1080.mp4', '/samples/a-1f.m3u8', '/backdrop/1a.mp4']) {
     expect(cacheControl(uri)).toBe('public, max-age=3600');
+  }
+});
+
+it('has room for the visuals of twenty songs', () => {
+  const id = (i: number) => createHash('sha256').update(`${i}`).digest('hex').slice(0, 12);
+  const ids = Array.from({ length: 700 }, (_, i) => id(i));
+  const samples = Object.fromEntries(
+    Array.from({ length: 20 }, (_, i) => [
+      `a-song-with-a-long-name-${i}`,
+      { version: id(i), video: `a-song-with-a-long-name-${i}-1a2b3c4d` },
+    ]),
+  );
+  const large = { ...release, samples, sources: ids, loops: ids.slice(0, 55) };
+  const answer = load(requestFunction(large));
+  for (const source of ids) {
+    const uri = `/v1/presets/${source}/source.milk`;
+    const request = { uri, headers: { host: { value: 'trackmelt.com' } } };
+    expect(answer({ request }).uri).toBe(`/presets/cccccccccccc/${source}/source.milk`);
   }
 });
 

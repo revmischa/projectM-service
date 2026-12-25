@@ -6,6 +6,12 @@ import type { Release } from './release.ts';
 /** CloudFront refuses functions that are larger. */
 export const MAX_FUNCTION_BYTES = 10 * 1024;
 
+/**
+ * How much of a visual's id the function knows. All the songs use hundreds of visuals, and their
+ * whole ids don't fit. Another id that starts the same gets its 404 from S3.
+ */
+const SOURCE_ID_LENGTH = 5;
+
 const NOT_FOUND = `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -32,7 +38,12 @@ export function requestFunction(release: Release): string {
   const { index: _, loops, sources, ...rest } = release;
   return withConstants('request.js', {
     // Ids all have the same length, and as one text they take less room than as a list.
-    RELEASE: { ...rest, loops: loops.join(' '), sources: sources.join(' ') },
+    RELEASE: {
+      ...rest,
+      loops: loops.join(' '),
+      sources: sources.map((id) => id.slice(0, SOURCE_ID_LENGTH)).join(' '),
+    },
+    SOURCE_ID_LENGTH,
     HEADERS: SECURITY_HEADERS,
     NOT_FOUND,
   });
