@@ -72,9 +72,13 @@ export const uploadSchema = z
 
 export const createUploadSchema = z
   .strictObject({
-    bytes: z.number().int().min(1).openapi({
-      description: 'The size of the file. The URL only takes one of exactly this size',
-    }),
+    bytes: z
+      .number()
+      .int()
+      .min(1)
+      .openapi({
+        description: `The size of the file, up to ${MAX_UPLOAD_BYTES} (${MAX_UPLOAD_BYTES / 1024 / 1024} MB). The URL only takes one of exactly this size`,
+      }),
   })
   .openapi('NewUpload');
 
