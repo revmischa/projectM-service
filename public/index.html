@@ -20,7 +20,7 @@
 
     <nav>
       <span class="brand">Trackmelt</span>
-      <button id="open-account" type="button" class="quiet">Sign in</button>
+      <button id="open-account" type="button" class="quiet when-open">Sign in</button>
     </nav>
 
     <header>
@@ -35,7 +35,7 @@
           <button id="stage-next" type="button" class="quiet">Next</button>
         </figcaption>
       </figure>
-      <p id="account" aria-live="polite"></p>
+      <p id="account" class="when-open" aria-live="polite"></p>
     </header>
 
     <main>
@@ -49,7 +49,12 @@
         <button id="move-earlier" type="button">Move it here</button>
       </div>
 
-      <form id="form">
+      <section class="videos when-soon">
+        <h2>Opening soon</h2>
+        <p>You can't upload songs yet. Until then, this is what some of ours turned into.</p>
+      </section>
+
+      <form id="form" class="when-open">
         <label id="drop" class="drop">
           <input id="file" type="file" accept="audio/*,video/mp4,video/webm" />
           <span id="file-name" class="file-name">Choose a song, or drop it here</span>
@@ -145,13 +150,13 @@
         <fieldset id="sample-names" class="choices" aria-label="Songs"></fieldset>
         <p>
           <span id="sample-credit"></span>
-          <button id="use-sample" type="button" class="quiet">Use this song</button>
+          <button id="use-sample" type="button" class="quiet when-open">Use this song</button>
         </p>
       </section>
     </main>
 
     <footer>
-      <details>
+      <details class="when-open">
         <summary>Your data</summary>
         <p>
           We delete songs after three days, and free videos too. Videos made with credits stay for 30
@@ -160,7 +165,7 @@
         </p>
         <p><button type="button" class="quiet delete-all" hidden>Delete everything</button></p>
       </details>
-      <details>
+      <details class="when-open">
         <summary>For scripts and agents</summary>
         <p>
           They use the <a href="/llms.txt">API</a> with a key. It can make and delete videos and spend
@@ -192,8 +197,9 @@
         what it draws.
       </p>
       <p>
-        Made with <a href="https://github.com/projectM-visualizer/projectm">projectM</a>. Only upload
-        music you may use. There is an <a href="/llms.txt">API</a>, also for agents.
+        Made with <a href="https://github.com/projectM-visualizer/projectm">projectM</a>.
+        <span class="when-open">Only upload music you may use. There is an
+        <a href="/llms.txt">API</a>, also for agents.</span>
       </p>
     </footer>
 

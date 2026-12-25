@@ -1,6 +1,8 @@
 import { follow, reveal } from './stage.js';
 
 const $ = (id) => document.getElementById(id);
+/** Not with `<html data-soon>`. Then there is no API yet, and the page only shows samples. */
+const isOpen = !('soon' in document.documentElement.dataset);
 const PAGE = 60;
 const FIRST_POLL_MS = 1500;
 
@@ -994,6 +996,7 @@ function takeLeft() {
 
 /** Someone who goes back without signing in may do something else now. */
 addEventListener('pageshow', (event) => {
+  if (!isOpen) return;
   if (event.persisted) takeLeft();
 });
 
@@ -1285,7 +1288,7 @@ async function begin() {
 $('file').onchange = showFile;
 
 // Anywhere on the page, since the browser would open a file that misses the box.
-const dragsFile = ({ dataTransfer }) => dataTransfer?.types.includes('Files');
+const dragsFile = ({ dataTransfer }) => isOpen && dataTransfer?.types.includes('Files');
 const dragged = (on) => {
   $('drop').classList.toggle('over', on);
   reveal(on);
@@ -1407,6 +1410,8 @@ $('form').onsubmit = (event) => {
   event.preventDefault();
   run($('submit'), submit);
 };
-run($('submit'), () => Promise.all([showCategories(), exchangeKeys().finally(begin)])).then(
-  welcomeBack,
-);
+if (isOpen) {
+  run($('submit'), () => Promise.all([showCategories(), exchangeKeys().finally(begin)])).then(
+    welcomeBack,
+  );
+}

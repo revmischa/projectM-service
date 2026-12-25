@@ -662,3 +662,9 @@ dialog p {
   text-underline-offset: 0.2em;
   overflow-wrap: anywhere;
 }
+
+/* With `<html data-soon>`, nothing can be uploaded yet. */
+[data-soon] .when-open,
+html:not([data-soon]) .when-soon {
+  display: none;
+}

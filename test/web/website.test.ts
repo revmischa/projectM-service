@@ -282,6 +282,36 @@ it('offers songs of ours to those without one', async () => {
   problems.splice(0, Infinity, ...problems.filter((problem) => !problem.includes('404')));
 });
 
+it('shows samples and nothing to upload before it opens', async () => {
+  const dir = join(h.dir, 'samples');
+  await mkdir(dir);
+  const samples = [{ id: 'a', title: 'Song a', video: 'a-1', presets: [] }];
+  await writeFile(join(dir, 'index.json'), JSON.stringify({ by: { name: 'A Band' }, samples }));
+  await writeFile(join(dir, 'a-1.m3u8'), '#EXTM3U');
+  const other = await browser.newPage();
+  const calls: string[] = [];
+  other.on('pageerror', (error) => problems.push(error.message));
+  await other.route('**/v1/**', (route) => {
+    calls.push(route.request().url());
+    return route.abort();
+  });
+  await other.route(`${url}/`, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace('<html lang="en">', '<html lang="en" data-soon>');
+    return route.fulfill({ response, body });
+  });
+  await other.goto(url);
+  await other.getByRole('button', { name: 'Song a' }).waitFor();
+  await expect.poll(() => other.locator('#example-name').textContent()).not.toBe('A preset');
+  expect(await other.getByRole('heading', { name: 'Opening soon' }).isVisible()).toBe(true);
+  for (const id of ['form', 'open-account', 'use-sample', 'account']) {
+    expect([id, await other.locator(`#${id}`).isVisible()]).toEqual([id, false]);
+  }
+  expect(await other.getByRole('button', { name: 'Play', exact: true }).isVisible()).toBe(true);
+  expect(calls).toEqual([]);
+  await other.close();
+});
+
 it('writes the page in the code of the preset that is playing', async () => {
   const code = page.locator('#stage-code');
   const name = page.locator('#stage-name');
