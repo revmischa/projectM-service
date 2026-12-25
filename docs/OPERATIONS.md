@@ -46,6 +46,8 @@ twice. During a deploy two videos can be rendering at once, one per copy.
 Restart the service when `/health` fails or doesn't answer for a few minutes. The process also exits if it can't
 start, so something has to start it again.
 
+It answers up to 120 times a minute for each address, also at the limits on downloads.
+
 Not covered: `/health` says nothing about payments, or about the disk before it is full. A render that hangs is only noticed at
 its time limit, which is hours for long 4K videos.
 
@@ -136,13 +138,24 @@ who only connected Google can't get in from a new browser.
 
 ## Limits per address
 
-New accounts, their free credits, uploads, free videos, failed videos and requests a minute are limited per address.
-For that, an address is what one home or office gets from its provider: a single one with IPv4, and a /56 with IPv6.
+New accounts, their free credits, uploads, free videos, failed videos, downloads and requests a minute are limited per
+address. For that, an address is what one home or office gets from its provider: a single one with IPv4, and a /56 with
+IPv6.
 
 Some get a /48 instead, which is 256 times as large. Others share one with their provider's other customers, such as
 people on their phones. So a whole /48 may do three times what a single home may. `networksOf` and `limitsFor` in
 `src/service/network.ts` decide this for all limits. Only scrambled forms of these networks are stored, for a day.
-The first start with this version counts IPv6 addresses anew, so their limits for that day start over once.
+Versions before this one counted IPv6 by /64. So on the day of the update, homes on IPv6 can get that day's limits
+and free credits once more.
+
+An address can make 6000 requests a minute, whatever they are for. Opening the page takes about 20, and someone who
+looks through presets or moves around in a video may need a thousand. After that, connections are closed without an
+answer until the next minute, which a proxy in front may show as a 502. Up to 600 of them can be calls to the API, not
+counting pictures. More calls get a 429.
+
+- `/health` has a limit of its own instead, 120 a minute for each address. That is ten monitors that ask every five
+  seconds.
+- Requests with the token of the worker have no limit.
 
 ## Limits on media tools
 
@@ -174,6 +187,32 @@ and ends a minute after its worker was last heard of. Below 1 GB nothing is rend
 losing an attempt, and go on by themselves once there is room. After two minutes of that `/health` fails, unless it is
 the service's disk and the worker is on another machine. `waitingSeconds` grows in both cases. A worker elsewhere waits
 about ten minutes with a finished video for room at the service.
+
+## Downloads
+
+`MAX_DOWNLOAD_GB_PER_DAY` counts whatever leaves the service: videos, samples, the website, and what the API
+answers, also when that is an error. Days are in UTC.
+
+- Videos and samples stop at 90% of the total and of the share of an address. The rest is for the page and the
+  API, so people can still see their videos and what is going on. At 100%, those stop too. With a limit of 0,
+  that is right away.
+- A single video can be sent 10 times a day, and the samples get at most a fifth of the total.
+- At the limit for everyone the answer is a 503, and at the one for an account, an address or a video it is a 429.
+  A download that is under way then is cut off. After 1000 of these answers to one address, its connections are
+  closed without one for the rest of the day.
+- `/health`, a worker with the right token and payments with a valid signature count toward the total, but are never
+  refused. Anything else under `/worker/` and `/webhooks/` is a request like any other.
+- An address is what `PROXIES` makes of it, so set that right, or everyone shares one.
+- The total is saved every minute and when the service stops. It goes on from there after a restart, and two copies
+  during a deploy hear of each other's part that way. The counts for accounts, addresses and videos are only in
+  memory, so each copy has its own, and they start again with it.
+- With the default shares, five busy addresses can use up the day between them. Then the site answers with a 503 until
+  midnight UTC. Before a day with many visitors, raise the total, or add a limit for each address at your provider.
+
+This is a brake and not a guarantee. Headers are estimated, what is under way may send a little more, and what
+the network adds isn't counted. So set a spending cap or a limit in the firewall at your provider as well.
+
+What a CDN answers from its own cache doesn't reach the service and isn't counted.
 
 ## Payments that need a refund
 

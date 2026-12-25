@@ -25,10 +25,36 @@ export function clientNetwork({ proxies, secret }: { proxies: number; secret: st
   };
 }
 
+/** At most twice as many are remembered. */
+const MAX_COUNTS = 25_000;
+
+/** Numbers by name. When there are many, the ones that haven't changed for longest are forgotten. */
+export class Counts {
+  #recent = new Map<string, number>();
+  #older = new Map<string, number>();
+
+  get(name: string): number | undefined {
+    return this.#recent.get(name) ?? this.#older.get(name);
+  }
+
+  set(name: string, count: number): void {
+    if (this.#recent.size >= MAX_COUNTS && !this.#recent.has(name)) {
+      this.#older = this.#recent;
+      this.#recent = new Map();
+    }
+    this.#recent.set(name, count);
+  }
+
+  clear(): void {
+    this.#recent = new Map();
+    this.#older = new Map();
+  }
+}
+
 /** Counts requests per caller and minute, so that one of them can't keep the server busy. */
 export function requestLimit(perMinute: number, now: () => number = Date.now) {
   let minute = 0;
-  const counts = new Map<string, number>();
+  const counts = new Counts();
   return (caller: string): void => {
     const current = Math.floor(now() / MINUTE_MS);
     if (current !== minute) {
