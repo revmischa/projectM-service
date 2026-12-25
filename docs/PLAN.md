@@ -65,6 +65,9 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   | `/videos/*`        | S3                  | Finished videos. Only this rule checks signed links                       |
   | `/v1/back/*`       | the back function   | `/webhooks/payments`, `/worker/*` and `/health` of today, which move here |
   | `/v1/*` and `/mcp` | the public function | Everything else. These are two rules                                      |
+
+  Once `/v1/*` goes to the function, don't roll the page back to a release that asks for the code of presets under
+  `/v1/presets/`. It wouldn't get it anymore.
 - **Lambda Web Function**: runs our Node server as it is, with many requests in one environment. CloudFront signs its
   requests to it (`IamAuth`), so nobody gets around the firewall. The
   signature has a header of its own and leaves our `Authorization` alone, and requests with a body need no hash. The free
