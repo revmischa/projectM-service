@@ -548,10 +548,10 @@ export class RenderService {
   }
 
   async #deleteExpiredVideos(now: number): Promise<void> {
-    for (const id of await this.#store.expiredRenders(now)) {
+    await this.#each(await this.#store.expiredRenders(now), async (id) => {
       await this.#storage.delete(videoKey(id));
       await this.#store.markVideoDeleted(id);
-    }
+    });
   }
 
   async #deleteStaleUploads(now: number): Promise<void> {
@@ -559,8 +559,20 @@ export class RenderService {
       usedBefore: now - KEEP_UPLOAD_MS,
       unusedBefore: now - KEEP_UNUSED_UPLOAD_MS,
     };
-    for (const id of await this.#store.deleteStaleUploads(created, now)) {
-      await this.#storage.delete(uploadKey(id));
+    // A file that stays belongs to nothing now, so it goes with the leftovers another time.
+    await this.#each(await this.#store.deleteStaleUploads(created, now), (id) =>
+      this.#storage.delete(uploadKey(id)),
+    );
+  }
+
+  /** One that can't be deleted is logged, and doesn't keep the others. */
+  async #each(ids: string[], remove: (id: string) => Promise<void>): Promise<void> {
+    for (const id of ids) {
+      try {
+        await remove(id);
+      } catch (error) {
+        this.#log('could not delete a file', { level: 'error', id, error: String(error) });
+      }
     }
   }
 }
