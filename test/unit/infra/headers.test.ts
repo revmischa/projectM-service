@@ -14,6 +14,8 @@ it('are the ones that the service sends', async () => {
     ...{ service: h.service, signIn: h.signIn, clientIp: () => '', log: () => {} },
   });
   const { headers } = await app.request('/v1/preset-categories');
-  const own = [...headers].filter(([name]) => !['content-type', 'cache-control'].includes(name));
+  // These are different for each answer.
+  const varies = ['content-type', 'cache-control', 'x-request-id'];
+  const own = [...headers].filter(([name]) => !varies.includes(name));
   expect(Object.fromEntries(own)).toEqual(SECURITY_HEADERS);
 });
