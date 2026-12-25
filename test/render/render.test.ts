@@ -76,7 +76,7 @@ describe.concurrent('renderVideo', () => {
     await renderVideo(sandbox, {
       ...{ audioPath: audio, outputPath: join(dir, 'progress.mp4'), maxDurationSeconds: 60 },
       choosePresets: () => [preset('green'), preset('blue'), preset('red')],
-      spec: { ...spec, fps: 60 },
+      spec,
       onProgress: ({ seconds, durationSeconds, framePath }) => {
         expect(durationSeconds).toBeCloseTo(9, 0);
         seen.push({ seconds, frame: readFileSync(framePath) });
