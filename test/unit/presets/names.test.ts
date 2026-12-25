@@ -12,6 +12,9 @@ it.each([
   'EoS_shit_mix',
   'dickhead crumbresum',
   'BULLSHIT 3',
+  'taunt, persecute, genocide',
+  'when my suicide mind dominates',
+  'robot slaves of it',
 ])('hides %s', (name) => {
   expect(shownName({ id, name })).toBe('Untitled 83b798');
 });
@@ -28,6 +31,7 @@ it.each([
     'sparse',
   ],
   ...['circumlocution', 'analysis', 'Hell on earth', 'coarse class', 'drapes', 'Dickens'],
+  ...['Slavekov', 'the unfathomable force and terror', 'skill mesh', 'Roadkill Diner'],
 ])('shows %s', (name) => {
   expect(shownName({ id, name })).toBe(name);
 });

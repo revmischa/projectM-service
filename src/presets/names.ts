@@ -2,6 +2,16 @@
 const ANYWHERE = [
   ...['fuck', 'motherf', 'whore', 'asshole', 'lamersass', 'bitch', 'slut', 'milf', 'jizz', 'dildo'],
   ...['masturbat', 'nigger', 'nigga', 'faggot'],
+  // Nothing to read next to one's own song.
+  ...[
+    'genocid',
+    'holocaust',
+    'suicid',
+    'murder',
+    'terroris[mt]',
+    'killing myself',
+    'kill me(?![a-z])',
+  ],
   // Not in Scunthorpe, Pissarro, "pushit", shitake, or an author who misspells "shifter".
   ...['(?<!s)cunt', 'piss(?!ar)', '(?<!pu)shit(?!a|er(?![a-z]))'],
 ];
@@ -10,7 +20,7 @@ const ANYWHERE = [
 const WORDS = [
   ...['ass', 'arse', 'cocks?', 'dick(?:s|head|ed|less)?', 'tits?', 'titty', 'cum', 'rape[ds]?'],
   ...['semen', 'sperm', 'orgy', 'orgasm', 'ejaculate', 'anus', 'penis', 'vagina', 'butthole'],
-  ...['boobs?', 'wank(?:er|ers|ery|ing)?'],
+  ...['boobs?', 'wank(?:er|ers|ery|ing)?', 'slaves?', 'slaver(?:y|ies)'],
 ];
 
 const HIDDEN = new RegExp(
