@@ -1,37 +1,56 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { DockerSandbox } from '../../src/render/sandbox.ts';
-import { STREAMS, streamArgs, streamName } from '../../src/render/streams.ts';
+import { CODECS, STREAMS, streamArgs, streamName } from '../../src/render/streams.ts';
 
 // Without a GPU, 4K takes so long that the other tests run out of time.
 const gpu = process.env.RENDERER_GPU === 'true';
 const streams = STREAMS.filter(({ height }) => gpu || height < 2160);
-const sandbox = new DockerSandbox({ image: process.env.RENDERER_IMAGE ?? 'projectm-renderer' });
+const image = process.env.RENDERER_IMAGE ?? 'projectm-renderer';
+const sandbox = new DockerSandbox({ image, gpu });
+let dir: string;
 
-it('makes streams whose parts start at the same moments', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'streams-test-'));
-  const run = async (...args: string[]) => {
-    const { exitCode, stderr } = await sandbox.run({
-      argv: ['ffmpeg', '-v', 'error', '-y', ...args],
-      mounts: [{ host: dir, container: '/to', writable: true }],
-      timeoutMs: 100_000,
-    });
-    expect(stderr).toBe('');
-    expect(exitCode).toBe(0);
-  };
+async function run(tool: string, ...args: string[]) {
+  const mounts = [{ host: dir, container: '/to', writable: true }];
+  const argv: [string, ...string[]] = [tool, '-v', 'error', ...args];
+  const { exitCode, stderr, stdout } = await sandbox.run({ argv, mounts, gpu, timeoutMs: 100_000 });
+  // x265 also writes there that the sandbox doesn't let it pin its memory.
+  expect(exitCode, stderr).toBe(0);
+  return stdout.toString();
+}
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'streams-test-'));
   const picture = ['-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=60:duration=5'];
   const sound = ['-f', 'lavfi', '-i', 'sine=duration=5'];
-  await run(...picture, ...sound, '-c:v', 'libx264', '-c:a', 'aac', '/to/in.mp4');
-  for (const stream of streams) await run(...streamArgs('/to/in.mp4', '/to', 'a', stream));
-  const playlists = await Promise.all(
-    streams.map((stream) => readFile(join(dir, `${streamName('a', stream)}.m3u8`), 'utf8')),
-  );
-  for (const playlist of playlists) {
-    const lengths = [...playlist.matchAll(/^#EXTINF:([\d.]+)/gm)].map(([, s]) => Number(s));
-    expect(lengths.map((seconds) => Math.round(seconds))).toEqual([4, 1]);
-    expect(playlist).toContain('#EXT-X-ENDLIST');
-  }
-  await rm(dir, { recursive: true, force: true });
-}, 120_000);
+  await run('ffmpeg', ...picture, ...sound, '-c:v', 'libx264', '-c:a', 'aac', '/to/in.mp4');
+}, 60_000);
+afterAll(() => rm(dir, { recursive: true, force: true }));
+
+it.each(CODECS)(
+  'makes streams in %s whose parts start at the same moments',
+  async (codec) => {
+    for (const stream of streams) {
+      await run(
+        'ffmpeg',
+        ...streamArgs({ input: '/to/in.mp4', folder: '/to', id: 'a', codec, stream, gpu }),
+      );
+      const name = streamName('a', codec, stream);
+      const playlist = await readFile(join(dir, `${name}.m3u8`), 'utf8');
+      const lengths = [...playlist.matchAll(/^#EXTINF:([\d.]+)/gm)].map(([, s]) => Number(s));
+      expect(lengths.map((seconds) => Math.round(seconds))).toEqual([4, 1]);
+      expect(playlist).toContain('#EXT-X-ENDLIST');
+      const show = ['-select_streams', 'v', '-show_entries', 'stream=codec_tag_string,level'];
+      const [tag, level] = (await run('ffprobe', ...show, '-of', 'csv=p=0', `/to/${name}.mp4`))
+        .trim()
+        .split(',');
+      // The list says what they are, and browsers go by that. HEVC counts levels in steps of 30.
+      const [wanted] = stream[codec];
+      expect(tag).toBe(codec === 'avc' ? 'avc1' : 'hvc1');
+      expect(Number(level) / (codec === 'avc' ? 10 : 30)).toBeCloseTo(Number(wanted), 5);
+    }
+  },
+  120_000,
+);

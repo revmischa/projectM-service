@@ -21,7 +21,7 @@ After touching:
 | `src/presets/`       | Preset catalog: ids, filters, seeded random picks, blocklists                          |
 | `presets/`           | Blocklists                                                                             |
 | `src/render/`        | What to render and how                                                                 |
-| `src/service/`       | Accounts, sign-in, limits, credits, render queue, worker. All SQL is in `store.ts`     |
+| `src/service/`       | Accounts, sign-in, limits, credits, render queue, worker. All queries in `store.ts`    |
 | `src/storage/`       | Where files live. `LocalStorage` signs URLs like a bucket does                         |
 | `infra/`             | The page on AWS without the API, see `docs/HOSTING.md`. `edge/` runs at CloudFront     |
 | `src/server.ts`      | Wires everything together, `main.ts` starts it                                         |
@@ -46,6 +46,8 @@ After touching:
   untrusted. The content security policy blocks inline scripts and styles.
 - A worker only changes a render that it owns. Every update of a running render goes through
   `Store.#updateOwned`, and a false answer means that another worker has it now.
+- Looking something up and then changing the database because of it goes in one `store.transaction`, or two
+  requests at once both get through. Files, other servers and logs wait until after it.
 - Credits only move through `Store.addCredits` with a unique reference, so nothing is charged or
   refunded twice.
 - The website goes by a cookie, everyone else by an API key. A request that changes something with the cookie

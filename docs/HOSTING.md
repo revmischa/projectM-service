@@ -83,8 +83,8 @@ the same. Add `--allow-fewer` if it is meant, for example for a first version wi
 | The key that encrypts Alchemy's state     | $1.00             | $1.00               | $1.00            |
 | `pnpm site status`, each time             | $0.01             | $0.01               | $0.01            |
 
-- **Files.** A sample has up to 0.45 GB for each minute, in its three sizes together. Ten songs of four minutes can come to
-  18 GB, or $0.41.
+- **Files.** A song of four minutes has about 3 GB, in all its sizes together. Ten of them come to 30 GB, or $0.69, and $0.58
+  on the plan.
 - **The key** gets new material each year. That adds $1 a month after the first year, and $1 after the second, up to $3.
 - **Before the plan**, the firewall also costs $0.60 per million requests.
 - **Without the plan**, as `dev` always is, CloudFront has 1 TB, 10 million requests and 2 million runs of functions a month

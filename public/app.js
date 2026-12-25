@@ -1333,7 +1333,7 @@ function canPlaySample(isReady) {
 function playSample() {
   $('sample-problem').hidden = true;
   canPlaySample(false);
-  load(`/samples/${sample.video}.m3u8`);
+  load(`/samples/${sample.video}`);
 }
 
 /** Puts it where a file from the computer goes, so the rest works the same. */

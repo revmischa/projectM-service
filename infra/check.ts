@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { z } from 'zod';
-import { loopsSchema, playlistFiles, samplesSchema } from './build.ts';
+import { listsOf, loopsSchema, playlistFiles, samplesSchema } from './build.ts';
 import { contentType, SECURITY_HEADERS } from './headers.ts';
 import { hashTexts, type Release, sha256 } from './release.ts';
 
@@ -141,7 +141,7 @@ class Inspection {
   async sample({ id, video, presets }: z.infer<typeof samplesSchema>['samples'][number]) {
     await (await this.ask(`/samples/${id}.jpg`)).arrayBuffer();
     await this.askPart(`/samples/${id}.mp3`);
-    const names = new Set([`${video}.m3u8`]);
+    const names = new Set(listsOf(video));
     // Grows while it goes on: playlists name other playlists and videos.
     for (const name of names) {
       if (!name.endsWith('.m3u8')) {

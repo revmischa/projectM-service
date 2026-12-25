@@ -91,6 +91,7 @@ export function smallSite({ loops = [LOOP], songs = ['a'], text = '' } = {}) {
     [`${id}.jpg`]: LARGE,
     [`${id}.mp3`]: LARGE,
     [`${id}-1f.m3u8`]: `#EXTM3U\n${id}-1f-1080.m3u8\n`,
+    [`${id}-1f-hevc.m3u8`]: `#EXTM3U\n${id}-1f-1080.m3u8\n`,
     [`${id}-1f-1080.m3u8`]: `#EXT-X-MAP:URI="${id}-1f-1080.mp4"\n`,
     [`${id}-1f-1080.mp4`]: LARGE,
   });
@@ -109,7 +110,7 @@ export function smallSite({ loops = [LOOP], songs = ['a'], text = '' } = {}) {
     samples: Object.fromEntries(
       songs.map((id) => [id, { version: hashTexts(ofSong(id)), video: `${id}-1f` }]),
     ),
-    streams: songs.length > 0 ? ['-1080.m3u8', '-1080.mp4', '.m3u8'] : [],
+    streams: songs.length > 0 ? ['-1080.m3u8', '-1080.mp4', '-hevc.m3u8', '.m3u8'] : [],
   });
   const sets = [ownPage, lists, backdrop, sources, ...songs.map(ofSong)];
   const files = new Map(

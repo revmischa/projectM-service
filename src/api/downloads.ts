@@ -53,6 +53,7 @@ export class Downloads {
   #day = 0;
   /** What of the total has been saved. */
   #saved = 0;
+  #saving: Promise<unknown> = Promise.resolve();
   /** What was sent today: in total, as samples, and by video, account and network. */
   readonly #sent = new Counts();
   /** How much of its first copies each video has used, on any day. */
@@ -139,10 +140,20 @@ export class Downloads {
    * Keeps the day's total elsewhere. `addSent` adds to what was sent on a day, also by another copy
    * or before a restart, and returns the sum.
    */
-  save(addSent: (day: number, bytes: number) => number): void {
-    const bytes = this.#today('total') - this.#saved;
-    this.#saved = addSent(this.#day, bytes);
-    this.#sent.set('total', this.#saved);
+  save(addSent: (day: number, bytes: number) => Promise<number>): Promise<void> {
+    // One at a time, or two would save the same bytes.
+    const saving = this.#saving.then(async () => {
+      const total = this.#today('total');
+      const day = this.#day;
+      const sum = await addSent(day, total - this.#saved);
+      // More may have been sent meanwhile, or a new day begun.
+      const now = this.#today('total');
+      if (this.#day !== day) return;
+      this.#sent.set('total', sum + now - total);
+      this.#saved = sum;
+    });
+    this.#saving = saving.catch(() => {});
+    return saving;
   }
 
   /** Goes around all routes, so that nothing is sent without being counted. */

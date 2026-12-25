@@ -91,7 +91,7 @@ export async function reservedBytes(
   copies: Copies,
   written: (render: { id: string; owner: string }) => Promise<number>,
 ): Promise<number> {
-  const left = store.rendering(now).map(async (render) => {
+  const left = (await store.rendering(now)).map(async (render) => {
     const most = maxVideoBytes(render.spec, render.seconds) * copies;
     return Math.max(0, most - (await written(render)));
   });
@@ -164,12 +164,12 @@ export class LocalQueue implements Queue {
 
   async claim(owner: string) {
     const now = this.#now();
-    const abandoned = this.#store.releaseAbandoned(now, MAX_ATTEMPTS, internalError);
+    const abandoned = await this.#store.releaseAbandoned(now, MAX_ATTEMPTS, internalError);
     for (const { id } of abandoned) this.#log('took over a render', { id });
     if (abandoned.length > 0) return { tookOver: true };
     // What waits stays in the queue until there is room for it again.
-    if (this.#budget.refusal(now) || !(await this.#hasRoom(0))) return {};
-    return { job: this.#store.claimRender(owner, now + this.#leaseMs) };
+    if ((await this.#budget.refusal(now)) || !(await this.#hasRoom(0))) return {};
+    return { job: await this.#store.claimRender(owner, now + this.#leaseMs) };
   }
 
   async renew(id: string, owner: string) {
@@ -185,15 +185,15 @@ export class LocalQueue implements Queue {
     owner: string,
     chosen: { presets: string[]; durationSeconds: number },
   ) {
-    const render = this.#store.renderOf(id, owner);
+    const render = await this.#store.renderOf(id, owner);
     if (!render) return false;
     const most = maxVideoBytes(render.spec, chosen.durationSeconds) * this.#copies;
     if (!(await this.#hasRoom(most))) {
       throw new NoRoomError('The service has no room for this video');
     }
-    return this.#store.transaction(() => {
+    return this.#store.transaction(async () => {
       const now = this.#now();
-      const refusal = this.#budget.refusal(now);
+      const refusal = await this.#budget.refusal(now);
       if (refusal) throw new LimitReachedError(refusal);
       return this.#store.startTry(id, owner, chosen, now);
     });
@@ -203,20 +203,15 @@ export class LocalQueue implements Queue {
     await this.#storage.store(videoKey(id), path);
   }
 
-  /**
-   * `video` says where the video is, if that isn't its place yet, and `publish` puts it there. If
-   * either fails, neither has happened.
-   */
-  async finish(id: string, owner: string, video?: { key: string; publish: () => void }) {
-    const bytes = await this.#storage.size(video?.key ?? videoKey(id));
-    return this.#store.transaction(() => {
-      const render = this.#store.renderOf(id, owner);
+  /** The video has to be in its place already. */
+  async finish(id: string, owner: string) {
+    const bytes = await this.#storage.size(videoKey(id));
+    return this.#store.transaction(async () => {
+      const render = await this.#store.renderOf(id, owner);
       if (!render) return false;
       const now = this.#now();
       const expiresAt = now + tierFor(render.credits).keepVideoMs;
-      if (!this.#store.finishRender(id, owner, { now, expiresAt, bytes })) return false;
-      video?.publish();
-      return true;
+      return this.#store.finishRender(id, owner, { now, expiresAt, bytes });
     });
   }
 
@@ -225,10 +220,11 @@ export class LocalQueue implements Queue {
   }
 
   async fail(id: string, owner: string, code: FailureCode) {
-    const render = this.#store.renderOf(id, owner);
+    const render = await this.#store.renderOf(id, owner);
     if (!render) return false;
     const now = this.#now();
-    const until = code === 'busy' ? ` ${this.#budget.refusal(now) ?? 'Try again later'}` : '';
+    const refusal = code === 'busy' ? await this.#budget.refusal(now) : null;
+    const until = code === 'busy' ? ` ${refusal ?? 'Try again later'}` : '';
     return this.#store.failRender(render, owner, { code, message: FAILURES[code] + until }, now);
   }
 

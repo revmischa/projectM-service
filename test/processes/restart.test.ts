@@ -135,7 +135,7 @@ describe('/health', () => {
   it('fails while the worker gets nothing done', async () => {
     const service = await startService(dir, { SLACK_MS: '1500', COMMIT: 'abc123' });
     const user = client(service);
-    const health = () => user.call('GET', '/health');
+    const health = async () => user.call('GET', '/health');
     await expect.poll(async () => (await health()).status, patient).toBe(200);
     expect((await health()).body).toMatchObject({ ok: true, commit: 'abc123' });
     await user.signUp();

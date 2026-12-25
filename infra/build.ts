@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { dataDirOf } from '../src/config.ts';
 import type { PresetCatalog } from '../src/presets/catalog.ts';
 import { loadCatalog } from '../src/presets/pack.ts';
+import { CODECS, listName } from '../src/render/streams.ts';
 import { requestFunction } from './edge.ts';
 import { type PageFiles, withHashedNames, withoutApi } from './page.ts';
 import {
@@ -71,6 +72,10 @@ async function readBackdrop(dataDir: string, catalog: PresetCatalog) {
   return { loops, files };
 }
 
+/** The playlists that a player starts from. It picks one of them by what it can decode. */
+export const listsOf = (video: string): string[] =>
+  CODECS.map((codec) => `${listName(video, codec)}.m3u8`);
+
 /** The names that a playlist refers to: other playlists, or videos. */
 export function playlistFiles(playlist: string): string[] {
   const lines = playlist.split(/\r?\n/);
@@ -92,7 +97,7 @@ export async function filesOfSample(dir: string, sample: Sample): Promise<FileSe
     if (!name.endsWith('.m3u8')) return;
     for (const other of playlistFiles(await readFile(path, 'utf8'))) await add(other);
   };
-  for (const name of [`${sample.id}.jpg`, `${sample.id}.mp3`, `${sample.video}.m3u8`]) {
+  for (const name of [`${sample.id}.jpg`, `${sample.id}.mp3`, ...listsOf(sample.video)]) {
     await add(name);
   }
   return files;

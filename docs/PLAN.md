@@ -31,34 +31,103 @@ there at 1080p, and 4K doesn't fit at all. It also had no GPU.
 
 ## Hosting
 
-The website runs on a small server, and videos are made at home on a desktop, on its CPU at first and later on its GPU.
-A 4 minute song takes about 5 minutes in 720p and 7 in 1080p on 8 threads. The worker there only makes calls to the
-website, so no port is open at home. While that machine is off, videos wait. What has to be in place on it first is in
-[Operations](OPERATIONS.md#rendering-on-another-machine).
+No server. Everything but the rendering runs in AWS in us-west-2, set up with [Alchemy](https://alchemy.run), and costs
+next to nothing while nobody is there. Videos are made at home on a desktop, on its CPU at first and later on its GPU.
+The worker there only makes calls to the website, so no port is open at home. While that machine is off, videos wait.
+What has to be in place on it first is in [Operations](OPERATIONS.md#rendering-on-another-machine).
 
-| A month                                                       | About     |
-| ------------------------------------------------------------- | --------- |
-| Lightsail server: 1 GB of memory, 40 GB disk, 2 TB of traffic | $7.00     |
-| DNS zone                                                      | $0.50     |
-| Domain, $16 a year                                            | $1.33     |
-| **Total**, without tax and the desktop's electricity          | **$8.83** |
+```
+browser / agent ──► CloudFront ──┬──► S3: the page, presets, samples, finished videos
+        │                        └──► Lambda Web Function: the API ──► Aurora DSQL
+        │                                       ▲
+        └── uploads, straight to S3             └── worker on the desktop, which reads and writes S3 with signed URLs
+```
 
-Prices are from AWS for us-west-2 on 2026-12-24. Backups of the database are small enough to cost cents. Nobody has
-run the service on a server this small yet. If it doesn't fit, the next size has 2 GB of memory and costs $12.
+- **CloudFront** on the free flat-rate plan: 100 GB and a million requests a month. There are no overage charges. Someone who
+  goes far over it may get slower delivery, sometimes after a single month. 100 GB is about 80 views of a four-minute
+  sample in 4K. It includes the DNS zone, a firewall and the certificate, and leaves out access logs and response headers
+  of our own, so a CloudFront Function adds the content security policy. AWS accounts on the Free Tier can't have this
+  plan.
+- **Paths**: the plan allows five rules for paths, and five for the firewall. The function gets everything by default, so new
+  routes need no rule. S3 gets `/` with the page itself, `/files/*` with its scripts, samples and loops,
+  `/v1/presets/*/*` with thumbnails and sources, and `/videos/*`. So the page doesn't need the function. In step 1, S3 is the
+  default for everything.
+- **Lambda Web Function**: runs our Node server as it is, with many requests in one environment. CloudFront signs its
+  requests to it (`IamAuth`), so nobody gets around the firewall. Whether a webhook from Stripe and our own `Authorization`
+  arrive that way has to be tried. If not, CloudFront adds a secret header, and the server refuses what comes without it. That
+  is weaker: anyone who finds the address can use up the `rateLimit`.
+- **Aurora DSQL**: Postgres that costs nothing while idle, with 100,000 units of work and 1 GB free each month. The credits
+  and the queue need transactions, and what we have is SQL already, so it fits better than DynamoDB. It has no locks:
+  when two transactions change the same row, the second one fails at the end and has to run again. So whatever
+  counts something and then adds to it has to change a row that both have in common, or lock what it read with
+  `SELECT ... FOR UPDATE`. A transaction may run more than once, so nothing in it reaches outside the database. It can
+  change 3,000 rows at most, so cleaning up goes in batches.
+- **S3**: a signed URL is only good for one key and one size. Old files go by themselves with lifecycle rules.
+- **Locally** and in tests, [PGlite](https://pglite.dev) stands in for DSQL and a folder for S3, so it still runs without an account.
+  PGlite has one connection and never shows a conflict, so the tests of races also have to pass on a real DSQL cluster
+  before step 4.
+- **What the server keeps in memory** today is lost when an environment stops, and each one has its own. Sign-in tries and the
+  last sign of life from the worker move to the database. The firewall limits requests per address. The limit per account in
+  memory stays as a rough one, at most twice as high with two environments.
+- **Timers** don't run when no environment does. Cleaning up becomes a scheduled call every hour that does no harm when two run at once.
+  An environment gets about a second to stop, so nothing may depend on finishing then.
 
-- **Traffic.** Both directions count toward the 2 TB, and sending more than that costs $0.09 per GB. With
-  `MAX_DOWNLOAD_GB_PER_DAY=50`, a month of downloads stays under 1.6 TB. Uploads are limited per account and address
-  but not in total, so enough of them could use up the 2 TB. Then the downloads alone would cost up to $140 in a month. A limit on
-  all uploads in a day has to come first. A budget alert at AWS only warns, and hours later.
-- **Disk.** After the system, the samples and the room that has to stay free, about 25 GB are left for songs and videos.
-  `MAX_STORED_GB=20` leaves some of it for uploads, which take up to 200 MB each and stay for up to three days. That is
-  125 videos in 720p or 64 in 1080p, each 4 minutes long in 30 fps, and fewer in 60 fps. Free videos go after 3
-  days, but those made with credits stay for 30, also when the credits were free.
-- **4K** is around 900 MB per song, and 20 minutes of it can be 9 GB. The preview shouldn't offer it, which needs a
-  setting that doesn't exist yet.
-- **When that gets too small**, add a disk for $0.10 per GB, or move finished videos to R2: $0.015 per GB, the
-  first 10 GB free, and nothing for downloads. R2 needs a Cloudflare account and a new `Storage`, so it isn't the first step.
-  CloudFront's free plan has 100 GB of downloads a month, less than the server.
+| A month                                                               | About     |
+| --------------------------------------------------------------------- | --------- |
+| CloudFront, DNS zone, firewall                                        | $0.00     |
+| DSQL, within the free part                                            | $0.00     |
+| Web Function: 0.3 GB in use all month, since the worker keeps calling | $2.90     |
+| S3: 50 GB of samples and videos                                       | $1.15     |
+| Key for what Alchemy knows, two stages                                | $2.00     |
+| Domain, $16 a year                                                    | $1.33     |
+| **Total**, without tax and the desktop's electricity                  | **$7.38** |
+
+Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wasn't clear. Nothing of this has run yet.
+
+- **What it can cost at worst.** The function is the only part that grows with traffic and has no ceiling of its own. An
+  environment that is busy all day costs $5.42 a day. `maxEnvironments` can't be less than 2, and two of them come to
+  $10.84 **a day**, or about $325 a month. So before the API goes online there has to be a low `rateLimit` for normal days,
+  and an alarm that sets it to 0 at about $1 a day, tried once for real. It goes by the function's own use, since the bill
+  lags behind. Both limits go up as sales come in, not before. The page and the samples go on without
+  the function, and turning it on again is one command.
+- **What has to be measured** on the first stage: AWS may keep a second environment running. Then the $2.90 becomes about $5.80,
+  which with the rest is over $10 a month.
+- **The worker** asks for work every 5 seconds today, which alone is half of the million requests, and a transaction each time.
+  With nothing to do it will ask every 30 seconds, about 86,000 times a month. What that costs in DSQL has to be measured
+  before relying on the free part.
+- **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
+- **Downloads** go through CloudFront, never straight from S3, where a GB costs $0.09 after the first 100 GB a
+  month. Only the worker reads songs there directly, a few MB each.
+- **To try early** on the test stage: a request with a key, one with a body, a webhook from Stripe, an MCP call, and one
+  straight to the function, which has to fail.
+
+### Logs and costs
+
+- **What is logged**: one JSON line for each thing that happens. Renders (queued, started, finished, failed and why, with how long
+  each step took), sign-ins, credits, purchases, webhooks, deletions, the worker's comings and goings, refused requests by
+  kind, and every error with a request id. Requests are counted by route and status, and only slow or failed ones get a
+  line of their own, since logs cost by size.
+- **What isn't**: keys, cookies, signed links, email and network addresses, names of files and songs. Accounts appear by id. A
+  test compares the logs of a whole run with a list of such values.
+- **Where**: CloudWatch, searchable, kept for 30 days. The worker sends its own through the website, so there is one place to look.
+  Credits and purchases are also in the database, which is what counts.
+- **Alerts** by email: no worker for 15 minutes, renders that keep failing, errors above the usual, a webhook that fails, a
+  budget that is half used.
+- **Cost of AWS**: tags on everything, so that spending can be seen by part and by day, and a budget with alerts.
+- **Cost of a video**: each render records the seconds of CPU and GPU, bytes stored and downloads. A report compares that
+  with what its credits were sold for, after Stripe's fee. Prices come from that.
+- **Visits**: the free plan has no access logs. CloudFront's totals of requests, bytes and errors have to do at first.
+
+There are two stages, one to try things on and the real one, and they share nothing. Migrations run on the first one before
+the other. What Alchemy knows about them is kept in AWS, not here or on one computer, and holds no readable secrets.
+Restoring the database from a backup has to have worked once before credits cost money.
+
+Steps, each of which works on its own:
+
+1. The page, the presets and the samples on trackmelt.com, with uploads turned off.
+2. The database behind an interface with async calls, in Postgres.
+3. Uploads and videos in S3.
+4. The API in the function, and the worker on the desktop.
 
 ## Rendering in the cloud
 
@@ -150,15 +219,6 @@ So far there is one result, from the same desktop, on 8 CPU threads and at the p
 | ------- | ----- | ----- | ------ | -------------- |
 | 720p30  | 279 s | 0.86x | 159 MB | $0.0318        |
 | 1080p30 | 417 s | 0.58x | 311 MB | $0.0475        |
-
-### Everything else
-
-The API is one process with SQLite on a disk that is backed up. It handles far more traffic than the render queue
-will. Jobs go through a store interface, so moving to a bigger database later doesn't touch the API.
-
-One server doesn't need infrastructure as code. With more than that, SST is the first choice because it covers AWS
-and Cloudflare in TypeScript. Check then that it can express GPU functions on Managed Instances, and use Alchemy or
-Pulumi directly if not. Everything runs in us-west-2.
 
 ## Tiers
 
@@ -295,12 +355,29 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
 5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use. Done.
    A refund or a dispute takes the credits back.
 6. **Website and MCP server.** Done.
-7. **Preview**: the server, the worker on the desktop, and free credits for everyone. Signing in is done. Still needed:
+7. **Preview**: the steps under [Hosting](#hosting), the worker on the desktop, and free credits for everyone. It should be short,
+   since the aim is to sell credits soon. Signing in is done. Still needed:
+   - [Logs and costs](#logs-and-costs), from the first render on, so that there are numbers to set prices with.
    - On the desktop, a user of its own, rootless Docker and a disk of fixed size. No songs of strangers before that.
-   - Limits on downloads, disk and costs, one on all uploads in a day, and a setting for the highest quality on offer.
-   - A budget alert, a Turnstile check on new accounts, and a test on a server with 1 GB of memory.
+   - A setting for the highest quality on offer.
+   - A budget alert, an alarm that turns the function off, and a Turnstile check on new accounts.
+   - A test of the loops and samples for flashes and patterns with a proper tool.
    - A test of signing in with real passkeys and Google.
-8. **Launch**: domain, terms and privacy pages, takedown address, alerts and a daily spending limit.
+8. **Making a video, done well**, before uploads open:
+   - A progress bar that moves smoothly, frames of the video while it renders, and the time left, with the wait in line in it.
+   - A notification in the browser when it is done, for those who turn it on.
+   - The price and the wait before anyone pays, and a preview of one's own song first.
+   - Closing the page halfway and coming back. Failures that say what to do, with the credits back by themselves.
+   - All of upload, waiting, watching, downloading and paying on a phone and a computer, also in Safari and Firefox.
+9. **Selling credits**:
+   - Prices, from what renders cost and how long they take. The benchmark has short clips, so whole songs in each quality first.
+   - One simple way to pay at first: Stripe's own checkout page, since the code for it is there. PayPal would need code of
+     its own for payments, refunds and disputes. First Stripe's test mode: a purchase, a refund, a dispute and a webhook that comes twice.
+   - Before any money is taken: terms that make uploaders responsible for their music, refund rules, a privacy page, a
+     takedown address with a registered agent, sales tax, and the checks and the warning for flashes.
+   - A lawyer's look at the terms, the presets and the patents on H.264 and HEVC. Until then, consider offering only presets
+     whose authors agreed.
+   - A daily limit on spending, and a restored backup.
 
 ## Decisions
 
@@ -308,10 +385,12 @@ Made:
 
 - The name is Trackmelt, at trackmelt.com. Passkeys only work on one domain, so it stays.
 - The preset licensing risk is accepted.
-- Free credits in a preview first. Prices come after the benchmark.
-- Less than $10 a month: a small server at AWS in us-west-2, and rendering on a desktop. See [Hosting](#hosting).
+- Free credits in a preview first, then selling them soon after. Prices come after the benchmark.
+- Less than $10 a month, and no server: Lambda, DSQL, S3 and CloudFront in us-west-2, and rendering on a desktop. See
+  [Hosting](#hosting).
 
 Open:
 
 1. Prices, after the benchmark.
-2. A Stripe account, or another seller that handles sales tax. Not needed for the preview.
+2. A Stripe account, or another seller that handles sales tax. Needed before selling, not for the preview.
+3. Whether paid videos use all presets, or only those with permission.

@@ -15,6 +15,7 @@ import { loadCatalog } from './presets/pack.ts';
 import { renderVideo } from './render/render.ts';
 import { type Sandbox, sandboxFor } from './render/sandbox.ts';
 import { RenderBudget } from './service/budget.ts';
+import { openDatabase } from './service/database.ts';
 import { OpenIdProvider } from './service/openid.ts';
 import { LocalQueue, reservedBytes, writtenIn } from './service/queue.ts';
 import { RenderService } from './service/service.ts';
@@ -46,7 +47,7 @@ export async function startServer(
     'presets/screened-out.json',
   ]);
   await mkdir(config.dataDir, { recursive: true });
-  const store = new Store(join(config.dataDir, 'service.sqlite'));
+  const store = new Store(await openDatabase(join(config.dataDir, 'service.sqlite')));
   const workDir = join(config.dataDir, 'work');
   const copies = config.workerToken ? 1 : 2;
   const storage: LocalStorage = new LocalStorage({
@@ -131,15 +132,15 @@ export async function startServer(
   );
   app.route('/', pageRoutes({ catalog, dataDir: config.dataDir }));
 
-  const saveSent = () => {
+  const saveSent = async () => {
     try {
-      downloads.save((day, bytes) => store.addSent(day, bytes));
+      await downloads.save((day, bytes) => store.addSent(day, bytes));
     } catch (error) {
       log('saving what was sent failed', { error: String(error) });
     }
   };
   // Reads what was sent before this start.
-  saveSent();
+  await saveSent();
   const server = await listen(app.fetch, config);
   log('listening', { url: config.publicUrl, presets: catalog.size, commit });
 
@@ -167,7 +168,7 @@ export async function startServer(
     const closed = new Promise((resolve) => server.close(resolve));
     await Promise.race([closed, sleep(FINISH_REQUESTS_MS)]);
     server.closeAllConnections();
-    saveSent();
-    store.close();
+    await saveSent();
+    await store.close();
   };
 }

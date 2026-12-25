@@ -107,8 +107,12 @@ describe('a build', () => {
     await write('presets/pack/one.milk', 'code');
     await write('samples/index.json', JSON.stringify({ samples }));
     for (const name of ['a.jpg', 'a.mp3', 'b.jpg', 'b.mp3']) await write(`samples/${name}`, name);
-    for (const song of ['a', 'b']) await write(`samples/${song}-1f.m3u8`, `${song}-1f-9.mp4\n`);
-    for (const song of ['a', 'b']) await write(`samples/${song}-1f-9.mp4`, song);
+    for (const song of ['a', 'b']) {
+      for (const list of ['1f', '1f-hevc']) {
+        await write(`samples/${song}-${list}.m3u8`, `${song}-1f-9.mp4\n`);
+      }
+      await write(`samples/${song}-1f-9.mp4`, song);
+    }
     return { dir, id };
   };
 
@@ -117,9 +121,9 @@ describe('a build', () => {
     const release = await build(join(dir, 'out'), { DATA_DIR: dir });
     expect(release.loops).toEqual([id]);
     expect(Object.keys(release.samples)).toEqual(['a']);
-    expect(release.streams).toEqual(['-9.mp4', '.m3u8']);
+    expect(release.streams).toEqual(['-9.mp4', '-hevc.m3u8', '.m3u8']);
     const names = await readdir(join(dir, 'out'), { recursive: true });
-    expect(names.filter((name) => /(?:^|\/)a[-.]/.test(name))).toHaveLength(4);
+    expect(names.filter((name) => /(?:^|\/)a[-.]/.test(name))).toHaveLength(5);
     expect(names.filter((name) => /(?:^|\/)b[-.]/.test(name))).toEqual([]);
     await rm(dir, { recursive: true });
   });

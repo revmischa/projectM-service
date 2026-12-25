@@ -44,6 +44,7 @@ it.each([
   ['a song that is gone', without('a.mp3'), '/samples/a.mp3 answers 404'],
   ['a stream that is gone', without('a-1f-1080.mp4'), '/samples/a-1f-1080.mp4 answers 404'],
   ['a stream without its list', without('1080.m3u8'), '/samples/a-1f-1080.m3u8 is no playlist'],
+  ['a list for HEVC that is gone', without('-hevc.m3u8'), '/samples/a-1f-hevc.m3u8 answers 404'],
   ['a source that is gone', without('source.milk'), 'source.milk answers 404'],
 ])('notices %s', async (_, site, problem) => {
   expect((await findProblems(target, site)).join('\n')).toContain(problem);

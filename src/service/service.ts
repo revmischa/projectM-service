@@ -5,7 +5,7 @@ import type { RenderSpec } from '../render/spec.ts';
 import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
 import { ServiceError } from './errors.ts';
-import { isAtLimit } from './network.ts';
+import { isAtStoredLimit } from './network.ts';
 import { newSeed, type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
 import type { Account, Render, Store } from './store.ts';
 import {
@@ -93,65 +93,72 @@ export class RenderService {
   }
 
   /** What a new account would get. Only the first one, or making more would be a way to get more. */
-  startingCredits(ip: string): number {
-    return this.#hasMadeAccounts(ip, 1) ? 0 : this.#startingCredits;
+  async startingCredits(ip: string): Promise<number> {
+    return (await this.#hasMadeAccounts(ip, 1)) ? 0 : this.#startingCredits;
   }
 
-  #hasMadeAccounts(ip: string, limit: number): boolean {
+  async #hasMadeAccounts(ip: string, limit: number): Promise<boolean> {
     const since = this.#now() - DAY_MS;
-    return isAtLimit(ip, limit, (network) => this.#store.accountsSince(network, since));
+    return isAtStoredLimit(ip, limit, (network) => this.#store.accountsSince(network, since));
   }
 
-  createAccount(ip: string): { account: Account; apiKey: string } {
+  async createAccount(ip: string): Promise<{ account: Account; apiKey: string }> {
     const { apiKey, keyHash } = newApiKey();
-    return { account: this.createWebAccount(ip, keyHash), apiKey };
+    return { account: await this.createWebAccount(ip, keyHash), apiKey };
   }
 
   /** For someone on the website, who has a session instead of a key. */
-  createWebAccount(ip: string, keyHash: string | null = null): Account {
-    if (this.#hasMadeAccounts(ip, ACCOUNTS_PER_DAY_PER_IP)) {
-      throw new ServiceError('rate_limited', 'Too many new accounts from this address today');
-    }
-    const credits = this.startingCredits(ip);
+  async createWebAccount(ip: string, keyHash: string | null = null): Promise<Account> {
     const id = newId('acc');
-    this.#store.transaction(() => {
-      this.#store.createAccount({ id, keyHash, ip, createdAt: this.#now() });
-      if (credits > 0) {
-        this.#store.addCredits(id, credits, `starting:${id}`, this.#now());
+    return this.#store.transaction(async () => {
+      if (await this.#hasMadeAccounts(ip, ACCOUNTS_PER_DAY_PER_IP)) {
+        throw new ServiceError('rate_limited', 'Too many new accounts from this address today');
       }
+      const credits = await this.startingCredits(ip);
+      await this.#store.createAccount({ id, keyHash, ip, createdAt: this.#now() });
+      if (credits > 0) {
+        await this.#store.addCredits(id, credits, `starting:${id}`, this.#now());
+      }
+      return { id, credits, creditsOwed: 0 };
     });
-    return { id, credits, creditsOwed: 0 };
   }
 
-  authenticate(apiKey: string): Account {
-    const account = this.#store.accountByKeyHash(hash(apiKey));
+  async authenticate(apiKey: string): Promise<Account> {
+    const account = await this.#store.accountByKeyHash(hash(apiKey));
     if (!account) throw new ServiceError('unauthorized', 'Unknown API key');
     return account;
   }
 
   /** Safe to call again for the same purchase. */
-  addPurchase(purchase: Purchase): boolean {
+  async addPurchase(purchase: Purchase): Promise<boolean> {
     const { payment, amount } = purchase;
-    return this.#store.transaction(() => {
-      const accountId = this.#store.currentAccount(purchase.accountId);
-      if (!this.#store.account(accountId)) throw new ServiceError('not_found', 'No such account');
-      const bought = { ...purchase, accountId };
-      if (!this.#store.isClosed(accountId)) return this.#store.addPurchase(bought, this.#now());
-      // Written down without credits, so that its refund is known and this is logged once.
-      if (this.#store.addPurchase({ ...bought, credits: 0 }, this.#now())) {
-        const details = { level: 'error', accountId, payment, amount };
-        this.#log('paid after deleting the account, refund this', details);
+    const { accountId, isClosed, isNew } = await this.#store.transaction(async () => {
+      const accountId = await this.#store.currentAccount(purchase.accountId);
+      if (!(await this.#store.account(accountId))) {
+        throw new ServiceError('not_found', 'No such account');
       }
-      return false;
+      const isClosed = await this.#store.isClosed(accountId);
+      // Written down without credits then, so that its refund is known and this is logged once.
+      const bought = { ...purchase, accountId, ...(isClosed ? { credits: 0 } : {}) };
+      return { accountId, isClosed, isNew: await this.#store.addPurchase(bought, this.#now()) };
     });
+    if (isClosed && isNew) {
+      const details = { level: 'error', accountId, payment, amount };
+      this.#log('paid after deleting the account, refund this', details);
+    }
+    return isNew && !isClosed;
   }
 
   /** Remembers a payment page until it closes by itself. */
   async addCheckout(buyer: string, checkout: string): Promise<void> {
     // The account may have been moved or deleted while the page was being made.
-    const accountId = this.#store.currentAccount(buyer);
-    if (this.#store.isClosed(accountId)) await this.#closeCheckout(checkout);
-    else this.#store.addCheckout(checkout, accountId, this.#now());
+    const isClosed = await this.#store.transaction(async () => {
+      const accountId = await this.#store.currentAccount(buyer);
+      if (await this.#store.isClosed(accountId)) return true;
+      await this.#store.addCheckout(checkout, accountId, this.#now());
+      return false;
+    });
+    if (isClosed) await this.#closeCheckout(checkout);
   }
 
   /** If this fails and someone pays there after all, `addPurchase` reports it. */
@@ -164,36 +171,41 @@ export class RenderService {
   }
 
   /** Returns false if it changed nothing. An error makes the provider send it again later. */
-  handlePayment(event: PaymentEvent): boolean {
+  async handlePayment(event: PaymentEvent): Promise<boolean> {
     if (event.type === 'purchase') return this.addPurchase(event);
     return this.#store.returnPayment(event, this.#now());
   }
 
-  freeRendersLeft(account: Account): number {
-    const used = this.#store.freeRendersSince({ accountId: account.id }, this.#now() - DAY_MS);
+  async freeRendersLeft(account: Account): Promise<number> {
+    const used = await this.#store.freeRendersSince(
+      { accountId: account.id },
+      this.#now() - DAY_MS,
+    );
     return Math.max(0, FREE_RENDERS_PER_DAY - used);
   }
 
   /** It may have been closed since the request came in. */
-  #checkOpen(account: Account): void {
-    if (!this.#store.isClosed(account.id)) return;
+  async #checkOpen(account: Account): Promise<void> {
+    if (!(await this.#store.isClosed(account.id))) return;
     throw new ServiceError('conflict', 'This account was deleted, or moved into another one');
   }
 
-  createUpload({ account, ip }: Pick<Caller, 'account' | 'ip'>) {
-    this.#checkOpen(account);
+  async createUpload({ account, ip }: Pick<Caller, 'account' | 'ip'>) {
     const now = this.#now();
     const since = now - DAY_MS;
-    if (
-      this.#store.uploadsSince({ accountId: account.id }, since) >= UPLOADS_PER_DAY ||
-      isAtLimit(ip, UPLOADS_PER_DAY_PER_IP, (network) =>
-        this.#store.uploadsSince({ ip: network }, since),
-      )
-    ) {
-      throw new ServiceError('rate_limited', `You can upload ${UPLOADS_PER_DAY} files a day`);
-    }
     const id = newId('upl');
-    this.#store.createUpload({ id, accountId: account.id, ip, createdAt: now });
+    await this.#store.transaction(async () => {
+      await this.#checkOpen(account);
+      if (
+        (await this.#store.uploadsSince({ accountId: account.id }, since)) >= UPLOADS_PER_DAY ||
+        (await isAtStoredLimit(ip, UPLOADS_PER_DAY_PER_IP, (network) =>
+          this.#store.uploadsSince({ ip: network }, since),
+        ))
+      ) {
+        throw new ServiceError('rate_limited', `You can upload ${UPLOADS_PER_DAY} files a day`);
+      }
+      await this.#store.createUpload({ id, accountId: account.id, ip, createdAt: now });
+    });
     const expiresAt = now + LINK_MS;
     const url = this.#storage.uploadUrl(uploadKey(id), { maxBytes: MAX_UPLOAD_BYTES, expiresAt });
     return { id, url, expiresAt, maxBytes: MAX_UPLOAD_BYTES };
@@ -202,7 +214,7 @@ export class RenderService {
   async createRender(caller: Caller, request: RenderRequest): Promise<Render> {
     const { uploadId, spec, selection } = request;
     const asked = hash(JSON.stringify([uploadId, spec, selection]));
-    return this.#findRepeat(caller, asked) ?? this.#createRender(caller, request, asked);
+    return (await this.#findRepeat(caller, asked)) ?? this.#createRender(caller, request, asked);
   }
 
   /** `asked` is a hash of what the caller sent, before we chose anything. */
@@ -212,7 +224,7 @@ export class RenderService {
       request.selection.mode === 'random'
         ? { ...request.selection, seed: request.selection.seed ?? newSeed() }
         : request.selection;
-    this.#checkUpload(account, request.uploadId);
+    await this.#checkUpload(account, request.uploadId);
     if (!(await this.#storage.exists(uploadKey(request.uploadId)))) {
       throw new ServiceError('upload_missing', 'PUT the file to the upload URL first');
     }
@@ -220,26 +232,31 @@ export class RenderService {
 
     const id = newId('ren');
     const credits = creditCost(request.spec);
-    return this.#store.transaction(() => {
+    return this.#store.transaction(async () => {
       // Again, since another request may have got here while the file was checked.
-      const raced = this.#findRepeat(caller, asked);
+      const raced = await this.#findRepeat(caller, asked);
       if (raced) return raced;
       // The upload may be gone too, on its own or with the whole account.
-      this.#checkUpload(account, request.uploadId);
-      this.#checkLimits(account.id, ip, credits);
+      await this.#checkUpload(account, request.uploadId);
+      await this.#checkLimits(account.id, ip, credits);
       const createdAt = this.#now();
-      this.#store.createRender({
+      await this.#store.createRender({
         ...{ id, credits, ip, idempotencyKey, requestHash: asked, createdAt },
         ...{ accountId: account.id, uploadId: request.uploadId },
         ...{ spec: request.spec, selection },
       });
-      if (credits > 0) this.#store.addCredits(account.id, -credits, `render:${id}`, createdAt);
+      if (credits > 0) {
+        await this.#store.addCredits(account.id, -credits, `render:${id}`, createdAt);
+      }
       return this.getRender(account, id);
     });
   }
 
-  #findRepeat({ account, idempotencyKey: key }: Caller, asked: string): Render | undefined {
-    const first = key ? this.#store.renderByIdempotencyKey(account.id, key) : undefined;
+  async #findRepeat(
+    { account, idempotencyKey: key }: Caller,
+    asked: string,
+  ): Promise<Render | undefined> {
+    const first = key ? await this.#store.renderByIdempotencyKey(account.id, key) : undefined;
     if (first && first.requestHash !== null && first.requestHash !== asked) {
       throw new ServiceError(
         'idempotency_key_reused',
@@ -249,8 +266,8 @@ export class RenderService {
     return first?.render;
   }
 
-  #checkUpload(account: Account, id: string): void {
-    if (!this.#store.upload(id, account.id)) {
+  async #checkUpload(account: Account, id: string): Promise<void> {
+    if (!(await this.#store.upload(id, account.id))) {
       throw new ServiceError(
         'not_found',
         'No such upload, or it has been deleted. Upload it again',
@@ -269,35 +286,35 @@ export class RenderService {
     }
   }
 
-  #checkLimits(accountId: string, ip: string, credits: number): void {
+  async #checkLimits(accountId: string, ip: string, credits: number): Promise<void> {
     const since = this.#now() - DAY_MS;
-    const refusal = this.#budget.refusal(this.#now(), { isNew: true });
+    const refusal = await this.#budget.refusal(this.#now(), { isNew: true });
     if (refusal) throw new ServiceError('busy', refusal);
     if (
-      this.#store.failedRendersSince({ accountId }, since) >= FAILED_RENDERS_PER_DAY ||
-      isAtLimit(ip, FAILED_RENDERS_PER_DAY_PER_IP, (network) =>
+      (await this.#store.failedRendersSince({ accountId }, since)) >= FAILED_RENDERS_PER_DAY ||
+      (await isAtStoredLimit(ip, FAILED_RENDERS_PER_DAY_PER_IP, (network) =>
         this.#store.failedRendersSince({ ip: network }, since),
-      )
+      ))
     ) {
       throw new ServiceError(
         'rate_limited',
         'Too many of your videos failed today. Try again tomorrow, with another song or other presets',
       );
     }
-    const noRoom = this.#budget.accountRefusal(accountId);
+    const noRoom = await this.#budget.accountRefusal(accountId);
     if (noRoom) throw new ServiceError('rate_limited', noRoom);
-    if (this.#store.rendersWithoutRoom(accountId, since) >= NO_ROOM_PER_DAY) {
+    if ((await this.#store.rendersWithoutRoom(accountId, since)) >= NO_ROOM_PER_DAY) {
       throw new ServiceError('busy', 'We have no room for your videos today. Try again tomorrow');
     }
     const { maxActive } = tierFor(credits);
-    if (this.#store.activeRenders(accountId) >= maxActive) {
+    if ((await this.#store.activeRenders(accountId)) >= maxActive) {
       throw new ServiceError(
         'rate_limited',
         `You can have ${maxActive} unfinished at a time. Wait for one to finish`,
       );
     }
     if (credits > 0) {
-      const available = this.#store.account(accountId)?.credits ?? 0;
+      const available = (await this.#store.account(accountId))?.credits ?? 0;
       if (available < credits) {
         const buy = this.creditsForSale
           ? 'POST /v1/checkout returns a page where a person can buy more'
@@ -307,14 +324,14 @@ export class RenderService {
       }
       return;
     }
-    if (this.#store.queuedRenders() >= MAX_QUEUED) {
+    if ((await this.#store.queuedRenders()) >= MAX_QUEUED) {
       throw new ServiceError('busy', 'Too many videos are waiting. Try again in a few minutes');
     }
     if (
-      this.#store.freeRendersSince({ accountId }, since) >= FREE_RENDERS_PER_DAY ||
-      isAtLimit(ip, FREE_RENDERS_PER_DAY_PER_IP, (network) =>
+      (await this.#store.freeRendersSince({ accountId }, since)) >= FREE_RENDERS_PER_DAY ||
+      (await isAtStoredLimit(ip, FREE_RENDERS_PER_DAY_PER_IP, (network) =>
         this.#store.freeRendersSince({ ip: network }, since),
-      )
+      ))
     ) {
       throw new ServiceError(
         'rate_limited',
@@ -324,11 +341,11 @@ export class RenderService {
   }
 
   /** The same song and settings with some or all presets replaced. */
-  retryRender(caller: Caller, id: string, { keep, drop }: RetryRequest): Promise<Render> {
+  async retryRender(caller: Caller, id: string, { keep, drop }: RetryRequest): Promise<Render> {
     const asked = hash(JSON.stringify(['retry', id, keep, drop]));
-    const repeated = this.#findRepeat(caller, asked);
-    if (repeated) return Promise.resolve(repeated);
-    const { uploadId, spec, selection, presets, status } = this.getRender(caller.account, id);
+    const repeated = await this.#findRepeat(caller, asked);
+    if (repeated) return repeated;
+    const { uploadId, spec, selection, presets, status } = await this.getRender(caller.account, id);
     if (status === 'queued' || status === 'rendering') {
       throw new ServiceError('conflict', 'It has not finished yet');
     }
@@ -354,18 +371,18 @@ export class RenderService {
     return this.#createRender(caller, { uploadId, spec, selection: next }, asked);
   }
 
-  getRender(account: Account, id: string): Render {
-    const render = this.#store.render(id, account.id);
+  async getRender(account: Account, id: string): Promise<Render> {
+    const render = await this.#store.render(id, account.id);
     if (!render) throw new ServiceError('not_found', 'No such video');
     return render;
   }
 
-  listRenders(account: Account, limit: number): Render[] {
+  async listRenders(account: Account, limit: number): Promise<Render[]> {
     return this.#store.renders(account.id, limit);
   }
 
-  queuePosition(render: Render): number | null {
-    return render.status === 'queued' ? this.#store.queuePosition(render) : null;
+  async queuePosition(render: Render): Promise<number | null> {
+    return render.status === 'queued' ? await this.#store.queuePosition(render) : null;
   }
 
   /** A temporary link, or null if there is no video. */
@@ -380,14 +397,14 @@ export class RenderService {
 
   /** Deletes the file. Videos made from it stay, but can't be retried. */
   async deleteUpload(account: Account, id: string): Promise<void> {
-    if (!this.#store.upload(id, account.id)) {
-      throw new ServiceError('not_found', 'No such upload, or it has been deleted already');
-    }
-    this.#store.transaction(() => {
-      if (this.#store.isUploadInUse(id)) {
+    await this.#store.transaction(async () => {
+      if (!(await this.#store.upload(id, account.id))) {
+        throw new ServiceError('not_found', 'No such upload, or it has been deleted already');
+      }
+      if (await this.#store.isUploadInUse(id)) {
         throw new ServiceError('conflict', 'A video is being made from it. Cancel that first');
       }
-      this.#store.markUploadDeleted(id, this.#now());
+      await this.#store.markUploadDeleted(id, this.#now());
     });
     await this.#storage.delete(uploadKey(id));
   }
@@ -398,18 +415,18 @@ export class RenderService {
    * enough for an account with a sign-in: `confirmed` says that its owner just signed in.
    */
   async deleteAccount(account: Account, { confirmed = false } = {}): Promise<void> {
-    const { uploads, videos, checkouts } = this.#store.transaction(() => {
-      this.#checkOpen(account);
-      if (!confirmed && this.#store.signIns(account.id).length > 0) {
+    const { uploads, videos, checkouts } = await this.#store.transaction(async () => {
+      await this.#checkOpen(account);
+      if (!confirmed && (await this.#store.signIns(account.id)).length > 0) {
         const message =
           'This account has a sign-in, so only its owner can delete it, on the website';
         throw new ServiceError('website_only', message);
       }
-      const renders = this.#store.renders(account.id, -1);
+      const renders = await this.#store.renders(account.id, -1);
       if (renders.some(({ status }) => status === 'rendering')) {
         throw new ServiceError('conflict', 'A video is being rendered. Try again when it is done');
       }
-      for (const render of renders) this.#store.cancelRender(render, this.#now());
+      for (const render of renders) await this.#store.cancelRender(render, this.#now());
       return this.#store.closeAccount(account.id, this.#now());
     });
     for (const id of uploads) await this.#storage.delete(uploadKey(id));
@@ -422,31 +439,35 @@ export class RenderService {
    * reset the daily limit.
    */
   async deleteVideo(account: Account, id: string): Promise<void> {
-    if (this.#store.cancelRender(this.getRender(account, id), this.#now())) return;
-    if (this.getRender(account, id).status === 'rendering') {
-      throw new ServiceError('conflict', 'It is being rendered. Try again when it is done');
-    }
+    const isCanceled = await this.#store.transaction(async () => {
+      const render = await this.getRender(account, id);
+      if (render.status === 'rendering') {
+        throw new ServiceError('conflict', 'It is being rendered. Try again when it is done');
+      }
+      return this.#store.cancelRender(render, this.#now());
+    });
+    if (isCanceled) return;
     await this.#storage.delete(videoKey(id));
-    this.#store.markVideoDeleted(id);
+    await this.#store.markVideoDeleted(id);
   }
 
   /** Deletes what is past its time. */
   async cleanUp(): Promise<void> {
     const now = this.#now();
-    this.#store.forgetAddresses(now - DAY_MS);
-    this.#store.forgetSessions(now);
-    this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS);
-    this.#store.forgetUnknownPayments(now - KEEP_UNKNOWN_PAYMENTS_MS);
-    for (const id of this.#store.expiredRenders(now)) {
+    await this.#store.forgetAddresses(now - DAY_MS);
+    await this.#store.forgetSessions(now);
+    await this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS);
+    await this.#store.forgetUnknownPayments(now - KEEP_UNKNOWN_PAYMENTS_MS);
+    for (const id of await this.#store.expiredRenders(now)) {
       await this.#storage.delete(videoKey(id));
-      this.#store.markVideoDeleted(id);
+      await this.#store.markVideoDeleted(id);
     }
     const created = {
       usedBefore: now - KEEP_UPLOAD_MS,
       unusedBefore: now - KEEP_UNUSED_UPLOAD_MS,
     };
     // A file that is left when this gets interrupted belongs to nothing, so it goes below.
-    for (const id of this.#store.deleteStaleUploads(created, now)) {
+    for (const id of await this.#store.deleteStaleUploads(created, now)) {
       await this.#storage.delete(uploadKey(id));
     }
     await this.#storage.deleteLeftovers(

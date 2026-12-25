@@ -12,6 +12,10 @@
   },
   "overrides": [
     {
+      "includes": ["src/**", "infra/**", "test/**"],
+      "linter": { "rules": { "nursery": { "noFloatingPromises": "error" } } }
+    },
+    {
       "includes": ["scripts/**", "infra/site.ts"],
       "linter": { "rules": { "suspicious": { "noConsole": "off" } } }
     }
