@@ -7,7 +7,7 @@ export interface HealthSources {
   /** Left out if the worker is on another machine. */
   worker?: { healthy(): boolean };
   remoteWorker?: { silentSeconds(now: number): number | null };
-  store: { oldestQueued(): number | null };
+  store: { oldestQueued(): Promise<number | null> };
   now?: () => number;
 }
 
@@ -18,11 +18,11 @@ export interface HealthSources {
  */
 export function healthRoutes(sources: HealthSources) {
   const { commit, worker, remoteWorker, store, now = Date.now } = sources;
-  return new Hono().get('/health', (c) => {
+  return new Hono().get('/health', async (c) => {
     let database = true;
     let waitingSeconds: number | null = null;
     try {
-      const oldest = store.oldestQueued();
+      const oldest = await store.oldestQueued();
       waitingSeconds = oldest === null ? 0 : Math.round((now() - oldest) / 1000);
     } catch {
       database = false;

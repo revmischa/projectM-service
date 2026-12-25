@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createWriteStream, renameSync } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { access, copyFile, mkdir, readdir, rename, rm, stat, statfs } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
@@ -186,22 +186,25 @@ export class LocalStorage implements Storage {
     await rename(path, target);
   }
 
-  /** Gives a file another name, at once and without letting anything else run in between. */
-  rename(from: string, to: string): void {
-    renameSync(this.path(from), this.path(to));
+  /** Gives a file another name, and replaces what had that one. */
+  async rename(from: string, to: string): Promise<void> {
+    await rename(this.path(from), this.path(to));
   }
 
   async delete(key: string): Promise<void> {
     await rm(this.path(key), { force: true });
   }
 
-  async deleteLeftovers(isKnown: (key: string) => boolean, changedBefore: number): Promise<void> {
+  async deleteLeftovers(
+    isKnown: (key: string) => Promise<boolean>,
+    changedBefore: number,
+  ): Promise<void> {
     for (const folder of ['uploads', 'videos']) {
       const names = await readdir(join(this.#dir, folder)).catch(() => []);
       for (const name of names) {
         const key = `${folder}/${name}`;
         // An unfinished upload has a longer name, so it is never a known key.
-        if (isKnown(key)) continue;
+        if (await isKnown(key)) continue;
         const path = join(this.#dir, key);
         const changed = await stat(path).then(
           (stats) => stats.mtimeMs,

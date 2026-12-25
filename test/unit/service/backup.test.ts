@@ -2,6 +2,7 @@ import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { backUp, restore } from '../../../src/service/backup.ts';
+import { openDatabase } from '../../../src/service/database.ts';
 import { Store } from '../../../src/service/store.ts';
 import { harness } from './harness.ts';
 
@@ -14,11 +15,11 @@ beforeEach(async () => {
   data = join(h.dir, 'data');
   target = join(h.dir, 'backup');
   await mkdir(data);
-  store = new Store(join(data, 'service.sqlite'));
-  store.createAccount({ id: 'someone', keyHash: 'hash', ip: 'ip', createdAt: 1 });
+  store = new Store(await openDatabase(join(data, 'service.sqlite')));
+  await store.createAccount({ id: 'someone', keyHash: 'hash', ip: 'ip', createdAt: 1 });
 });
 afterEach(async () => {
-  store.close();
+  await store.close();
   await h.close();
 });
 
@@ -44,9 +45,9 @@ describe('backUp', () => {
       ...['files/videos/ren_1.mp4', 'presets/index.json', 'service.sqlite'],
     ]);
     expect(await readFile(join(target, 'files/videos/ren_1.mp4'), 'utf8')).toBe('video');
-    const copy = new Store(join(target, 'service.sqlite'));
-    expect(copy.account('someone')).toMatchObject({ id: 'someone' });
-    copy.close();
+    const copy = new Store(await openDatabase(join(target, 'service.sqlite')));
+    expect(await copy.account('someone')).toMatchObject({ id: 'someone' });
+    await copy.close();
   });
 
   it('can leave out the files', async () => {

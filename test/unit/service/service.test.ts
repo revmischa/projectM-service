@@ -5,17 +5,18 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
 import type { RenderLimits } from '../../../src/service/budget.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
+import { UPLOADS_PER_DAY } from '../../../src/service/tiers.ts';
 import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
-import { DAY, FREE_SPEC, harness, id, PAID_SPEC } from './harness.ts';
+import { DAY, FREE_SPEC, harness, id, inOrder, PAID_SPEC } from './harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
 beforeEach(async () => {
   h = await harness({ startingCredits: 5 });
 });
-afterEach(() => h.close());
+afterEach(async () => h.close());
 
 const random: PresetSelection = { mode: 'random', seed: 1, filter: {} };
-const credits = () => h.store.account(h.account.id)?.credits;
+const credits = async () => (await h.store.account(h.account.id))?.credits;
 const code = (code: string) => expect.objectContaining({ code });
 
 async function finished(spec = FREE_SPEC, selection = random) {
@@ -26,29 +27,41 @@ async function finished(spec = FREE_SPEC, selection = random) {
 }
 
 describe('accounts', () => {
-  it('authenticates with the key it handed out', () => {
-    const { account, apiKey } = h.service.createAccount('192.0.2.7');
-    expect(h.service.authenticate(apiKey)).toEqual(account);
-    expect(() => h.service.authenticate(`${apiKey}x`)).toThrow(code('unauthorized'));
+  it('authenticates with the key it handed out', async () => {
+    const { account, apiKey } = await h.service.createAccount('192.0.2.7');
+    expect(await h.service.authenticate(apiKey)).toEqual(account);
+    await expect(h.service.authenticate(`${apiKey}x`)).rejects.toThrow(code('unauthorized'));
   });
 
-  it('limits new accounts per IP address', () => {
-    for (let i = 0; i < 20; i++) h.service.createAccount('192.0.2.8');
-    expect(() => h.service.createAccount('192.0.2.8')).toThrow(code('rate_limited'));
-    h.service.createAccount('192.0.2.7');
+  it('limits new accounts per IP address', async () => {
+    for (let i = 0; i < 20; i++) await h.service.createAccount('192.0.2.8');
+    await expect(h.service.createAccount('192.0.2.8')).rejects.toThrow(code('rate_limited'));
+    await h.service.createAccount('192.0.2.7');
   });
 
-  it('gives free credits once a day per IP address', () => {
-    const credits = () => h.service.createAccount('192.0.2.6').account.credits;
-    expect([credits(), credits()]).toEqual([5, 0]);
+  it('gives free credits once a day per IP address', async () => {
+    const credits = async () => (await h.service.createAccount('192.0.2.6')).account.credits;
+    expect([await credits(), await credits()]).toEqual([5, 0]);
     h.clock.now += DAY + 1;
-    expect(credits()).toBe(5);
+    expect(await credits()).toBe(5);
+  });
+
+  it('counts requests that come in at the same moment', async () => {
+    const all = Array.from({ length: 25 }, () => h.service.createAccount('192.0.2.9'));
+    const made = (await Promise.allSettled(all)).filter((it) => it.status === 'fulfilled');
+    expect(made).toHaveLength(20);
+    expect(made.filter(({ value }) => value.account.credits > 0)).toHaveLength(1);
+
+    const upload = () => h.service.createUpload({ account: h.account, ip: '192.0.2.9' });
+    const uploads = await Promise.allSettled(Array.from({ length: 60 }, upload));
+    const { length } = uploads.filter((it) => it.status === 'fulfilled');
+    expect(length).toBe(UPLOADS_PER_DAY);
   });
 
   it("hides other people's uploads and videos", async () => {
-    const { account: other } = h.service.createAccount('192.0.2.7');
+    const { account: other } = await h.service.createAccount('192.0.2.7');
     const render = await finished();
-    expect(() => h.service.getRender(other, render.id)).toThrow(code('not_found'));
+    await expect(h.service.getRender(other, render.id)).rejects.toThrow(code('not_found'));
     await expect(h.service.deleteVideo(other, render.id)).rejects.toThrow(code('not_found'));
     const request = { uploadId: render.uploadId, spec: FREE_SPEC, selection: random };
     await expect(h.service.createRender({ ...h.caller, account: other }, request)).rejects.toThrow(
@@ -58,95 +71,95 @@ describe('accounts', () => {
 });
 
 describe('payments', () => {
-  const buy = (payment: string, accountId = h.account.id) =>
+  const buy = async (payment: string, accountId = h.account.id) =>
     h.service.handlePayment({
       ...{ type: 'purchase', accountId, credits: 5, amount: 500 },
       ...{ reference: `stripe:${payment}`, payment },
     });
   /** The messages of one refund have the same name before the dash. */
-  const refund = (id: string, amount: number, { failed = false, payment = 'pi_1' } = {}) => {
+  const refund = async (id: string, amount: number, { failed = false, payment = 'pi_1' } = {}) => {
     const [name = ''] = id.split('-');
     return h.service.handlePayment({ type: 'refund', id, refund: name, payment, amount, failed });
   };
-  const dispute = (id: string, held: boolean, at: number, payment = 'pi_1') => {
+  const dispute = async (id: string, held: boolean, at: number, payment = 'pi_1') => {
     const [name = ''] = id.split('-');
     return h.service.handlePayment({ type: 'dispute', id, dispute: name, payment, held, at });
   };
-  const balance = () => {
-    const account = h.store.account(h.account.id);
+  const balance = async () => {
+    const account = await h.store.account(h.account.id);
     return [account?.credits, account?.creditsOwed];
   };
 
-  it('takes back the refunded part, once', () => {
-    expect([buy('pi_1'), buy('pi_1')]).toEqual([true, false]);
-    expect(balance()).toEqual([10, 0]);
-    expect(refund('a-1', 150)).toBe(true);
-    expect(balance()).toEqual([8, 0]);
-    expect([refund('a-1', 150), refund('a-2', 150)]).toEqual([false, false]);
-    refund('b', 350);
-    expect(balance()).toEqual([5, 0]);
+  it('takes back the refunded part, once', async () => {
+    expect([await buy('pi_1'), await buy('pi_1')]).toEqual([true, false]);
+    expect(await balance()).toEqual([10, 0]);
+    expect(await refund('a-1', 150)).toBe(true);
+    expect(await balance()).toEqual([8, 0]);
+    expect([await refund('a-1', 150), await refund('a-2', 150)]).toEqual([false, false]);
+    await refund('b', 350);
+    expect(await balance()).toEqual([5, 0]);
     // The bank can't take what has been returned already.
-    expect(dispute('c', true, 1)).toBe(false);
-    expect(balance()).toEqual([5, 0]);
+    expect(await dispute('c', true, 1)).toBe(false);
+    expect(await balance()).toEqual([5, 0]);
   });
 
-  it('gives credits back when a refund fails, in any order', () => {
-    buy('pi_1');
-    refund('a-1', 200);
-    refund('b-1', 300);
-    expect(balance()).toEqual([5, 0]);
-    expect(refund('b-2', 300, { failed: true })).toBe(true);
-    expect(balance()).toEqual([8, 0]);
-    expect(refund('b-2', 300, { failed: true })).toBe(false);
+  it('gives credits back when a refund fails, in any order', async () => {
+    await buy('pi_1');
+    await refund('a-1', 200);
+    await refund('b-1', 300);
+    expect(await balance()).toEqual([5, 0]);
+    expect(await refund('b-2', 300, { failed: true })).toBe(true);
+    expect(await balance()).toEqual([8, 0]);
+    expect(await refund('b-2', 300, { failed: true })).toBe(false);
     // The message that it was made comes last.
-    expect(refund('c-2', 300, { failed: true })).toBe(false);
-    expect(refund('c-1', 300)).toBe(false);
-    expect(balance()).toEqual([8, 0]);
-    refund('d-1', 300);
-    expect(balance()).toEqual([5, 0]);
+    expect(await refund('c-2', 300, { failed: true })).toBe(false);
+    expect(await refund('c-1', 300)).toBe(false);
+    expect(await balance()).toEqual([8, 0]);
+    await refund('d-1', 300);
+    expect(await balance()).toEqual([5, 0]);
   });
 
-  it('gives credits back when a dispute is won, even if the messages arrive in the wrong order', () => {
-    buy('pi_1');
-    dispute('a-1', true, 1);
+  it('gives credits back when a dispute is won, even if the messages arrive in the wrong order', async () => {
+    await buy('pi_1');
+    await dispute('a-1', true, 1);
     // The same news, as the money leaving.
-    expect(dispute('a-2', true, 1)).toBe(false);
-    expect(balance()).toEqual([5, 0]);
-    dispute('a-4', false, 2);
-    expect(balance()).toEqual([10, 0]);
-    expect(dispute('a-5', false, 2)).toBe(false);
-    expect([dispute('a-1', true, 1), dispute('a-3', true, 2)]).toEqual([false, false]);
-    expect(balance()).toEqual([10, 0]);
+    expect(await dispute('a-2', true, 1)).toBe(false);
+    expect(await balance()).toEqual([5, 0]);
+    await dispute('a-4', false, 2);
+    expect(await balance()).toEqual([10, 0]);
+    expect(await dispute('a-5', false, 2)).toBe(false);
+    expect([await dispute('a-1', true, 1), await dispute('a-3', true, 2)]).toEqual([false, false]);
+    expect(await balance()).toEqual([10, 0]);
   });
 
-  it('keeps the credits of a lost dispute when another one about the same payment is won', () => {
-    buy('pi_1');
-    dispute('lost-1', true, 1);
-    dispute('won-1', true, 2);
-    dispute('won-2', false, 3);
-    expect(balance()).toEqual([5, 0]);
+  it('keeps the credits of a lost dispute when another one about the same payment is won', async () => {
+    await buy('pi_1');
+    await dispute('lost-1', true, 1);
+    await dispute('won-1', true, 2);
+    await dispute('won-2', false, 3);
+    expect(await balance()).toEqual([5, 0]);
   });
 
   it('makes the account owe what it has spent, which the next credits pay for', async () => {
-    buy('pi_1');
+    await buy('pi_1');
     for (let i = 0; i < 2; i++) await finished(PAID_SPEC);
-    refund('a', 500);
-    expect(balance()).toEqual([0, 1]);
+    await refund('a', 500);
+    expect(await balance()).toEqual([0, 1]);
     await expect(finished(PAID_SPEC)).rejects.toThrow(code('insufficient_credits'));
-    buy('pi_2');
-    expect(balance()).toEqual([4, 0]);
+    await buy('pi_2');
+    expect(await balance()).toEqual([4, 0]);
   });
 
-  it('remembers a refund or dispute that arrives before its purchase', () => {
-    expect(dispute('a-1', true, 1)).toBe(false);
-    expect(refund('b-1', 100, { payment: 'pi_2' })).toBe(false);
-    expect([buy('pi_1'), buy('pi_1')]).toEqual([true, false]);
-    expect(balance()).toEqual([5, 0]);
-    expect(dispute('a-1', true, 1)).toBe(false);
-    buy('pi_2');
-    expect(balance()).toEqual([9, 0]);
-    dispute('a-2', false, 2);
-    expect(balance()).toEqual([14, 0]);
+  it('remembers a refund or dispute that arrives before its purchase', async () => {
+    expect(await dispute('a-1', true, 1)).toBe(false);
+    expect(await refund('b-1', 100, { payment: 'pi_2' })).toBe(false);
+    expect([await buy('pi_1'), await buy('pi_1')]).toEqual([true, false]);
+    expect(await balance()).toEqual([5, 0]);
+    expect(await dispute('a-1', true, 1)).toBe(false);
+    await buy('pi_2');
+    expect(await balance()).toEqual([9, 0]);
+    await dispute('a-2', false, 2);
+    expect(await balance()).toEqual([14, 0]);
   });
 
   it('forgets payments of other products after 30 days, but nothing about ours', async () => {
@@ -156,10 +169,10 @@ describe('payments', () => {
       db.close();
       return rows.map(({ id }) => id);
     };
-    buy('pi_1');
-    refund('ours', 100);
-    refund('other', 100, { payment: 'pi_x' });
-    dispute('another', true, 1, 'pi_y');
+    await buy('pi_1');
+    await refund('ours', 100);
+    await refund('other', 100, { payment: 'pi_x' });
+    await dispute('another', true, 1, 'pi_y');
     h.clock.now += 30 * DAY;
     await h.service.cleanUp();
     expect(remembered()).toHaveLength(3);
@@ -185,7 +198,7 @@ describe('payments', () => {
     });
 
     it('closes the payment pages that may still be open', async () => {
-      const { account: other } = h.service.createAccount('192.0.2.7');
+      const { account: other } = await h.service.createAccount('192.0.2.7');
       await h.service.addCheckout(h.account.id, 'old');
       h.clock.now += DAY + 1;
       await h.service.cleanUp();
@@ -202,19 +215,19 @@ describe('payments', () => {
 
     it('reports a payment once, adds no credits, and knows its refund', async () => {
       await h.service.deleteAccount(h.account);
-      expect([buy('pi_1'), buy('pi_1')]).toEqual([false, false]);
-      expect(balance()).toEqual([0, 0]);
+      expect([await buy('pi_1'), await buy('pi_1')]).toEqual([false, false]);
+      expect(await balance()).toEqual([0, 0]);
       const details = { level: 'error', accountId: h.account.id, payment: 'pi_1', amount: 500 };
       expect(logged).toEqual([['paid after deleting the account, refund this', details]]);
-      expect(refund('a', 500)).toBe(false);
-      expect(balance()).toEqual([0, 0]);
+      expect(await refund('a', 500)).toBe(false);
+      expect(await balance()).toEqual([0, 0]);
     });
   });
 });
 
 describe('createRender', () => {
   it('needs the file to be uploaded', async () => {
-    const { id: uploadId } = h.service.createUpload(h.caller);
+    const { id: uploadId } = await h.service.createUpload(h.caller);
     const request = { uploadId, spec: FREE_SPEC, selection: random };
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('upload_missing'));
   });
@@ -242,21 +255,21 @@ describe('createRender', () => {
     const closing = h.service.deleteAccount(h.account);
     await expect(late).rejects.toThrow(code('not_found'));
     await closing;
-    expect(h.service.listRenders(h.account, 9)).toEqual([]);
-    expect(credits()).toBe(5);
+    expect(await h.service.listRenders(h.account, 9)).toEqual([]);
+    expect(await credits()).toBe(5);
   });
 
   it('takes credits, and refuses when there are too few', async () => {
     const request = { uploadId: await h.upload(), spec: PAID_SPEC, selection: random };
     await h.service.createRender(h.caller, request);
-    expect(credits()).toBe(2);
+    expect(await credits()).toBe(2);
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(
       expect.objectContaining({
         code: 'insufficient_credits',
         details: { cost: 3, available: 2 },
       }),
     );
-    expect(credits()).toBe(2);
+    expect(await credits()).toBe(2);
   });
 
   it('charges once for a repeated idempotency key, even at the same moment', async () => {
@@ -268,7 +281,7 @@ describe('createRender', () => {
     ]);
     const c = await h.service.createRender(caller, request);
     expect(new Set([a.id, b.id, c.id]).size).toBe(1);
-    expect(credits()).toBe(2);
+    expect(await credits()).toBe(2);
   });
 
   it('allows one free render at a time and three a day', async () => {
@@ -277,19 +290,19 @@ describe('createRender', () => {
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('rate_limited'));
     await h.worker.runOnce();
     await finished();
-    expect(h.service.freeRendersLeft(h.account)).toBe(1);
+    expect(await h.service.freeRendersLeft(h.account)).toBe(1);
     const last = await finished();
     await expect(finished()).rejects.toThrow(code('rate_limited'));
 
     await h.service.deleteVideo(h.account, last.id);
-    expect(h.service.freeRendersLeft(h.account)).toBe(0);
+    expect(await h.service.freeRendersLeft(h.account)).toBe(0);
     h.clock.now += DAY + 1;
-    expect(h.service.freeRendersLeft(h.account)).toBe(3);
+    expect(await h.service.freeRendersLeft(h.account)).toBe(3);
   });
 
   it('limits free renders per IP address across accounts', async () => {
     const tryOne = async () => {
-      const { account } = h.service.createAccount('192.0.2.7');
+      const { account } = await h.service.createAccount('192.0.2.7');
       const request = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
       return h.service.createRender({ account, ip: '192.0.2.9' }, request);
     };
@@ -302,7 +315,7 @@ describe('createRender', () => {
     h = await harness({ startingCredits: 5, limits: { perDay: 1 } });
     await finished();
     await expect(finished(PAID_SPEC)).rejects.toThrow(code('busy'));
-    expect(credits()).toBe(5);
+    expect(await credits()).toBe(5);
     h.clock.now += DAY + 1;
     expect((await finished(PAID_SPEC)).status).toBe('done');
   });
@@ -339,10 +352,10 @@ describe('createRender', () => {
     fail(new RenderError('timeout', 'slow'));
     for (let i = 0; i < 5; i++) await finished(PAID_SPEC);
     await expect(finished(PAID_SPEC)).rejects.toThrow(code('rate_limited'));
-    expect(credits()).toBe(5);
+    expect(await credits()).toBe(5);
 
     const other = async () => {
-      const { account } = h.service.createAccount('192.0.2.7');
+      const { account } = await h.service.createAccount('192.0.2.7');
       const request = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
       await h.service.createRender({ ...h.caller, account }, request);
       await h.worker.runOnce();
@@ -361,23 +374,23 @@ describe('createRender', () => {
       expect((await finished(PAID_SPEC)).error?.code).toBe('no_room');
     }
     expect(h.rendered).toEqual([]);
-    expect(credits()).toBe(5);
+    expect(await credits()).toBe(5);
     await expect(finished(PAID_SPEC)).rejects.toThrow(code('busy'));
     h.clock.now += DAY + 1;
     h.disk.free = 1e12;
     expect((await finished(PAID_SPEC)).status).toBe('done');
   });
 
-  it('limits uploads per account and per IP address', () => {
-    for (let i = 0; i < 30; i++) h.service.createUpload(h.caller);
-    expect(() => h.service.createUpload(h.caller)).toThrow(code('rate_limited'));
-    const { account } = h.service.createAccount('192.0.2.7');
-    for (let i = 0; i < 30; i++) h.service.createUpload({ ...h.caller, account });
-    const third = h.service.createAccount('192.0.2.7').account;
-    expect(() => h.service.createUpload({ ...h.caller, account: third })).toThrow(
+  it('limits uploads per account and per IP address', async () => {
+    for (let i = 0; i < 30; i++) await h.service.createUpload(h.caller);
+    await expect(h.service.createUpload(h.caller)).rejects.toThrow(code('rate_limited'));
+    const { account } = await h.service.createAccount('192.0.2.7');
+    for (let i = 0; i < 30; i++) await h.service.createUpload({ ...h.caller, account });
+    const third = (await h.service.createAccount('192.0.2.7')).account;
+    await expect(h.service.createUpload({ ...h.caller, account: third })).rejects.toThrow(
       code('rate_limited'),
     );
-    h.service.createUpload({ account: third, ip: '192.0.2.7' });
+    await h.service.createUpload({ account: third, ip: '192.0.2.7' });
   });
 });
 
@@ -418,14 +431,16 @@ describe('retryRender', () => {
     const uploadId = await h.upload();
     const request = { uploadId, spec: FREE_SPEC, selection: random };
     const { id: waiting } = await h.service.createRender(h.caller, request);
-    expect(() => h.service.retryRender(h.caller, waiting, {})).toThrow(code('conflict'));
+    await expect(h.service.retryRender(h.caller, waiting, {})).rejects.toThrow(code('conflict'));
     await h.worker.runOnce();
     const only = await finished(FREE_SPEC, {
       mode: 'random',
       seed: 1,
       filter: { search: 'p13' },
     });
-    expect(() => h.service.retryRender(h.caller, only.id, {})).toThrow(code('invalid_request'));
+    await expect(h.service.retryRender(h.caller, only.id, {})).rejects.toThrow(
+      code('invalid_request'),
+    );
   });
 });
 
@@ -437,23 +452,23 @@ describe('deleting', () => {
   it('cancels a waiting video and returns the credits, but not a running one', async () => {
     const { id } = await h.service.createRender(h.caller, await request());
     await h.service.deleteVideo(h.account, id);
-    expect(h.service.getRender(h.account, id).error?.code).toBe('canceled');
-    expect(credits()).toBe(5);
+    expect((await h.service.getRender(h.account, id)).error?.code).toBe('canceled');
+    expect(await credits()).toBe(5);
     expect(await h.worker.runOnce()).toBe(false);
 
     const running = await h.service.createRender(h.caller, await request());
-    h.store.claimRender('worker', h.clock.now + 1000);
+    await h.store.claimRender('worker', h.clock.now + 1000);
     await expect(h.service.deleteVideo(h.account, running.id)).rejects.toThrow(code('conflict'));
     await expect(h.service.deleteAccount(h.account)).rejects.toThrow(code('conflict'));
-    expect(credits()).toBe(2);
+    expect(await credits()).toBe(2);
   });
 
   it('deletes an upload unless a video still needs it', async () => {
     const waiting = await request();
     const { id } = await h.service.createRender(h.caller, waiting);
-    const remove = (account = h.account) => h.service.deleteUpload(account, waiting.uploadId);
+    const remove = async (account = h.account) => h.service.deleteUpload(account, waiting.uploadId);
     await expect(remove()).rejects.toThrow(code('conflict'));
-    await expect(remove(h.service.createAccount('192.0.2.7').account)).rejects.toThrow(
+    await expect(remove((await h.service.createAccount('192.0.2.7')).account)).rejects.toThrow(
       code('not_found'),
     );
     await h.service.deleteVideo(h.account, id);
@@ -463,7 +478,7 @@ describe('deleting', () => {
   });
 
   it("deletes an account's files and key, and nobody else's", async () => {
-    const { account, apiKey } = h.service.createAccount('192.0.2.7');
+    const { account, apiKey } = await h.service.createAccount('192.0.2.7');
     const others = await finished();
     const mine = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
     const { id } = await h.service.createRender({ account, ip: 'x' }, mine);
@@ -471,7 +486,7 @@ describe('deleting', () => {
     await h.service.createRender({ account, ip: 'x' }, mine);
 
     await h.service.deleteAccount(account);
-    expect(() => h.service.authenticate(apiKey)).toThrow(code('unauthorized'));
+    await expect(h.service.authenticate(apiKey)).rejects.toThrow(code('unauthorized'));
     expect(await h.storage.exists(uploadKey(mine.uploadId))).toBe(false);
     expect(await h.storage.exists(videoKey(id))).toBe(false);
     expect(await h.worker.runOnce()).toBe(false);
@@ -502,7 +517,7 @@ describe('videos', () => {
     const render = await finished();
     expect(h.service.videoUrl(render)).toContain(videoKey(render.id));
     await h.service.deleteVideo(h.account, render.id);
-    expect(h.service.videoUrl(h.service.getRender(h.account, render.id))).toBeNull();
+    expect(h.service.videoUrl(await h.service.getRender(h.account, render.id))).toBeNull();
     expect(await h.storage.exists(videoKey(render.id))).toBe(false);
   });
 
@@ -526,7 +541,7 @@ describe('videos', () => {
       await expect(
         h.service.retryRender(h.caller, first.id, { keep: [], drop: [] }),
       ).rejects.toThrow(full);
-      const { account } = h.service.createAccount('192.0.2.9');
+      const { account } = await h.service.createAccount('192.0.2.9');
       const request = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
       await h.service.createRender({ account, ip: '192.0.2.9' }, request);
       await h.worker.runOnce();
@@ -552,8 +567,11 @@ describe('videos', () => {
       const ids: string[] = [];
       for (let i = 0; i < 3; i++) ids.push((await ask()).id);
       for (let i = 0; i < 3; i++) await h.worker.runOnce();
-      const statuses = () => ids.map((id) => h.service.getRender(h.account, id).status).sort();
-      expect(statuses()).toEqual(['done', 'done', 'queued']);
+      const statuses = async () =>
+        (await inOrder(ids, (id) => h.service.getRender(h.account, id)))
+          .map(({ status }) => status)
+          .sort();
+      expect(await statuses()).toEqual(['done', 'done', 'queued']);
       await expect(ask()).rejects.toThrow(full);
 
       // One that expired takes room until its file is gone.
@@ -561,20 +579,23 @@ describe('videos', () => {
       expect(await h.worker.runOnce()).toBe(false);
       await h.service.cleanUp();
       await h.worker.runOnce();
-      expect(statuses()).toEqual(['done', 'done', 'done']);
+      expect(await statuses()).toEqual(['done', 'done', 'done']);
     });
 
     it('keeps room for waiting ones, so that nobody pays for one that has to wait for it', async () => {
       await limited({ storedBytes: 0.8 * GB });
-      const people = [1, 2, 3, 4, 5, 6].map((n) => {
+      const people = await inOrder([1, 2, 3, 4, 5, 6], async (n) => {
         const ip = `192.0.2.${n + 10}`;
-        return { account: h.service.createAccount(ip).account, ip };
+        return { account: (await h.service.createAccount(ip)).account, ip };
       });
       const asked = people.flatMap((person) => [1, 2, 3, 4, 5].map(() => ask(person)));
       const results = await Promise.allSettled(asked);
       const refused = results.filter((it) => it.status === 'rejected');
       expect(refused.map(({ reason }) => reason)).toEqual(Array(29).fill(full));
-      const spent = people.map(({ account }) => 100 - (h.store.account(account.id)?.credits ?? 0));
+      const spent = await inOrder(
+        people,
+        async ({ account }) => 100 - ((await h.store.account(account.id))?.credits ?? 0),
+      );
       expect(spent.sort()).toEqual([0, 0, 0, 0, 0, 3]);
     });
 
@@ -582,8 +603,8 @@ describe('videos', () => {
       await limited({ storedBytes: 0.5 * GB });
       const { id } = await ask();
       await expect(ask()).rejects.toThrow(full);
-      h.store.claimRender('worker', h.clock.now + 60_000);
-      h.store.startTry(id, 'worker', { presets: [], durationSeconds: 90 }, h.clock.now);
+      await h.store.claimRender('worker', h.clock.now + 60_000);
+      await h.store.startTry(id, 'worker', { presets: [], durationSeconds: 90 }, h.clock.now);
       await ask();
     });
   });

@@ -78,30 +78,32 @@ export class SignIn {
 
   // Sessions
 
-  account(token: string | undefined): Account | undefined {
-    const session = token ? this.#store.session(hash(token), this.#now()) : undefined;
-    if (!session?.accountId || this.#store.isClosed(session.accountId)) return undefined;
+  async account(token: string | undefined): Promise<Account | undefined> {
+    const session = token ? await this.#store.session(hash(token), this.#now()) : undefined;
+    if (!session?.accountId || (await this.#store.isClosed(session.accountId))) return undefined;
     return this.#store.account(session.accountId);
   }
 
   /** Returns whether it lasts longer now, which happens once a day. */
-  renew(token: string): boolean {
-    const session = this.#store.session(hash(token), this.#now());
+  async renew(token: string): Promise<boolean> {
+    const session = await this.#store.session(hash(token), this.#now());
     const expiresAt = this.#now() + SESSION_MS;
     if (!session?.accountId || session.expiresAt > expiresAt - DAY_MS) return false;
-    this.#store.renewSession(hash(token), expiresAt);
+    await this.#store.renewSession(hash(token), expiresAt);
     return true;
   }
 
   /** Makes an account that only this browser can use, unless it has one already. */
-  start(token: string | undefined, ip: string): string | undefined {
-    if (this.account(token)) return undefined;
-    return this.#store.transaction(() => this.#open(token, this.#service.createWebAccount(ip).id));
+  async start(token: string | undefined, ip: string): Promise<string | undefined> {
+    return this.#store.transaction(async () => {
+      if (await this.account(token)) return undefined;
+      return this.#open(token, (await this.#service.createWebAccount(ip)).id);
+    });
   }
 
   /** Whether this browser is in the account that gets what someone bought, which may have moved. */
-  hasAccount(token: string | undefined, id: string): boolean {
-    return this.account(token)?.id === this.#store.currentAccount(id);
+  async hasAccount(token: string | undefined, id: string): Promise<boolean> {
+    return (await this.account(token))?.id === (await this.#store.currentAccount(id));
   }
 
   /**
@@ -110,55 +112,63 @@ export class SignIn {
    * useless and leaves their free credits behind, so it only happens when someone asks for it.
    * Lists count the keys from 0.
    */
-  exchangeKeys(token: string | undefined, keys: string[], { move = false } = {}) {
-    return this.#store.transaction(() => {
-      const all = keys.map((key) => this.#store.accountByKeyHash(hash(key))?.id);
+  async exchangeKeys(token: string | undefined, keys: string[], { move = false } = {}) {
+    return this.#store.transaction(async () => {
+      const all: (string | undefined)[] = [];
+      for (const key of keys) all.push((await this.#store.accountByKeyHash(hash(key)))?.id);
       const isForScripts = (i: number) =>
         all[i] !== undefined && Boolean(keys[i]?.startsWith(`${SCRIPT_KEY}_`));
       const accounts = all.filter((_, i) => !isForScripts(i));
-      const isSaved = (id: string) => this.#store.signIns(id).length > 0;
       const known = [...new Set(accounts.filter((id) => id !== undefined))];
-      const current = this.account(token)?.id;
+      const saved = new Set<string>();
+      for (const id of known) {
+        if ((await this.#store.signIns(id)).length > 0) saved.add(id);
+      }
+      const current = (await this.account(token))?.id;
       // A key doesn't open an account that has a sign-in, or it would be a second one.
-      const open = known.filter((id) => !isSaved(id));
+      const open = known.filter((id) => !saved.has(id));
       const target = current ?? open[0];
       const others = open.filter((id) => id !== target);
       if (target && move) {
-        for (const id of others) this.#store.moveAccount(id, target, this.#now());
+        for (const id of others) await this.#store.moveAccount(id, target, this.#now());
       }
       // The answer to an earlier try may have been lost.
-      const isMovedHere = (i: number) =>
-        target !== undefined && this.#store.movedByKeyHash(hash(keys[i] ?? '')) === target;
+      const movedHere = new Set<string>();
+      for (const key of keys) {
+        if (target && (await this.#store.movedByKeyHash(hash(key))) === target) movedHere.add(key);
+      }
       const indexes = (matches: (id: string | undefined) => boolean) =>
         all.flatMap((id, i) => (matches(id) && !isForScripts(i) ? [i] : []));
       return {
-        token: target && !current ? this.#open(token, target) : undefined,
+        token: target && !current ? await this.#open(token, target) : undefined,
         /** The account that this opened, if the browser had none. */
         opened: target && !current ? target : null,
         /** Which of the keys nobody knows. */
-        unknown: indexes((id) => id === undefined).filter((i) => !isMovedHere(i)),
+        unknown: indexes((id) => id === undefined).filter((i) => !movedHere.has(keys[i] ?? '')),
         /** Which ones lead to accounts that could be moved into this one. */
         others: move ? [] : indexes((id) => id !== undefined && others.includes(id)),
         /** Which ones belong to accounts that have a sign-in, so that is the way in. */
-        needsSignIn: indexes((id) => id !== undefined && id !== target && isSaved(id)),
+        needsSignIn: indexes((id) => id !== undefined && id !== target && saved.has(id)),
         forScripts: all.flatMap((_, i) => (isForScripts(i) ? [i] : [])),
       };
     });
   }
 
-  signOut(token: string | undefined, { everywhere = false } = {}): void {
-    const account = this.account(token);
-    if (account && this.#store.signIns(account.id).length === 0) {
-      const message = 'There is no way back into this account yet. Save it first, or delete it';
-      throw new ServiceError('conflict', message);
-    }
-    if (account && everywhere) this.#store.deleteSessions(account.id);
-    if (token) this.#store.deleteSession(hash(token));
+  async signOut(token: string | undefined, { everywhere = false } = {}): Promise<void> {
+    await this.#store.transaction(async () => {
+      const account = await this.account(token);
+      if (account && (await this.signIns(account)).length === 0) {
+        const message = 'There is no way back into this account yet. Save it first, or delete it';
+        throw new ServiceError('conflict', message);
+      }
+      if (account && everywhere) await this.#store.deleteSessions(account.id);
+      if (token) await this.#store.deleteSession(hash(token));
+    });
   }
 
   // Ways to sign in
 
-  signIns(account: Account): SignInMethod[] {
+  async signIns(account: Account): Promise<SignInMethod[]> {
     return this.#store.signIns(account.id);
   }
 
@@ -166,19 +176,22 @@ export class SignIn {
    * Before changes to a saved account that can't be undone, or that would let someone else in later.
    * Having the session isn't enough for those.
    */
-  checkConfirmed(token: string | undefined): void {
-    if (this.signIns(this.#need(token)).length === 0) return;
-    const signedInAt = this.#store.session(hash(token ?? ''), this.#now())?.signedInAt ?? 0;
+  async checkConfirmed(token: string | undefined): Promise<void> {
+    if ((await this.signIns(await this.#need(token))).length === 0) return;
+    const signedInAt = (await this.#store.session(hash(token ?? ''), this.#now()))?.signedInAt ?? 0;
     if (signedInAt >= this.#now() - CONFIRMED_MS) return;
     throw new ServiceError('confirm_first', 'Sign in again first, to show that it is you');
   }
 
   /** Also ends the sessions in other browsers, since a lost device may be the reason. */
-  remove(token: string | undefined, { provider, id }: { provider: string; id: string }): void {
-    this.#store.transaction(() => {
-      this.checkConfirmed(token);
-      const account = this.#need(token);
-      const signIns = this.signIns(account);
+  async remove(
+    token: string | undefined,
+    { provider, id }: { provider: string; id: string },
+  ): Promise<void> {
+    await this.#store.transaction(async () => {
+      await this.checkConfirmed(token);
+      const account = await this.#need(token);
+      const signIns = await this.signIns(account);
       if (!signIns.some((signIn) => signIn.provider === provider && signIn.id === id)) {
         throw new ServiceError('not_found', 'There is no such way to sign in');
       }
@@ -186,14 +199,14 @@ export class SignIn {
         const message = 'This is the only way into your account. Add another one first';
         throw new ServiceError('conflict', message);
       }
-      this.#store.removeSignIn(account.id, { provider, id });
-      this.#store.deleteSessions(account.id, { except: hash(token ?? '') });
+      await this.#store.removeSignIn(account.id, { provider, id });
+      await this.#store.deleteSessions(account.id, { except: hash(token ?? '') });
     });
   }
 
   async startPasskey(token: string | undefined) {
-    this.checkConfirmed(token);
-    const account = this.#need(token);
+    await this.checkConfirmed(token);
+    const account = await this.#need(token);
     const today = new Date(this.#now()).toISOString().slice(0, 10);
     const options = await generateRegistrationOptions({
       rpName: 'Trackmelt',
@@ -201,19 +214,19 @@ export class SignIn {
       // Tells several accounts apart in the browser's list. We don't know who it is.
       userName: `My videos, ${today}`,
       userID: new Uint8Array(Buffer.from(account.id)),
-      excludeCredentials: this.signIns(account)
+      excludeCredentials: (await this.signIns(account))
         .filter(({ provider }) => provider === 'passkey')
         .map(({ id }) => ({ id })),
       authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
       supportedAlgorithmIDs: ALGORITHMS,
     });
     const { challenge } = options;
-    this.#expect(token, { type: 'save', accountId: account.id, challenge });
+    await this.#expect(token, { type: 'save', accountId: account.id, challenge });
     return options;
   }
 
   async addPasskey(token: string | undefined, response: RegistrationResponseJSON): Promise<string> {
-    const { accountId, challenge } = this.#answer(token, 'save');
+    const { accountId, challenge } = await this.#answer(token, 'save');
     const { registrationInfo } = await verifyRegistrationResponse({
       response,
       expectedChallenge: challenge,
@@ -224,13 +237,13 @@ export class SignIn {
     if (!registrationInfo) return this.#failed('not verified');
     const { id, publicKey, counter } = registrationInfo.credential;
     const transports = response.response.transports ?? [];
-    return this.#store.transaction(() => {
+    return this.#store.transaction(async () => {
       // Something else may have happened to the account while this was checked.
-      if (this.#need(token).id !== accountId) this.#failed('another account');
-      this.checkConfirmed(token);
-      this.#endOthersOnFirstSave(accountId);
+      if ((await this.#need(token)).id !== accountId) this.#failed('another account');
+      await this.checkConfirmed(token);
+      await this.#endOthersOnFirstSave(accountId);
       const passkey = { id, accountId, publicKey, counter, transports };
-      if (!this.#store.addPasskey(passkey, this.#now())) {
+      if (!(await this.#store.addPasskey(passkey, this.#now()))) {
         throw new ServiceError('conflict', 'This passkey is in use already');
       }
       // Whoever knew the token from before doesn't get into the saved account.
@@ -244,14 +257,14 @@ export class SignIn {
       rpID: this.#rpId,
       userVerification: 'required',
     });
-    const visitor = this.#visitor(token);
-    this.#expect(visitor ?? token, { type: 'sign-in', challenge: options.challenge });
+    const visitor = await this.#visitor(token);
+    await this.#expect(visitor ?? token, { type: 'sign-in', challenge: options.challenge });
     return { options, token: visitor };
   }
 
   async signIn(token: string | undefined, response: AuthenticationResponseJSON): Promise<string> {
-    const { challenge } = this.#answer(token, 'sign-in');
-    const passkey = this.#store.passkey(response.id);
+    const { challenge } = await this.#answer(token, 'sign-in');
+    const passkey = await this.#store.passkey(response.id);
     if (!passkey) {
       const message = 'We do not know this passkey. Its account may have been deleted';
       throw new ServiceError('sign_in_failed', message);
@@ -267,9 +280,9 @@ export class SignIn {
       credential: { id: passkey.id, publicKey, counter, transports },
     }).catch((error: unknown) => this.#failed(error));
     if (!verified) this.#failed('not verified');
-    return this.#store.transaction(() => {
-      this.#checkStillOpen(token);
-      if (!this.#store.countPasskey(passkey.id, authenticationInfo.newCounter)) {
+    return this.#store.transaction(async () => {
+      await this.#checkStillOpen(token);
+      if (!(await this.#store.countPasskey(passkey.id, authenticationInfo.newCounter))) {
         this.#failed('the passkey was removed');
       }
       return this.#enter(token, accountId);
@@ -278,14 +291,14 @@ export class SignIn {
 
   /** With `link`, a saved account gets another way in. Otherwise only an account without any does. */
   async startGoogle(token: string | undefined, { link = false } = {}) {
-    if (link) this.checkConfirmed(token);
+    if (link) await this.checkConfirmed(token);
     const request = { state: random(), nonce: random(), verifier: random() };
     const url = await this.#google()
       .signInUrl(request)
       .catch((error: unknown) => this.#failed(error));
-    const visitor = this.#visitor(token);
-    const accountId = this.account(token)?.id ?? null;
-    this.#expect(visitor ?? token, { type: 'provider', accountId, link, ...request });
+    const visitor = await this.#visitor(token);
+    const accountId = (await this.account(token))?.id ?? null;
+    await this.#expect(visitor ?? token, { type: 'provider', accountId, link, ...request });
     return { url, token: visitor };
   }
 
@@ -300,18 +313,18 @@ export class SignIn {
   ): Promise<string> {
     const google = this.#google();
     // Other sites can send people here too. That must not use up what has been started.
-    const expected = this.#answer(token, 'provider', (started) => started.state === state);
+    const expected = await this.#answer(token, 'provider', (started) => started.state === state);
     if (!code) return this.#failed('no code');
     const subject = await google
       .subject(code, expected)
       .catch((error: unknown) => this.#failed(error));
-    return this.#store.transaction(() => {
-      this.#checkStillOpen(token);
-      const owner = this.#store.identityOwner(google.name, subject);
-      const current = this.account(token);
+    return this.#store.transaction(async () => {
+      await this.#checkStillOpen(token);
+      const owner = await this.#store.identityOwner(google.name, subject);
+      const current = await this.account(token);
       // Another tab may have signed in while we asked Google.
       if ((current?.id ?? null) !== expected.accountId) this.#failed('another account');
-      const signIns = current ? this.signIns(current) : [];
+      const signIns = current ? await this.signIns(current) : [];
       if (owner) {
         if (signIns.length > 0 && owner !== current?.id) {
           const message = 'This Google account belongs to another account here';
@@ -326,53 +339,54 @@ export class SignIn {
         if (!expected.link) {
           throw new ServiceError('conflict', 'This Google account is not connected to yours');
         }
-        this.checkConfirmed(token);
+        await this.checkConfirmed(token);
       }
-      const id = current?.id ?? this.#service.createWebAccount(ip).id;
-      this.#endOthersOnFirstSave(id);
-      this.#store.addIdentity(google.name, subject, id, this.#now());
+      const id = current?.id ?? (await this.#service.createWebAccount(ip)).id;
+      await this.#endOthersOnFirstSave(id);
+      await this.#store.addIdentity(google.name, subject, id, this.#now());
       return this.#open(token, id, { signedIn: true });
     });
   }
 
   // The API key, for scripts and agents
 
-  hasKey(account: Account): boolean {
+  async hasKey(account: Account): Promise<boolean> {
     return this.#store.hasKey(account.id);
   }
 
-  createKey(token: string | undefined, { replace = false } = {}): string {
-    return this.#store.transaction(() => {
-      const account = this.#need(token);
-      if (this.hasKey(account) && !replace) {
+  async createKey(token: string | undefined, { replace = false } = {}): Promise<string> {
+    return this.#store.transaction(async () => {
+      const account = await this.#need(token);
+      if ((await this.hasKey(account)) && !replace) {
         throw new ServiceError('conflict', 'There is a key already. Revoke that one first');
       }
-      this.checkConfirmed(token);
-      if (replace) this.revokeKey(token);
+      await this.checkConfirmed(token);
+      if (replace) await this.revokeKey(token);
       const { apiKey, keyHash } = newApiKey(this.keysOpenAccounts ? undefined : SCRIPT_KEY);
-      this.#store.setKey(account.id, keyHash);
+      await this.#store.setKey(account.id, keyHash);
       return apiKey;
     });
   }
 
   /** A key opens accounts without a sign-in, so what it opened ends too. */
-  revokeKey(token: string | undefined): void {
-    this.#store.transaction(() => {
-      const account = this.#need(token);
-      this.#store.setKey(account.id, null);
-      if (this.signIns(account).length === 0) {
-        this.#store.deleteSessions(account.id, { except: hash(token ?? '') });
+  async revokeKey(token: string | undefined): Promise<void> {
+    await this.#store.transaction(async () => {
+      const account = await this.#need(token);
+      await this.#store.setKey(account.id, null);
+      if ((await this.signIns(account)).length === 0) {
+        await this.#store.deleteSessions(account.id, { except: hash(token ?? '') });
       }
     });
   }
 
   /** From here on only the sign-in counts, not who had the key or the cookie before. */
-  #endOthersOnFirstSave(accountId: string): void {
-    if (this.#store.signIns(accountId).length === 0) this.#store.deleteSessions(accountId);
+  async #endOthersOnFirstSave(accountId: string): Promise<void> {
+    if ((await this.#store.signIns(accountId)).length > 0) return;
+    await this.#store.deleteSessions(accountId);
   }
 
-  #need(token: string | undefined): Account {
-    const account = this.account(token);
+  async #need(token: string | undefined): Promise<Account> {
+    const account = await this.account(token);
     if (!account) throw new ServiceError('unauthorized', 'You are not signed in');
     return account;
   }
@@ -392,47 +406,50 @@ export class SignIn {
    * Another tab may have got a new session while an answer was checked. The one from here would
    * replace it in the browser, and that can be the only way into an account.
    */
-  #checkStillOpen(token: string | undefined): void {
-    if (!this.#store.session(hash(token ?? ''), this.#now())) this.#failed('another session');
+  async #checkStillOpen(token: string | undefined): Promise<void> {
+    const session = await this.#store.session(hash(token ?? ''), this.#now());
+    if (!session) this.#failed('another session');
   }
 
   /** After someone has proved whose account it is. What this browser has so far comes along. */
-  #enter(token: string | undefined, accountId: string): string {
-    if (this.#store.isClosed(accountId)) this.#failed('the account is closed');
-    const current = this.account(token);
-    if (current && current.id !== accountId && this.signIns(current).length === 0) {
-      this.#store.moveAccount(current.id, accountId, this.#now());
+  async #enter(token: string | undefined, accountId: string): Promise<string> {
+    if (await this.#store.isClosed(accountId)) this.#failed('the account is closed');
+    const current = await this.account(token);
+    if (current && current.id !== accountId && (await this.signIns(current)).length === 0) {
+      await this.#store.moveAccount(current.id, accountId, this.#now());
     }
     return this.#open(token, accountId, { signedIn: true });
   }
 
-  #open(
+  async #open(
     before: string | undefined,
     accountId: string | null,
     { expiresAt = this.#now() + SESSION_MS, signedIn = false } = {},
-  ): string {
-    if (before) this.#store.deleteSession(hash(before));
+  ): Promise<string> {
+    if (before) await this.#store.deleteSession(hash(before));
     const token = random();
-    this.#store.addSession(hash(token), {
+    await this.#store.addSession(hash(token), {
       ...{ accountId, expiresAt },
       signedInAt: signedIn ? this.#now() : null,
     });
     return token;
   }
 
-  #visitor(token: string | undefined): string | undefined {
+  async #visitor(token: string | undefined): Promise<string | undefined> {
     const now = this.#now();
-    if (token && this.#store.session(hash(token), now)?.accountId) return undefined;
-    return this.#open(token, null, { expiresAt: now + CHALLENGE_MS });
+    return this.#store.transaction(async () => {
+      if (token && (await this.#store.session(hash(token), now))?.accountId) return undefined;
+      return this.#open(token, null, { expiresAt: now + CHALLENGE_MS });
+    });
   }
 
-  #expect(token: string | undefined, challenge: Challenge): void {
+  async #expect(token: string | undefined, challenge: Challenge): Promise<void> {
     const expiresAt = this.#now() + CHALLENGE_MS;
-    this.#store.setChallenge(hash(token ?? ''), JSON.stringify(challenge), expiresAt);
+    await this.#store.setChallenge(hash(token ?? ''), JSON.stringify(challenge), expiresAt);
   }
 
   /** Whatever the answer turns out to be, there is no second one. */
-  #answer<T extends Challenge['type']>(
+  async #answer<T extends Challenge['type']>(
     token: string | undefined,
     type: T,
     matches: (started: Challenge & { type: T }) => boolean = () => true,
@@ -441,7 +458,7 @@ export class SignIn {
       const started: Challenge = JSON.parse(text);
       return started.type === type && matches(started as Challenge & { type: T });
     };
-    const text = this.#store.takeChallenge(hash(token ?? ''), this.#now(), isWanted);
+    const text = await this.#store.takeChallenge(hash(token ?? ''), this.#now(), isWanted);
     if (text === undefined) {
       throw new ServiceError('sign_in_failed', 'That took too long. Please try again');
     }

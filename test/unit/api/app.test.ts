@@ -19,7 +19,7 @@ beforeEach(async () => {
   key = '';
   key = (await call('POST', '/v1/accounts')).body.apiKey;
 });
-afterEach(() => h.close());
+afterEach(async () => h.close());
 
 function start(limits: Partial<DownloadLimits> = {}) {
   const payments = new FakePayments('http://x');
@@ -31,19 +31,19 @@ function start(limits: Partial<DownloadLimits> = {}) {
     log: (message) => logged.push(message),
     downloads: new Downloads(limits, () => h.clock.now),
   });
-  const isKnown = (key: string) => h.store.isFileKnown(key);
+  const isKnown = async (key: string) => h.store.isFileKnown(key);
   app.route(
     '/',
     fileRoutes(h.storage, {
       isKnown,
-      ownerOf: (key) => h.store.ownerOf(key),
+      ownerOf: async (key) => h.store.ownerOf(key),
       now: () => h.clock.now,
       samples: join(h.dir, 'samples'),
     }),
   );
   app.route(
     '/',
-    payments.routes((purchase) => h.service.addPurchase(purchase)),
+    payments.routes(async (purchase) => h.service.addPurchase(purchase)),
   );
   app.route('/', presetFileRoutes(h.catalog, { thumbnails: h.dir, pack: h.dir }));
 }
@@ -285,7 +285,7 @@ describe('API', () => {
   it('does not keep a file whose upload has been deleted, before or while it arrives', async () => {
     const send = async (deleted: 'before' | 'during') => {
       const { id, url } = (await call('POST', '/v1/uploads')).body;
-      const remove = () => call('DELETE', `/v1/uploads/${id}`);
+      const remove = async () => call('DELETE', `/v1/uploads/${id}`);
       if (deleted === 'before') await remove();
       const body = new ReadableStream({
         async pull(controller) {

@@ -246,7 +246,7 @@ database, going back to the old code means restoring a backup from before it. Fi
 version is usually better.
 
 A copy that is still running keeps working while a newer one updates the database, as long as
-migrations only add things. `MIGRATIONS` in `src/service/store.ts` has the rules.
+migrations only add things. `src/service/migrations.ts` has the rules.
 
 The version that adds signing in is an exception. Stop the old copy first, and wait until it has exited, since
 it may still be finishing a video. An old copy doesn't know that
