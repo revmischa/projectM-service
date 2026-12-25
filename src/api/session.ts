@@ -161,9 +161,9 @@ export function addSessionRoutes(
     if (token) cookie.set(c, token);
   };
   /** The token, for a permanent change. */
-  const forChange = (c: Context) => {
+  const forChange = async (c: Context) => {
     const token = cookie.get(c);
-    checkShown(c, signIn.account(token));
+    checkShown(c, await signIn.account(token));
     return token;
   };
   const countTry = requestLimit(SIGN_INS_PER_MINUTE);
@@ -183,36 +183,37 @@ export function addSessionRoutes(
   }
   app.use('/v1/session/google', limitTries);
 
-  app.openapi(routes.get, (c) => {
+  app.openapi(routes.get, async (c) => {
     const token = cookie.get(c);
-    if (token && signIn.renew(token)) cookie.set(c, token);
-    const view = toSessionView(service, signIn, signIn.account(token));
+    if (token && (await signIn.renew(token))) cookie.set(c, token);
+    const view = await toSessionView(service, signIn, await signIn.account(token));
     const { buyer } = c.req.valid('query');
-    return c.json(buyer ? { ...view, isBuyer: signIn.hasAccount(token, buyer) } : view, 200);
+    return c.json(buyer ? { ...view, isBuyer: await signIn.hasAccount(token, buyer) } : view, 200);
   });
-  app.openapi(routes.start, (c) => {
-    remember(c, signIn.start(cookie.get(c), clientIp(c)));
+  app.openapi(routes.start, async (c) => {
+    remember(c, await signIn.start(cookie.get(c), clientIp(c)));
     return c.body(null, 204);
   });
-  app.openapi(routes.signOut, (c) => {
+  app.openapi(routes.signOut, async (c) => {
     const everywhere = c.req.valid('query').everywhere === 'true';
-    signIn.signOut(cookie.get(c), { everywhere });
+    await signIn.signOut(cookie.get(c), { everywhere });
     cookie.remove(c);
     return c.body(null, 204);
   });
-  app.openapi(routes.exchange, (c) => {
+  app.openapi(routes.exchange, async (c) => {
     const { keys, move } = c.req.valid('json');
     // What moves has to end up in the account that the page shows, or in a new session if it has none.
-    if (move && shownAccount(c) !== (signIn.account(cookie.get(c))?.id ?? '')) refuseOther();
-    const { token, ...result } = signIn.exchangeKeys(cookie.get(c), keys, { move });
+    const current = move ? await signIn.account(cookie.get(c)) : undefined;
+    if (move && shownAccount(c) !== (current?.id ?? '')) refuseOther();
+    const { token, ...result } = await signIn.exchangeKeys(cookie.get(c), keys, { move });
     remember(c, token);
     return c.json(result, 200);
   });
   app.openapi(routes.startPasskey, async (c) =>
-    c.json({ ...(await signIn.startPasskey(forChange(c))) }, 200),
+    c.json({ ...(await signIn.startPasskey(await forChange(c))) }, 200),
   );
   app.openapi(routes.addPasskey, async (c) => {
-    cookie.set(c, await signIn.addPasskey(forChange(c), c.req.valid('json')));
+    cookie.set(c, await signIn.addPasskey(await forChange(c), c.req.valid('json')));
     return c.body(null, 204);
   });
   app.openapi(routes.startSignIn, async (c) => {
@@ -226,7 +227,7 @@ export function addSessionRoutes(
   });
   app.openapi(routes.startGoogle, async (c) => {
     const link = c.req.valid('query').link === 'true';
-    const { url, token } = await signIn.startGoogle(link ? forChange(c) : cookie.get(c), {
+    const { url, token } = await signIn.startGoogle(link ? await forChange(c) : cookie.get(c), {
       link,
     });
     remember(c, token);
@@ -242,16 +243,16 @@ export function addSessionRoutes(
       return c.redirect(`/?problem=${error.code}`, 302);
     }
   });
-  app.openapi(routes.removeSignIn, (c) => {
-    signIn.remove(forChange(c), c.req.valid('param'));
+  app.openapi(routes.removeSignIn, async (c) => {
+    await signIn.remove(await forChange(c), c.req.valid('param'));
     return c.body(null, 204);
   });
-  app.openapi(routes.createKey, (c) => {
+  app.openapi(routes.createKey, async (c) => {
     const replace = c.req.valid('query').replace === 'true';
-    return c.json({ apiKey: signIn.createKey(forChange(c), { replace }) }, 201);
+    return c.json({ apiKey: await signIn.createKey(await forChange(c), { replace }) }, 201);
   });
-  app.openapi(routes.revokeKey, (c) => {
-    signIn.revokeKey(forChange(c));
+  app.openapi(routes.revokeKey, async (c) => {
+    await signIn.revokeKey(await forChange(c));
     return c.body(null, 204);
   });
 }

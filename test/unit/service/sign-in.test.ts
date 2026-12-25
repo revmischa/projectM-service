@@ -25,13 +25,13 @@ afterEach(async () => {
 function browser() {
   const it = {
     token: undefined as string | undefined,
-    account(): Account {
-      const account = h.signIn.account(it.token);
+    async account(): Promise<Account> {
+      const account = await h.signIn.account(it.token);
       if (!account) throw new Error('No account');
       return account;
     },
-    start: () => {
-      it.token = h.signIn.start(it.token, IP) ?? it.token;
+    start: async () => {
+      it.token = (await h.signIn.start(it.token, IP)) ?? it.token;
       return it.account();
     },
     save: async (device = authenticator(ORIGIN)) => {
@@ -45,9 +45,9 @@ function browser() {
       it.token = await h.signIn.signIn(it.token, device.get(options));
     },
     google: async (change: { state?: string } = {}) => {
-      const account = h.signIn.account(it.token);
+      const account = await h.signIn.account(it.token);
       // The page asks for this when it says "Connect Google".
-      const link = account !== undefined && h.signIn.signIns(account).length > 0;
+      const link = account !== undefined && (await h.signIn.signIns(account)).length > 0;
       const { url, token } = await h.signIn.startGoogle(it.token, { link });
       it.token = token ?? it.token;
       const answer = await fetch(url, { redirect: 'manual' });
@@ -60,13 +60,16 @@ function browser() {
 }
 
 let payments = 0;
-function buy({ id: accountId }: Account, payment = `pi_${++payments}`) {
+async function buy({ id: accountId }: Account, payment = `pi_${++payments}`) {
   const purchase = { accountId, credits: 5, amount: 500, reference: `buy:${payment}`, payment };
-  h.service.addPurchase(purchase);
+  await h.service.addPurchase(purchase);
   return payment;
 }
 let events = 0;
-const refund = (payment: string, { amount = 500, failed = false, refund = `re_${payment}` } = {}) =>
+const refund = async (
+  payment: string,
+  { amount = 500, failed = false, refund = `re_${payment}` } = {},
+) =>
   h.service.handlePayment({
     ...{ type: 'refund', id: `evt_${++events}`, refund, payment, amount, failed },
   });
@@ -75,7 +78,7 @@ const render = async (account: Account, spec = PAID_SPEC, idempotencyKey?: strin
     { account, ip: IP, idempotencyKey },
     { uploadId: await h.upload(account), spec, selection: { mode: 'random', filter: {} } },
   );
-const credits = (account: Account) => h.store.account(account.id)?.credits;
+const credits = async (account: Account) => (await h.store.account(account.id))?.credits;
 const failed = { code: 'sign_in_failed' };
 const unconfirmed = { code: 'confirm_first' };
 const google = { provider: 'google', id: 'google' };
@@ -83,35 +86,35 @@ const passkey = ({ id }: { id: string }) => ({ provider: 'passkey', id });
 const LATER = 11 * 60 * 1000;
 
 describe('sessions', () => {
-  it('belong to one browser, and last until they are not used for a long time', () => {
+  it('belong to one browser, and last until they are not used for a long time', async () => {
     const one = browser();
-    const account = one.start();
-    expect(h.signIn.start(one.token, IP)).toBeUndefined();
-    expect(browser().start().id).not.toBe(account.id);
-    expect(h.signIn.renew(one.token ?? '')).toBe(false);
+    const account = await one.start();
+    expect(await h.signIn.start(one.token, IP)).toBeUndefined();
+    expect((await browser().start()).id).not.toBe(account.id);
+    expect(await h.signIn.renew(one.token ?? '')).toBe(false);
     h.clock.now += 100 * DAY;
-    expect(h.signIn.renew(one.token ?? '')).toBe(true);
+    expect(await h.signIn.renew(one.token ?? '')).toBe(true);
     h.clock.now += 100 * DAY;
-    expect(one.account().id).toBe(account.id);
+    expect((await one.account()).id).toBe(account.id);
     h.clock.now += 81 * DAY;
-    expect(h.signIn.account(one.token)).toBeUndefined();
-    expect(h.signIn.renew(one.token ?? '')).toBe(false);
+    expect(await h.signIn.account(one.token)).toBeUndefined();
+    expect(await h.signIn.renew(one.token ?? '')).toBe(false);
   });
 
   it('are not ended when nothing else leads to the account', async () => {
     const one = browser();
-    one.start();
-    expect(() => h.signIn.signOut(one.token)).toThrow('no way back');
+    await one.start();
+    await expect(h.signIn.signOut(one.token)).rejects.toThrow('no way back');
     await one.save();
-    h.signIn.signOut(one.token);
-    expect(h.signIn.account(one.token)).toBeUndefined();
-    h.signIn.signOut(undefined);
+    await h.signIn.signOut(one.token);
+    expect(await h.signIn.account(one.token)).toBeUndefined();
+    await h.signIn.signOut(undefined);
   });
 
   it('get a new token whenever a way to sign in is used or added', async () => {
     const one = browser();
-    one.start();
-    const { id } = one.account();
+    await one.start();
+    const { id } = await one.account();
     const planted = [one.token];
     const device = await one.save();
     planted.push(one.token);
@@ -121,25 +124,25 @@ describe('sessions', () => {
     planted.push(one.token);
     await one.signIn(device);
     expect(new Set([...planted, one.token]).size).toBe(5);
-    for (const token of planted) expect(h.signIn.account(token)).toBeUndefined();
-    expect(one.account().id).toBe(id);
+    for (const token of planted) expect(await h.signIn.account(token)).toBeUndefined();
+    expect((await one.account()).id).toBe(id);
   });
 
   it('can be ended everywhere at once', async () => {
     const [one, two, stranger] = [browser(), browser(), browser()];
-    one.start();
-    stranger.start();
-    expect(() => h.signIn.signOut(one.token, { everywhere: true })).toThrow('no way back');
+    await one.start();
+    await stranger.start();
+    await expect(h.signIn.signOut(one.token, { everywhere: true })).rejects.toThrow('no way back');
     await two.signIn(await one.save());
-    h.signIn.signOut(one.token, { everywhere: true });
-    for (const { token } of [one, two]) expect(h.signIn.account(token)).toBeUndefined();
-    expect(stranger.account()).toBeDefined();
-    h.signIn.signOut(undefined, { everywhere: true });
+    await h.signIn.signOut(one.token, { everywhere: true });
+    for (const { token } of [one, two]) expect(await h.signIn.account(token)).toBeUndefined();
+    expect(await stranger.account()).toBeDefined();
+    await h.signIn.signOut(undefined, { everywhere: true });
   });
 
-  it('are stored without what is in the cookie', () => {
+  it('are stored without what is in the cookie', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     const db = new DatabaseSync(join(h.dir, 'db.sqlite'), { readOnly: true });
     const rows = db.prepare('SELECT * FROM sessions').all();
     db.close();
@@ -150,33 +153,35 @@ describe('sessions', () => {
   it('are cleaned up when they have expired', async () => {
     const { token } = await h.signIn.startSignIn(undefined);
     const one = browser();
-    one.start();
+    await one.start();
     h.clock.now += DAY;
     await h.service.cleanUp();
     h.clock.now -= DAY;
     const answer = authenticator(ORIGIN).get({ challenge: 'x' });
     await expect(h.signIn.signIn(token, answer)).rejects.toThrow('took too long');
-    expect(one.account()).toBeDefined();
+    expect(await one.account()).toBeDefined();
   });
 });
 
 describe('passkeys', () => {
   it('lead back to the account', async () => {
     const one = browser();
-    const { id } = one.start();
+    const { id } = await one.start();
     const device = await one.save();
-    expect(h.signIn.signIns(one.account())).toMatchObject([{ id: device.id, provider: 'passkey' }]);
+    expect(await h.signIn.signIns(await one.account())).toMatchObject([
+      { id: device.id, provider: 'passkey' },
+    ]);
     const two = browser();
     await two.signIn(device);
-    expect(two.account().id).toBe(id);
-    expect(h.store.passkey(device.id)?.counter).toBe(device.counter);
+    expect((await two.account()).id).toBe(id);
+    expect((await h.store.passkey(device.id))?.counter).toBe(device.counter);
     // The first one stays signed in.
-    expect(one.account().id).toBe(id);
+    expect((await one.account()).id).toBe(id);
   });
 
   it('refuse an answer that was used before, is late, or belongs to another browser', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     const device = await one.save();
     const two = browser();
     const { options, token } = await h.signIn.startSignIn(undefined);
@@ -200,7 +205,7 @@ describe('passkeys', () => {
 
   it('refuse another site, another key and another account', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     const wrong = authenticator('http://localhost:19701');
     await expect(one.save(wrong)).rejects.toMatchObject(failed);
     const device = await one.save();
@@ -213,7 +218,7 @@ describe('passkeys', () => {
     device.rpId = 'localhost';
 
     const two = browser();
-    two.start();
+    await two.start();
     const stranger = await two.save();
     const own = { id: stranger.id, user: stranger.user };
     Object.assign(stranger, { id: device.id, user: device.user });
@@ -226,78 +231,78 @@ describe('passkeys', () => {
 
   it('are only added to the account they were asked for', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     const device = await one.save();
     const two = browser();
-    two.start();
+    await two.start();
     const next = authenticator(ORIGIN);
     const answer = next.create(await h.signIn.startPasskey(two.token));
     const adding = h.signIn.addPasskey(two.token, answer);
-    h.store.closeAccount(two.account().id, h.clock.now);
+    await h.store.closeAccount((await two.account()).id, h.clock.now);
     await expect(adding).rejects.toMatchObject({ code: 'unauthorized' });
     await expect(h.signIn.startPasskey(undefined)).rejects.toMatchObject({ code: 'unauthorized' });
-    expect(h.store.passkey(next.id)).toBeUndefined();
-    expect(h.store.passkey(device.id)).toBeDefined();
+    expect(await h.store.passkey(next.id)).toBeUndefined();
+    expect(await h.store.passkey(device.id)).toBeDefined();
   });
 
   it('can be removed as long as another way in is left', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     const first = await one.save();
     const second = await one.save();
     const lost = browser();
     await lost.signIn(second);
-    expect(() => h.signIn.remove(one.token, { provider: 'passkey', id: 'nothing' })).toThrow(
+    await expect(
+      h.signIn.remove(one.token, { provider: 'passkey', id: 'nothing' }),
+    ).rejects.toThrow('no such way');
+    await expect(h.signIn.remove(one.token, { provider: 'google', id: second.id })).rejects.toThrow(
       'no such way',
     );
-    expect(() => h.signIn.remove(one.token, { provider: 'google', id: second.id })).toThrow(
-      'no such way',
-    );
-    h.signIn.remove(one.token, passkey(second));
-    expect(h.signIn.account(lost.token)).toBeUndefined();
+    await h.signIn.remove(one.token, passkey(second));
+    expect(await h.signIn.account(lost.token)).toBeUndefined();
     await expect(lost.signIn(second)).rejects.toMatchObject(failed);
-    expect(() => h.signIn.remove(one.token, passkey(first))).toThrow('only way');
+    await expect(h.signIn.remove(one.token, passkey(first))).rejects.toThrow('only way');
     await one.google();
-    h.signIn.remove(one.token, passkey(first));
-    expect(h.signIn.signIns(one.account())).toMatchObject([{ id: 'google' }]);
-    expect(() => h.signIn.remove(one.token, google)).toThrow('only way');
+    await h.signIn.remove(one.token, passkey(first));
+    expect(await h.signIn.signIns(await one.account())).toMatchObject([{ id: 'google' }]);
+    await expect(h.signIn.remove(one.token, google)).rejects.toThrow('only way');
   });
 });
 
 describe('the first way to sign in', () => {
   it.each(['passkey', 'google'] as const)('ends every session from before: %s', async (way) => {
-    const { apiKey } = h.service.createAccount(IP);
+    const { apiKey } = await h.service.createAccount(IP);
     const [owner, other] = [browser(), browser()];
     for (const one of [owner, other]) {
-      one.token = h.signIn.exchangeKeys(undefined, [apiKey]).token;
+      one.token = (await h.signIn.exchangeKeys(undefined, [apiKey])).token;
     }
     const started = await h.signIn.startPasskey(other.token);
-    expect(other.account().id).toBe(owner.account().id);
-    await (way === 'passkey' ? owner.save() : owner.google());
-    expect(h.signIn.account(other.token)).toBeUndefined();
+    expect((await other.account()).id).toBe((await owner.account()).id);
+    await (way === 'passkey' ? await owner.save() : await owner.google());
+    expect(await h.signIn.account(other.token)).toBeUndefined();
     const late = h.signIn.addPasskey(other.token, authenticator(ORIGIN).create(started));
     await expect(late).rejects.toMatchObject(failed);
-    expect(h.signIn.signIns(owner.account())).toHaveLength(1);
+    expect(await h.signIn.signIns(await owner.account())).toHaveLength(1);
 
     // The next one leaves them alone.
     const second = browser();
     const device = await owner.save();
     await second.signIn(device);
     await owner.save();
-    expect(second.account().id).toBe(owner.account().id);
+    expect((await second.account()).id).toBe((await owner.account()).id);
   });
 });
 
 describe('a saved account', () => {
   it('needs a recent sign-in for what can not be undone', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     const device = await one.save();
     const second = await one.save();
     await h.signIn.startPasskey(one.token);
     const late = authenticator(ORIGIN).create(await h.signIn.startPasskey(one.token));
     h.clock.now += LATER;
-    const account = one.account();
+    const account = await one.account();
     await expect(h.signIn.startPasskey(one.token)).rejects.toMatchObject(unconfirmed);
     await expect(h.signIn.startGoogle(one.token, { link: true })).rejects.toMatchObject(
       unconfirmed,
@@ -307,14 +312,14 @@ describe('a saved account', () => {
       () => h.signIn.createKey(one.token),
       () => h.signIn.checkConfirmed(one.token),
     ];
-    for (const change of refused) expect(change).toThrow('Sign in again first');
-    h.signIn.renew(one.token ?? '');
-    expect(refused[2]).toThrow('Sign in again first');
+    for (const change of refused) await expect(change()).rejects.toThrow('Sign in again first');
+    await h.signIn.renew(one.token ?? '');
+    await expect(refused[2]?.()).rejects.toThrow('Sign in again first');
     await expect(h.signIn.addPasskey(one.token, late)).rejects.toMatchObject(failed);
-    expect(h.signIn.signIns(account)).toHaveLength(2);
+    expect(await h.signIn.signIns(account)).toHaveLength(2);
 
     await one.signIn(device);
-    for (const change of refused) expect(change).not.toThrow();
+    for (const change of refused) await change();
     await one.google();
     h.clock.now += LATER;
     // Google can be used to confirm, too.
@@ -322,12 +327,12 @@ describe('a saved account', () => {
     const back = new URL((await fetch(url, { redirect: 'manual' })).headers.get('location') ?? '');
     const query = Object.fromEntries(back.searchParams);
     one.token = await h.signIn.finishGoogle(one.token, query, IP);
-    expect(() => h.signIn.checkConfirmed(one.token)).not.toThrow();
+    await h.signIn.checkConfirmed(one.token);
   });
 
   it('checks that again when an answer arrives', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     await one.save();
     h.clock.now += 6 * 60 * 1000;
     const answer = authenticator(ORIGIN).create(await h.signIn.startPasskey(one.token));
@@ -335,7 +340,7 @@ describe('a saved account', () => {
     await expect(h.signIn.addPasskey(one.token, answer)).rejects.toMatchObject(unconfirmed);
 
     const two = browser();
-    two.start();
+    await two.start();
     await two.save();
     h.clock.now += 6 * 60 * 1000;
     const { url } = await h.signIn.startGoogle(two.token, { link: true });
@@ -343,52 +348,52 @@ describe('a saved account', () => {
     h.clock.now += 6 * 60 * 1000;
     const query = Object.fromEntries(back.searchParams);
     await expect(h.signIn.finishGoogle(two.token, query, IP)).rejects.toMatchObject(unconfirmed);
-    expect(h.signIn.signIns(two.account())).toHaveLength(1);
+    expect(await h.signIn.signIns(await two.account())).toHaveLength(1);
   });
 
   it('is only connected to Google when that was asked for', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     await one.save();
     const { url } = await h.signIn.startGoogle(one.token);
     const back = new URL((await fetch(url, { redirect: 'manual' })).headers.get('location') ?? '');
     const answer = h.signIn.finishGoogle(one.token, Object.fromEntries(back.searchParams), IP);
     await expect(answer).rejects.toThrow('not connected');
-    expect(h.signIn.signIns(one.account())).toHaveLength(1);
+    expect(await h.signIn.signIns(await one.account())).toHaveLength(1);
   });
 
   it('is not deleted with only a key', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     await one.save();
-    const account = h.service.authenticate(h.signIn.createKey(one.token));
+    const account = await h.service.authenticate(await h.signIn.createKey(one.token));
     await expect(h.service.deleteAccount(account)).rejects.toMatchObject({ code: 'website_only' });
-    expect(one.account().id).toBe(account.id);
+    expect((await one.account()).id).toBe(account.id);
   });
 });
 
 describe('an account without a sign-in', () => {
   it('needs no confirmation, however old the session is', async () => {
     const one = browser();
-    const account = one.start();
+    const account = await one.start();
     h.clock.now += 30 * DAY;
-    h.signIn.createKey(one.token);
-    h.signIn.revokeKey(one.token);
-    h.signIn.checkConfirmed(one.token);
+    await h.signIn.createKey(one.token);
+    await h.signIn.revokeKey(one.token);
+    await h.signIn.checkConfirmed(one.token);
     await one.save();
-    expect(h.signIn.signIns(account)).toHaveLength(1);
+    expect(await h.signIn.signIns(account)).toHaveLength(1);
   });
 
   it.each(['revoked', 'replaced'])('is closed to others when its key is %s', async (how) => {
-    const { apiKey } = h.service.createAccount(IP);
+    const { apiKey } = await h.service.createAccount(IP);
     const [owner, other] = [browser(), browser()];
     for (const one of [owner, other]) {
-      one.token = h.signIn.exchangeKeys(undefined, [apiKey]).token;
+      one.token = (await h.signIn.exchangeKeys(undefined, [apiKey])).token;
     }
-    if (how === 'revoked') h.signIn.revokeKey(owner.token);
-    else h.signIn.createKey(owner.token, { replace: true });
-    expect(h.signIn.account(other.token)).toBeUndefined();
-    expect(owner.account()).toBeDefined();
+    if (how === 'revoked') await h.signIn.revokeKey(owner.token);
+    else await h.signIn.createKey(owner.token, { replace: true });
+    expect(await h.signIn.account(other.token)).toBeUndefined();
+    expect(await owner.account()).toBeDefined();
   });
 });
 
@@ -397,9 +402,9 @@ describe('Google', () => {
     const { url, token } = await h.signIn.startGoogle(undefined);
     const back = new URL((await fetch(url, { redirect: 'manual' })).headers.get('location') ?? '');
     const answer = h.signIn.finishGoogle(token, Object.fromEntries(back.searchParams), IP);
-    const other = h.signIn.start(token, IP);
+    const other = await h.signIn.start(token, IP);
     await expect(answer).rejects.toMatchObject(failed);
-    expect(h.signIn.account(other)).toBeDefined();
+    expect(await h.signIn.account(other)).toBeDefined();
   });
 
   it('goes on after an answer that nobody asked for', async () => {
@@ -411,7 +416,7 @@ describe('Google', () => {
     const back = new URL((await fetch(url, { redirect: 'manual' })).headers.get('location') ?? '');
     const query = Object.fromEntries(back.searchParams);
     one.token = await h.signIn.finishGoogle(token, query, IP);
-    expect(one.account()).toBeDefined();
+    expect(await one.account()).toBeDefined();
     // The same goes for a passkey.
     const device = await one.save();
     const started = await h.signIn.startSignIn(undefined);
@@ -421,17 +426,17 @@ describe('Google', () => {
 
   it('saves an account, opens it again, and makes one for someone new', async () => {
     const one = browser();
-    const { id } = one.start();
+    const { id } = await one.start();
     await one.google();
-    expect(one.account().id).toBe(id);
+    expect((await one.account()).id).toBe(id);
     expect(provider.asked[0]).toMatchObject({ scope: 'openid', code_challenge_method: 'S256' });
     const two = browser();
     await two.google();
-    expect(two.account().id).toBe(id);
+    expect((await two.account()).id).toBe(id);
     provider.subject = 'someone else';
     const three = browser();
     await three.google();
-    expect(three.account().id).not.toBe(id);
+    expect((await three.account()).id).not.toBe(id);
   });
 
   it('refuses answers that do not match the question', async () => {
@@ -453,15 +458,15 @@ describe('Google', () => {
     provider.wrongKey = true;
     await expect(one.google()).rejects.toMatchObject(failed);
     await expect(h.signIn.finishGoogle(one.token, {}, IP)).rejects.toMatchObject(failed);
-    expect(h.signIn.account(one.token)).toBeUndefined();
+    expect(await h.signIn.account(one.token)).toBeUndefined();
   });
 
   it('changes nothing when the browser got another account in the meantime', async () => {
     const saved = browser();
-    saved.start();
+    await saved.start();
     const device = await saved.save();
     const one = browser();
-    one.start();
+    await one.start();
     const { url } = await h.signIn.startGoogle(one.token);
     const redirect = await fetch(url, { redirect: 'manual' });
     const back = new URL(redirect.headers.get('location') ?? '');
@@ -472,30 +477,30 @@ describe('Google', () => {
     });
     const finishing = h.signIn.finishGoogle(one.token, Object.fromEntries(back.searchParams), IP);
     const { options } = await h.signIn.startSignIn(one.token);
-    const other = h.signIn.signIn(one.token, device.get(options));
+    const other = await h.signIn.signIn(one.token, device.get(options));
     await other;
     answer();
     await expect(finishing).rejects.toMatchObject(failed);
-    expect(h.signIn.account(await other)?.id).toBe(saved.account().id);
-    expect(h.store.identityOwner('google', provider.subject)).toBeUndefined();
+    expect((await h.signIn.account(await other))?.id).toBe((await saved.account()).id);
+    expect(await h.store.identityOwner('google', provider.subject)).toBeUndefined();
   });
 
   it('never joins two accounts that both have a sign-in', async () => {
     const one = browser();
-    one.start();
+    await one.start();
     await one.google();
     const two = browser();
-    const { id } = two.start();
+    const { id } = await two.start();
     await two.save();
     await expect(two.google()).rejects.toMatchObject({ code: 'conflict' });
-    expect(two.account().id).toBe(id);
+    expect((await two.account()).id).toBe(id);
     provider.subject = 'someone else';
     await expect(one.google()).rejects.toThrow('Another Google account');
     // Signing in to the other one only switches.
     const device = await one.save();
     await two.signIn(device);
-    expect(two.account().id).toBe(one.account().id);
-    expect(h.store.isClosed(id)).toBe(false);
+    expect((await two.account()).id).toBe((await one.account()).id);
+    expect(await h.store.isClosed(id)).toBe(false);
   });
 });
 
@@ -503,70 +508,70 @@ describe('moving what a browser had into the account', () => {
   /** An account with a passkey, and another browser that has not signed in. */
   async function both() {
     const saved = browser();
-    saved.start();
+    await saved.start();
     const device = await saved.save();
     const visitor = browser();
-    return { saved, device, visitor, before: visitor.start() };
+    return { saved, device, visitor, before: await visitor.start() };
   }
 
   it('takes uploads, videos and bought credits, and leaves the free ones', async () => {
     const { saved, device, visitor, before } = await both();
-    h.store.addCredits(before.id, 5, 'free', h.clock.now);
-    const payment = buy(before);
-    const mine = saved.account().credits;
+    await h.store.addCredits(before.id, 5, 'free', h.clock.now);
+    const payment = await buy(before);
+    const mine = (await saved.account()).credits;
     const video = await render(before, FREE_SPEC, 'same');
-    const own = await render(saved.account(), FREE_SPEC, 'same');
+    const own = await render(await saved.account(), FREE_SPEC, 'same');
     await visitor.signIn(device);
-    const account = visitor.account();
-    expect(account).toMatchObject({ id: saved.account().id, credits: mine + 5 });
-    expect(h.service.listRenders(account, 9).map(({ id }) => id)).toEqual(
+    const account = await visitor.account();
+    expect(account).toMatchObject({ id: (await saved.account()).id, credits: mine + 5 });
+    expect((await h.service.listRenders(account, 9)).map(({ id }) => id)).toEqual(
       expect.arrayContaining([video.id, own.id]),
     );
-    expect(h.store.upload(video.uploadId, account.id)).toBeDefined();
-    expect(h.store.isClosed(before.id)).toBe(true);
+    expect(await h.store.upload(video.uploadId, account.id)).toBeDefined();
+    expect(await h.store.isClosed(before.id)).toBe(true);
 
-    refund(payment);
-    expect(credits(account)).toBe(mine);
-    refund(payment, { failed: true });
-    expect(credits(account)).toBe(mine + 5);
+    await refund(payment);
+    expect(await credits(account)).toBe(mine);
+    await refund(payment, { failed: true });
+    expect(await credits(account)).toBe(mine + 5);
     const dispute = { type: 'dispute', dispute: 'dp_1', payment } as const;
-    h.service.handlePayment({ ...dispute, id: 'evt_a', held: true, at: 1 });
-    expect(credits(account)).toBe(mine);
-    h.service.handlePayment({ ...dispute, id: 'evt_b', held: false, at: 2 });
-    expect(credits(account)).toBe(mine + 5);
+    await h.service.handlePayment({ ...dispute, id: 'evt_a', held: true, at: 1 });
+    expect(await credits(account)).toBe(mine);
+    await h.service.handlePayment({ ...dispute, id: 'evt_b', held: false, at: 2 });
+    expect(await credits(account)).toBe(mine + 5);
   });
 
   it('counts free credits as spent first', async () => {
     const { saved, device, visitor, before } = await both();
-    const mine = saved.account().credits;
-    h.store.addCredits(before.id, 2, 'free', h.clock.now);
-    buy(before);
+    const mine = (await saved.account()).credits;
+    await h.store.addCredits(before.id, 2, 'free', h.clock.now);
+    await buy(before);
     await render(before);
     await h.worker.runOnce();
     await visitor.signIn(device);
-    expect(credits(saved.account())).toBe(mine + 4);
+    expect(await credits(await saved.account())).toBe(mine + 4);
   });
 
   it('keeps a video going, and returns only bought credits if it fails', async () => {
     const { saved, device, visitor, before } = await both();
-    const mine = saved.account().credits;
-    h.store.addCredits(before.id, 1, 'free', h.clock.now);
-    buy(before);
+    const mine = (await saved.account()).credits;
+    await h.store.addCredits(before.id, 1, 'free', h.clock.now);
+    await buy(before);
     const video = await render(before);
-    const claimed = h.store.claimRender('worker', h.clock.now + DAY);
+    const claimed = await h.store.claimRender('worker', h.clock.now + DAY);
     expect(claimed?.id).toBe(video.id);
     // 3 of 6 are in the video, and one of those 6 was free.
     await visitor.signIn(device);
-    expect(credits(saved.account())).toBe(mine + 3);
+    expect(await credits(await saved.account())).toBe(mine + 3);
     const error = { code: 'internal', message: '' };
-    if (claimed) expect(h.store.failRender(claimed, 'worker', error, h.clock.now)).toBe(true);
-    expect(credits(saved.account())).toBe(mine + 5);
-    expect(h.service.getRender(visitor.account(), video.id).status).toBe('failed');
+    if (claimed) expect(await h.store.failRender(claimed, 'worker', error, h.clock.now)).toBe(true);
+    expect(await credits(await saved.account())).toBe(mine + 5);
+    expect((await h.service.getRender(await visitor.account(), video.id)).status).toBe('failed');
   });
 
   it('finishes a video that a worker had when it moved', async () => {
     const { device, visitor, before } = await both();
-    buy(before);
+    await buy(before);
     const video = await render(before);
     let moving: Promise<void> | undefined;
     h.renderer.before = () => {
@@ -574,32 +579,34 @@ describe('moving what a browser had into the account', () => {
     };
     await h.worker.runOnce();
     await moving;
-    const moved = h.service.getRender(visitor.account(), video.id);
+    const moved = await h.service.getRender(await visitor.account(), video.id);
     expect(moved.status).toBe('done');
     expect(h.service.videoUrl(moved)).toBeTruthy();
   });
 
   it('takes debts along, and purchases that arrive later', async () => {
     const { saved, device, visitor, before } = await both();
-    const mine = saved.account().credits;
-    const payment = buy(before);
+    const mine = (await saved.account()).credits;
+    const payment = await buy(before);
     await render(before);
-    refund(payment);
-    expect(h.store.account(before.id)).toMatchObject({ credits: 0, creditsOwed: 3 });
+    await refund(payment);
+    expect(await h.store.account(before.id)).toMatchObject({ credits: 0, creditsOwed: 3 });
     await visitor.signIn(device);
-    expect(credits(saved.account())).toBe(mine - 3);
+    expect(await credits(await saved.account())).toBe(mine - 3);
 
-    const late = buy(before);
-    expect(credits(saved.account())).toBe(mine + 2);
-    refund(late);
-    expect(credits(saved.account())).toBe(mine - 3);
+    const late = await buy(before);
+    expect(await credits(await saved.account())).toBe(mine + 2);
+    await refund(late);
+    expect(await credits(await saved.account())).toBe(mine - 3);
     await h.service.addCheckout(before.id, 'cs_1');
-    expect(h.store.closeAccount(saved.account().id, h.clock.now).checkouts).toEqual(['cs_1']);
+    expect((await h.store.closeAccount((await saved.account()).id, h.clock.now)).checkouts).toEqual(
+      ['cs_1'],
+    );
   });
 
   it('happens in full or not at all', async () => {
     const { device, visitor, before } = await both();
-    buy(before);
+    await buy(before);
     const video = await render(before, FREE_SPEC);
     const { deleteSession } = h.store;
     h.store.deleteSession = () => {
@@ -608,69 +615,71 @@ describe('moving what a browser had into the account', () => {
     const { options } = await h.signIn.startSignIn(visitor.token);
     await expect(h.signIn.signIn(visitor.token, device.get(options))).rejects.toThrow('disk');
     h.store.deleteSession = deleteSession;
-    expect(visitor.account()).toMatchObject({ id: before.id, credits: 5 });
-    expect(h.service.getRender(before, video.id)).toBeDefined();
+    expect(await visitor.account()).toMatchObject({ id: before.id, credits: 5 });
+    expect(await h.service.getRender(before, video.id)).toBeDefined();
   });
 
   it('happens once, also from two tabs at the same time', async () => {
     const { saved, device, visitor, before } = await both();
-    const mine = saved.account().credits;
-    buy(before);
+    const mine = (await saved.account()).credits;
+    await buy(before);
     const { options } = await h.signIn.startSignIn(visitor.token);
     const answers = [device.get(options), device.get(options)];
     const results = await Promise.allSettled(
-      answers.map((answer) => h.signIn.signIn(visitor.token, answer)),
+      answers.map(async (answer) => h.signIn.signIn(visitor.token, answer)),
     );
     expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
-    expect(credits(saved.account())).toBe(mine + 5);
-    const { id } = saved.account();
-    expect(() => h.store.moveAccount(before.id, id, h.clock.now)).toThrow("can't be moved");
-    expect(credits(saved.account())).toBe(mine + 5);
+    expect(await credits(await saved.account())).toBe(mine + 5);
+    const { id } = await saved.account();
+    await expect(h.store.moveAccount(before.id, id, h.clock.now)).rejects.toThrow("can't be moved");
+    expect(await credits(await saved.account())).toBe(mine + 5);
   });
 
   it('never goes into an account that is closed', async () => {
     const { saved, before } = await both();
-    const { id } = saved.account();
-    h.store.closeAccount(id, h.clock.now);
-    expect(() => h.store.moveAccount(before.id, id, h.clock.now)).toThrow("can't be moved");
+    const { id } = await saved.account();
+    await h.store.closeAccount(id, h.clock.now);
+    await expect(h.store.moveAccount(before.id, id, h.clock.now)).rejects.toThrow("can't be moved");
   });
 
   it('tells a buyer whether the credits are in the account of this browser', async () => {
     const { saved, device, visitor, before } = await both();
-    expect(h.signIn.hasAccount(visitor.token, before.id)).toBe(true);
-    expect(h.signIn.hasAccount(saved.token, before.id)).toBe(false);
+    expect(await h.signIn.hasAccount(visitor.token, before.id)).toBe(true);
+    expect(await h.signIn.hasAccount(saved.token, before.id)).toBe(false);
     await visitor.signIn(device);
-    expect(h.signIn.hasAccount(visitor.token, before.id)).toBe(true);
-    expect(h.signIn.hasAccount(undefined, before.id)).toBe(false);
-    expect(h.signIn.hasAccount(visitor.token, 'acc_unknown')).toBe(false);
+    expect(await h.signIn.hasAccount(visitor.token, before.id)).toBe(true);
+    expect(await h.signIn.hasAccount(undefined, before.id)).toBe(false);
+    expect(await h.signIn.hasAccount(visitor.token, 'acc_unknown')).toBe(false);
   });
 
   it('refuses an account that has a sign-in', async () => {
     const { saved, before } = await both();
-    expect(() => h.store.moveAccount(saved.account().id, before.id, 0)).toThrow("can't be moved");
+    await expect(h.store.moveAccount((await saved.account()).id, before.id, 0)).rejects.toThrow(
+      "can't be moved",
+    );
   });
 });
 
 describe('the keys that browsers used to keep', () => {
   it('open one account, and leave the others alone until someone wants them moved', async () => {
-    const [first, second] = [h.service.createAccount(IP), h.service.createAccount(IP)];
+    const [first, second] = [await h.service.createAccount(IP), await h.service.createAccount(IP)];
     const videos = [
       await render(first.account, FREE_SPEC),
       await render(second.account, FREE_SPEC),
     ];
-    buy(second.account);
-    h.store.addCredits(second.account.id, 2, 'free', h.clock.now);
-    const mine = credits(first.account) ?? 0;
+    await buy(second.account);
+    await h.store.addCredits(second.account.id, 2, 'free', h.clock.now);
+    const mine = (await credits(first.account)) ?? 0;
     const keys = [first.apiKey, 'pm_unknown', second.apiKey, second.apiKey];
-    const { token, ...result } = h.signIn.exchangeKeys(undefined, keys);
+    const { token, ...result } = await h.signIn.exchangeKeys(undefined, keys);
     expect(result).toEqual({
       ...{ unknown: [1], others: [2, 3], needsSignIn: [], forScripts: [] },
       opened: first.account.id,
     });
-    expect(h.signIn.account(token)).toMatchObject({ id: first.account.id, credits: mine });
-    expect(h.service.authenticate(second.apiKey)).toMatchObject({ credits: 7 });
+    expect(await h.signIn.account(token)).toMatchObject({ id: first.account.id, credits: mine });
+    expect(await h.service.authenticate(second.apiKey)).toMatchObject({ credits: 7 });
 
-    const moved = h.signIn.exchangeKeys(token, [second.apiKey], { move: true });
+    const moved = await h.signIn.exchangeKeys(token, [second.apiKey], { move: true });
     expect(moved).toEqual({
       token: undefined,
       opened: null,
@@ -679,20 +688,20 @@ describe('the keys that browsers used to keep', () => {
       needsSignIn: [],
       forScripts: [],
     });
-    const account = h.signIn.account(token);
+    const account = await h.signIn.account(token);
     expect(account).toMatchObject({ id: first.account.id, credits: mine + 5 });
-    if (account) expect(h.service.listRenders(account, 9)).toHaveLength(videos.length);
-    expect(() => h.service.authenticate(second.apiKey)).toThrow('Unknown API key');
+    if (account) expect(await h.service.listRenders(account, 9)).toHaveLength(videos.length);
+    await expect(h.service.authenticate(second.apiKey)).rejects.toThrow('Unknown API key');
     // For scripts, the current one still works.
-    expect(h.service.authenticate(first.apiKey).id).toBe(first.account.id);
+    expect((await h.service.authenticate(first.apiKey)).id).toBe(first.account.id);
   });
 
   it('do not open an account that has a sign-in', async () => {
-    const { account, apiKey } = h.service.createAccount(IP);
+    const { account, apiKey } = await h.service.createAccount(IP);
     const one = browser();
-    one.token = h.signIn.exchangeKeys(undefined, [apiKey]).token;
+    one.token = (await h.signIn.exchangeKeys(undefined, [apiKey])).token;
     await one.save();
-    const again = h.signIn.exchangeKeys(undefined, [apiKey]);
+    const again = await h.signIn.exchangeKeys(undefined, [apiKey]);
     expect(again).toEqual({
       token: undefined,
       opened: null,
@@ -701,32 +710,32 @@ describe('the keys that browsers used to keep', () => {
       needsSignIn: [0],
       forScripts: [],
     });
-    const other = h.service.createAccount(IP);
-    const mixed = h.signIn.exchangeKeys(undefined, [apiKey, other.apiKey]);
+    const other = await h.service.createAccount(IP);
+    const mixed = await h.signIn.exchangeKeys(undefined, [apiKey, other.apiKey]);
     expect(mixed.needsSignIn).toEqual([0]);
-    expect(h.signIn.account(mixed.token)?.id).toBe(other.account.id);
-    expect(h.service.authenticate(apiKey).id).toBe(account.id);
+    expect((await h.signIn.account(mixed.token))?.id).toBe(other.account.id);
+    expect((await h.service.authenticate(apiKey)).id).toBe(account.id);
   });
 });
 
 describe('the API key', () => {
-  it('does not open the account it was made for', () => {
+  it('does not open the account it was made for', async () => {
     const one = browser();
-    one.start();
-    buy(one.account());
-    const key = h.signIn.createKey(one.token);
+    await one.start();
+    await buy(await one.account());
+    const key = await h.signIn.createKey(one.token);
     for (const move of [false, true]) {
-      expect(h.signIn.exchangeKeys(undefined, [key], { move })).toEqual({
+      expect(await h.signIn.exchangeKeys(undefined, [key], { move })).toEqual({
         ...{ token: undefined, opened: null },
         ...{ unknown: [], others: [], needsSignIn: [], forScripts: [0] },
       });
       const other = browser();
-      const mine = other.start().credits;
-      const { forScripts, others } = h.signIn.exchangeKeys(other.token, [key], { move });
+      const mine = (await other.start()).credits;
+      const { forScripts, others } = await h.signIn.exchangeKeys(other.token, [key], { move });
       expect({ forScripts, others }).toEqual({ forScripts: [0], others: [] });
-      expect(other.account().credits).toBe(mine);
+      expect((await other.account()).credits).toBe(mine);
     }
-    expect(h.service.authenticate(key).id).toBe(one.account().id);
+    expect((await h.service.authenticate(key)).id).toBe((await one.account()).id);
   });
 
   it.each([
@@ -735,40 +744,40 @@ describe('the API key', () => {
     ['http://videos.example', true],
     ['http://127.0.0.1:8080', true],
     ['https://[2001:db8::1]', true],
-  ])('is the way back where nobody can sign in: %s', (publicUrl, opens) => {
+  ])('is the way back where nobody can sign in: %s', async (publicUrl, opens) => {
     const { store, service } = h;
     const signIn = new SignIn({ store, service, publicUrl, now: () => h.clock.now });
     expect(signIn.keysOpenAccounts).toBe(opens);
-    const key = signIn.createKey(signIn.start(undefined, IP));
-    expect(signIn.exchangeKeys(undefined, [key]).token !== undefined).toBe(opens);
+    const key = await signIn.createKey(await signIn.start(undefined, IP));
+    expect((await signIn.exchangeKeys(undefined, [key])).token !== undefined).toBe(opens);
     const withGoogle = new SignIn({ store, service, publicUrl, google: provider.google });
     expect(withGoogle.keysOpenAccounts).toBe(false);
   });
 
-  it('is made once, and can be revoked', () => {
+  it('is made once, and can be revoked', async () => {
     const one = browser();
-    const account = one.start();
-    expect(h.signIn.hasKey(account)).toBe(false);
-    const key = h.signIn.createKey(one.token);
-    expect(h.service.authenticate(key).id).toBe(account.id);
-    expect(() => h.signIn.createKey(one.token)).toThrow('Revoke that one first');
-    h.signIn.revokeKey(one.token);
-    expect(() => h.service.authenticate(key)).toThrow('Unknown API key');
-    expect(h.signIn.createKey(one.token)).not.toBe(key);
-    expect(() => h.signIn.createKey(undefined)).toThrow('not signed in');
+    const account = await one.start();
+    expect(await h.signIn.hasKey(account)).toBe(false);
+    const key = await h.signIn.createKey(one.token);
+    expect((await h.service.authenticate(key)).id).toBe(account.id);
+    await expect(h.signIn.createKey(one.token)).rejects.toThrow('Revoke that one first');
+    await h.signIn.revokeKey(one.token);
+    await expect(h.service.authenticate(key)).rejects.toThrow('Unknown API key');
+    expect(await h.signIn.createKey(one.token)).not.toBe(key);
+    await expect(h.signIn.createKey(undefined)).rejects.toThrow('not signed in');
   });
 });
 
 it('forgets every way in when the account is deleted', async () => {
   const one = browser();
-  const account = one.start();
+  const account = await one.start();
   const device = await one.save();
   await one.google();
   await h.service.deleteAccount(account, { confirmed: true });
-  expect(h.signIn.account(one.token)).toBeUndefined();
-  expect(h.signIn.signIns(account)).toEqual([]);
+  expect(await h.signIn.account(one.token)).toBeUndefined();
+  expect(await h.signIn.signIns(account)).toEqual([]);
   await expect(browser().signIn(device)).rejects.toThrow('may have been deleted');
   const again = browser();
   await again.google();
-  expect(again.account().id).not.toBe(account.id);
+  expect((await again.account()).id).not.toBe(account.id);
 });

@@ -113,8 +113,8 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   };
   const id = (c: Context) => c.req.param('id') ?? '';
   /** The render, if this worker has it. */
-  const owned = (c: Context) => {
-    const render = store.renderOf(id(c), c.req.query('owner') ?? '');
+  const owned = async (c: Context) => {
+    const render = await store.renderOf(id(c), c.req.query('owner') ?? '');
     if (!render) throw new ServiceError('conflict', 'This render belongs to another worker now');
     return render;
   };
@@ -144,7 +144,9 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     const { owner, tryId, ...chosen } = await read(c, trySchema);
     return inTurn(async () => {
       // It didn't get our answer.
-      if (current?.tries.has(tryId)) return c.json({ mine: Boolean(store.renderOf(id(c), owner)) });
+      if (current?.tries.has(tryId)) {
+        return c.json({ mine: Boolean(await store.renderOf(id(c), owner)) });
+      }
       try {
         const mine = await queue.startTry(id(c), owner, chosen);
         if (mine) current?.tries.add(tryId);
@@ -159,25 +161,17 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
   app.post('/worker/renders/:id/finish', limit, async (c) => {
     const { owner } = await read(c, onlyOwner);
     const pending = pendingVideoKey(id(c), owner);
-    if (store.renderOf(id(c), owner) && !(await isVideo(storage.path(pending)))) {
-      throw new ServiceError('upload_missing', 'PUT the video first');
-    }
-    const render = store.renderOf(id(c), owner);
+    const isPending = await isVideo(storage.path(pending));
+    const render = await store.renderOf(id(c), owner);
     if (!render) return c.json({ mine: false });
     if (!render.presets) throw new ServiceError('conflict', 'This was never rendered');
     const video = videoKey(render.id);
-    let published = false;
-    const publish = () => {
-      storage.rename(pending, video);
-      published = true;
-    };
-    try {
-      return c.json({ mine: await queue.finish(render.id, owner, { key: pending, publish }) });
-    } catch (error) {
-      // Saving can still fail after it. The worker asks again, and has to find its video.
-      if (published) storage.rename(video, pending);
-      throw error;
+    if (isPending) await storage.rename(pending, video);
+    // Saving can fail after that. Then the worker asks again, and the video is in its place already.
+    else if (!(await isVideo(storage.path(video)))) {
+      throw new ServiceError('upload_missing', 'PUT the video first');
     }
+    return c.json({ mine: await queue.finish(render.id, owner) });
   });
   app.post('/worker/renders/:id/requeue', limit, async (c) => {
     const { owner, countAttempt } = await read(c, requeueSchema);
@@ -188,7 +182,7 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
     return c.json({ mine: await queue.fail(id(c), owner, code) });
   });
   app.get('/worker/renders/:id/upload', async (c) => {
-    const path = storage.path(uploadKey(owned(c).uploadId));
+    const path = storage.path(uploadKey((await owned(c)).uploadId));
     const { size } = await stat(path);
     const headers = { 'content-length': String(size), 'cache-control': 'no-store' };
     return c.body(
@@ -203,7 +197,7 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
       throw new ServiceError('invalid_request', 'Send the video, with its size');
     }
     const body = c.req.raw.body as ReadableStream<Uint8Array>;
-    const key = pendingVideoKey(owned(c).id, c.req.query('owner') ?? '');
+    const key = pendingVideoKey((await owned(c)).id, c.req.query('owner') ?? '');
     try {
       await storage.receive(key, body, size);
     } catch (error) {
@@ -215,7 +209,7 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
       throw new ServiceError('busy', 'Still receiving this video. Try again in a moment');
     }
     // It may have lost the render in the meantime.
-    owned(c);
+    await owned(c);
     return c.body(null, 204);
   });
   return app;

@@ -229,29 +229,35 @@ export const toPresetView = ({ path: _, ...preset }: Preset) => ({
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-export const toAccountView = (service: RenderService, account: Account) => ({
+export const toAccountView = async (service: RenderService, account: Account) => ({
   ...account,
   creditsForSale: service.creditsForSale,
-  freeRendersLeft: service.freeRendersLeft(account),
+  freeRendersLeft: await service.freeRendersLeft(account),
 });
 
-export const toSessionView = (
+export const toSessionView = async (
   service: RenderService,
   signIn: SignIn,
   account: Account | undefined,
-): z.infer<typeof sessionSchema> => ({
-  account: account ? toAccountView(service, account) : null,
+): Promise<z.infer<typeof sessionSchema>> => ({
+  account: account ? await toAccountView(service, account) : null,
   signIns: account
-    ? signIn.signIns(account).map((method) => ({ ...method, createdAt: iso(method.createdAt) }))
+    ? (await signIn.signIns(account)).map((method) => ({
+        ...method,
+        createdAt: iso(method.createdAt),
+      }))
     : [],
-  hasKey: account ? signIn.hasKey(account) : false,
+  hasKey: account ? await signIn.hasKey(account) : false,
   google: Boolean(signIn.google),
   keysOpenAccounts: signIn.keysOpenAccounts,
 });
 
-export const toOffer = (service: RenderService, ip: string): z.infer<typeof offerSchema> => ({
+export const toOffer = async (
+  service: RenderService,
+  ip: string,
+): Promise<z.infer<typeof offerSchema>> => ({
   creditsForSale: service.creditsForSale,
-  newAccount: { credits: service.startingCredits(ip), freeRendersLeft: FREE_RENDERS_PER_DAY },
+  newAccount: { credits: await service.startingCredits(ip), freeRendersLeft: FREE_RENDERS_PER_DAY },
   prices: (Object.keys(QUALITIES) as Quality[]).flatMap((quality) =>
     ([30, 60] as const).map((fps) => ({ quality, fps, credits: creditCost({ quality, fps }) })),
   ),
@@ -260,18 +266,21 @@ export const toOffer = (service: RenderService, ip: string): z.infer<typeof offe
   maxUploadBytes: MAX_UPLOAD_BYTES,
 });
 
-export const toUploadView = (upload: ReturnType<RenderService['createUpload']>) => ({
+export const toUploadView = (upload: Awaited<ReturnType<RenderService['createUpload']>>) => ({
   ...upload,
   expiresAt: iso(upload.expiresAt),
 });
 
-export function toRenderView(service: RenderService, render: Render): z.infer<typeof renderSchema> {
+export async function toRenderView(
+  service: RenderService,
+  render: Render,
+): Promise<z.infer<typeof renderSchema>> {
   const { spec } = render;
   return {
     id: render.id,
     uploadId: render.uploadId,
     status: render.status,
-    queuePosition: service.queuePosition(render),
+    queuePosition: await service.queuePosition(render),
     ...spec,
     reaction: spec.reaction ?? SPEC_DEFAULTS.reaction,
     transitionSeconds: spec.transitionSeconds ?? SPEC_DEFAULTS.transitionSeconds,
@@ -289,3 +298,6 @@ export function toRenderView(service: RenderService, render: Render): z.infer<ty
     expiresAt: render.expiresAt === null ? null : iso(render.expiresAt),
   };
 }
+
+export const toRenderViews = (service: RenderService, renders: Render[]) =>
+  Promise.all(renders.map((render) => toRenderView(service, render)));

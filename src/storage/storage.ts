@@ -14,7 +14,7 @@ export interface Storage {
   /** Whether there is room for another video of this size, and some to spare. */
   hasRoom(videoBytes: number): Promise<boolean>;
   /** Deletes unfinished uploads and files that belong to nothing, if last changed before then. */
-  deleteLeftovers(isKnown: (key: string) => boolean, changedBefore: number): Promise<void>;
+  deleteLeftovers(isKnown: (key: string) => Promise<boolean>, changedBefore: number): Promise<void>;
 }
 
 /** Nothing is rendered below this. Uploads stop earlier, so that what is left is for videos. */

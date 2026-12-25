@@ -13,17 +13,17 @@ import { RenderService } from '../../../src/service/service.ts';
 import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
 import { Worker, type WorkerOptions } from '../../../src/service/worker.ts';
 import { videoKey } from '../../../src/storage/storage.ts';
-import { DAY, FREE_SPEC, harness, id, PAID_SPEC } from './harness.ts';
+import { DAY, FREE_SPEC, harness, id, inOrder, PAID_SPEC } from './harness.ts';
 
 let h: Awaited<ReturnType<typeof harness>>;
 beforeEach(async () => {
   h = await harness({ startingCredits: 5 });
 });
-afterEach(() => h.close());
+afterEach(async () => h.close());
 
 const inB: PresetSelection = { mode: 'random', seed: 7, filter: { categories: ['B'] } };
-const credits = () => h.store.account(h.account.id)?.credits;
-const fresh = (renderId: string) => h.service.getRender(h.account, renderId);
+const credits = async () => (await h.store.account(h.account.id))?.credits;
+const fresh = async (renderId: string) => h.service.getRender(h.account, renderId);
 
 async function start(spec = FREE_SPEC, selection = inB) {
   const uploadId = await h.upload();
@@ -51,7 +51,7 @@ describe('Worker', () => {
   it('renders the upload and records what it showed', async () => {
     const renderId = await start();
     expect(await h.worker.runOnce()).toBe(true);
-    const render = fresh(renderId);
+    const render = await fresh(renderId);
     expect(render).toMatchObject({ status: 'done', durationSeconds: 90, error: null });
     expect(render.presets).toEqual(h.catalog.pick(3, 7, inB.filter).map((p) => p.id));
     expect(h.rendered[0]?.presets).toEqual(render.presets?.map((p) => h.catalog.get(p)?.path));
@@ -64,7 +64,7 @@ describe('Worker', () => {
   it('repeats a short list', async () => {
     const renderId = await start(FREE_SPEC, { mode: 'list', ids: [id(4), id(2)], filter: {} });
     await h.worker.runOnce();
-    expect(fresh(renderId).presets).toEqual([id(4), id(2), id(4)]);
+    expect((await fresh(renderId)).presets).toEqual([id(4), id(2), id(4)]);
   });
 
   it('tries other presets from the same filter when the picture is bad', async () => {
@@ -73,7 +73,7 @@ describe('Worker', () => {
     };
     const renderId = await start();
     await h.worker.runOnce();
-    expect(fresh(renderId).status).toBe('done');
+    expect((await fresh(renderId)).status).toBe('done');
     const [first, second] = h.rendered.map(({ presets }) => presets);
     expect(second?.some((path) => first?.includes(path))).toBe(false);
     expect(h.rendered.flatMap((r) => r.presets).every((path) => path.startsWith('B/'))).toBe(true);
@@ -84,11 +84,14 @@ describe('Worker', () => {
       throw new RenderError('bad_picture', 'mostly black');
     };
     const renderId = await start(PAID_SPEC, { mode: 'list', ids: [id(1)], filter: {} });
-    expect(credits()).toBe(2);
+    expect(await credits()).toBe(2);
     await h.worker.runOnce();
     expect(h.rendered).toHaveLength(1);
-    expect(fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'bad_picture' } });
-    expect(credits()).toBe(5);
+    expect(await fresh(renderId)).toMatchObject({
+      status: 'failed',
+      error: { code: 'bad_picture' },
+    });
+    expect(await credits()).toBe(5);
   });
 
   it('keeps internal details out of the error', async () => {
@@ -97,26 +100,26 @@ describe('Worker', () => {
     };
     const renderId = await start();
     await h.worker.runOnce();
-    expect(fresh(renderId).error?.code).toBe('internal');
-    expect(JSON.stringify(fresh(renderId).error)).not.toContain('secret');
+    expect((await fresh(renderId)).error?.code).toBe('internal');
+    expect(JSON.stringify((await fresh(renderId)).error)).not.toContain('secret');
   });
 
   it('serves paid renders first', async () => {
     const free = await start();
     h.clock.now += 1000;
     const paid = await start(PAID_SPEC);
-    expect(h.service.queuePosition(fresh(free))).toBe(1);
-    expect(h.service.queuePosition(fresh(paid))).toBe(0);
+    expect(await h.service.queuePosition(await fresh(free))).toBe(1);
+    expect(await h.service.queuePosition(await fresh(paid))).toBe(0);
     await h.worker.runOnce();
-    expect(fresh(paid).status).toBe('done');
-    expect(fresh(free).status).toBe('queued');
+    expect((await fresh(paid)).status).toBe('done');
+    expect((await fresh(free)).status).toBe('queued');
   });
 
   it('runs until stopped', async () => {
     const stop = new AbortController();
     const running = h.worker.run(stop.signal, 5);
     const renderId = await start();
-    await expect.poll(() => fresh(renderId).status).toBe('done');
+    await expect.poll(async () => (await fresh(renderId)).status).toBe('done');
     stop.abort();
     await running;
   });
@@ -127,49 +130,53 @@ describe('a render whose worker died', () => {
     const killed: string[] = [];
     const { worker } = other({ killOwned: async (owner) => void killed.push(owner) });
     const renderId = await start(PAID_SPEC);
-    h.store.claimRender('dead', h.clock.now + 1000);
+    await h.store.claimRender('dead', h.clock.now + 1000);
     await mkdir(join(h.dir, 'work/dead/half-done'), { recursive: true });
 
     expect(await worker.runOnce()).toBe(false);
-    expect(fresh(renderId).status).toBe('rendering');
+    expect((await fresh(renderId)).status).toBe('rendering');
     expect(await readdir(join(h.dir, 'work'))).toEqual(['dead']);
     expect(killed).toEqual([]);
 
     h.clock.now += 1001;
     await worker.runOnce();
-    expect(fresh(renderId)).toMatchObject({ status: 'done', attempts: 2 });
+    expect(await fresh(renderId)).toMatchObject({ status: 'done', attempts: 2 });
     expect(await readdir(join(h.dir, 'work'))).toEqual([]);
     expect(killed).toEqual(['dead']);
-    expect(credits()).toBe(2);
+    expect(await credits()).toBe(2);
   });
 
   it('is given up on and refunded the second time', async () => {
     const renderId = await start(PAID_SPEC);
-    h.store.claimRender('dead', h.clock.now - 1);
-    h.store.releaseAbandoned(h.clock.now, 2, { code: 'x', message: '' });
-    expect(fresh(renderId).status).toBe('queued');
-    h.store.claimRender('dead too', h.clock.now - 1);
+    await h.store.claimRender('dead', h.clock.now - 1);
+    await h.store.releaseAbandoned(h.clock.now, 2, { code: 'x', message: '' });
+    expect((await fresh(renderId)).status).toBe('queued');
+    await h.store.claimRender('dead too', h.clock.now - 1);
     expect(await h.worker.runOnce()).toBe(false);
-    expect(fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'internal' } });
-    expect(credits()).toBe(5);
+    expect(await fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'internal' } });
+    expect(await credits()).toBe(5);
   });
 
   it('is left alone by the old worker if that was only slow', async () => {
     const renderId = await start(PAID_SPEC);
-    const render = h.store.claimRender('slow', h.clock.now - 1);
+    const render = await h.store.claimRender('slow', h.clock.now - 1);
     if (!render) throw new Error('Nothing to claim');
     await h.worker.runOnce();
-    const done = fresh(renderId);
+    const done = await fresh(renderId);
     expect(done.status).toBe('done');
 
     const failure = { code: 'internal', message: '' };
-    expect(h.store.failRender(render, 'slow', failure, h.clock.now)).toBe(false);
-    expect(h.store.finishRender(renderId, 'slow', { now: 1, expiresAt: 2, bytes: 3 })).toBe(false);
-    expect(h.store.requeueRender(renderId, 'slow', { countAttempt: true })).toBe(false);
-    expect(h.store.startTry(renderId, 'slow', { presets: [], durationSeconds: 1 }, 1)).toBe(false);
-    expect(h.store.renewLease(renderId, 'slow', 1)).toBe(false);
-    expect(fresh(renderId)).toEqual(done);
-    expect(credits()).toBe(2);
+    expect(await h.store.failRender(render, 'slow', failure, h.clock.now)).toBe(false);
+    expect(await h.store.finishRender(renderId, 'slow', { now: 1, expiresAt: 2, bytes: 3 })).toBe(
+      false,
+    );
+    expect(await h.store.requeueRender(renderId, 'slow', { countAttempt: true })).toBe(false);
+    expect(await h.store.startTry(renderId, 'slow', { presets: [], durationSeconds: 1 }, 1)).toBe(
+      false,
+    );
+    expect(await h.store.renewLease(renderId, 'slow', 1)).toBe(false);
+    expect(await fresh(renderId)).toEqual(done);
+    expect(await credits()).toBe(2);
   });
 });
 
@@ -180,7 +187,7 @@ describe('a render without a lease', () => {
     db.exec("UPDATE renders SET status = 'rendering', attempts = 1");
     db.close();
     await h.worker.runOnce();
-    expect(fresh(renderId)).toMatchObject({ status: 'done', attempts: 2 });
+    expect(await fresh(renderId)).toMatchObject({ status: 'done', attempts: 2 });
   });
 });
 
@@ -189,17 +196,17 @@ describe('a worker that loses its lease', () => {
     const { worker, logged } = other({
       leaseMs: 60,
       render: async (_input, { signal }) => {
-        h.store.releaseAbandoned(h.clock.now + 1000, 2, { code: 'x', message: '' });
-        h.store.claimRender('another', h.clock.now + 60_000);
+        await h.store.releaseAbandoned(h.clock.now + 1000, 2, { code: 'x', message: '' });
+        await h.store.claimRender('another', h.clock.now + 60_000);
         await once(signal, 'abort');
         throw new Error('stopped');
       },
     });
     const renderId = await start(PAID_SPEC);
     await worker.runOnce();
-    expect(fresh(renderId)).toMatchObject({ status: 'rendering', attempts: 2 });
-    expect(h.store.activeOwners(h.clock.now)).toEqual(['another']);
-    expect(credits()).toBe(2);
+    expect(await fresh(renderId)).toMatchObject({ status: 'rendering', attempts: 2 });
+    expect(await h.store.activeOwners(h.clock.now)).toEqual(['another']);
+    expect(await credits()).toBe(2);
     expect(logged).toContain('render belongs to another worker now');
   });
 });
@@ -209,7 +216,7 @@ describe('a worker that lost its lease before rendering', () => {
     let rendered = false;
     const { worker } = other({
       render: async (input) => {
-        h.store.releaseAbandoned(h.clock.now + 120_000, 2, { code: 'x', message: '' });
+        await h.store.releaseAbandoned(h.clock.now + 120_000, 2, { code: 'x', message: '' });
         await input.choosePresets(90);
         rendered = true;
         return h.render(input);
@@ -218,7 +225,7 @@ describe('a worker that lost its lease before rendering', () => {
     const renderId = await start(PAID_SPEC);
     await worker.runOnce();
     expect(rendered).toBe(false);
-    expect(fresh(renderId)).toMatchObject({ status: 'queued', presets: null });
+    expect(await fresh(renderId)).toMatchObject({ status: 'queued', presets: null });
   });
 });
 
@@ -234,8 +241,8 @@ describe('stopping', () => {
     });
     const renderId = await start(PAID_SPEC);
     await worker.run(stop.signal, 5);
-    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0, error: null });
-    expect(credits()).toBe(2);
+    expect(await fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0, error: null });
+    expect(await credits()).toBe(2);
   });
 });
 
@@ -248,10 +255,10 @@ describe('when Docker fails', () => {
     });
     const renderId = await start(PAID_SPEC);
     await expect(worker.runOnce()).rejects.toThrow('no daemon');
-    expect(fresh(renderId).status).toBe('queued');
+    expect((await fresh(renderId)).status).toBe('queued');
     await expect(worker.runOnce()).rejects.toThrow('no daemon');
-    expect(fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'internal' } });
-    expect(credits()).toBe(5);
+    expect(await fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'internal' } });
+    expect(await credits()).toBe(5);
   });
 
   it('removes a container that could not be stopped, later', async () => {
@@ -269,7 +276,7 @@ describe('when Docker fails', () => {
     expect(folders).toHaveLength(1);
     await worker.runOnce();
     expect(killed).toEqual(folders);
-    expect(fresh(renderId).status).toBe('done');
+    expect((await fresh(renderId)).status).toBe('done');
     expect(await readdir(join(h.dir, 'work'))).toEqual([]);
   });
 
@@ -304,20 +311,20 @@ describe('when Docker fails', () => {
       answer(broken);
       answer = await nextCheck();
       expect(worker.healthy()).toBe(false);
-      expect(fresh(first)).toMatchObject({ status: 'queued', attempts: 0 });
+      expect(await fresh(first)).toMatchObject({ status: 'queued', attempts: 0 });
     }
     expect(logged).toEqual(Array(2).fill('worker failed, trying again'));
 
     answer();
     answer = await nextCheck();
-    expect(fresh(first).status).toBe('done');
-    expect(fresh(second)).toMatchObject({ status: 'queued', attempts: 1 });
+    expect((await fresh(first)).status).toBe('done');
+    expect(await fresh(second)).toMatchObject({ status: 'queued', attempts: 1 });
     expect(worker.healthy()).toBe(true);
     h.clock.now += 10 * 60_000;
     expect(worker.healthy()).toBe(false);
 
     answer();
-    await expect.poll(() => fresh(second).status, { timeout: 20_000 }).toBe('done');
+    await expect.poll(async () => (await fresh(second)).status, { timeout: 20_000 }).toBe('done');
     stop.abort();
     await running;
   });
@@ -338,7 +345,7 @@ describe('a full disk', () => {
         return h.render(input);
       },
     });
-    h.store.addCredits(h.account.id, 5, 'more', 1);
+    await h.store.addCredits(h.account.id, 5, 'more', 1);
     const first = await start(PAID_SPEC);
     const second = await start(PAID_SPEC);
     const stop = new AbortController();
@@ -350,11 +357,13 @@ describe('a full disk', () => {
       )
       .toBeGreaterThan(1);
     for (const id of [first, second]) {
-      await expect.poll(() => fresh(id), patient).toMatchObject({ status: 'queued', attempts: 0 });
+      await expect
+        .poll(async () => fresh(id), patient)
+        .toMatchObject({ status: 'queued', attempts: 0 });
     }
     expect(worker.healthy()).toBe(false);
     full = false;
-    await expect.poll(() => fresh(second).status, patient).toBe('done');
+    await expect.poll(async () => (await fresh(second)).status, patient).toBe('done');
     await expect.poll(() => worker.healthy(), patient).toBe(true);
     stop.abort();
     await running;
@@ -369,10 +378,10 @@ describe('a full disk', () => {
     });
     const renderId = await start(PAID_SPEC);
     await expect(worker.runOnce()).rejects.toThrow('Renderer exited');
-    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(await fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
     // Not even started while there is no room.
     await expect(worker.runOnce()).rejects.toThrow('The disk is full');
-    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(await fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
   });
 
   it('turns down a video that might not fit before rendering it', async () => {
@@ -381,8 +390,8 @@ describe('a full disk', () => {
     h.disk.free = needed - 1;
     expect(await h.worker.runOnce()).toBe(true);
     expect(h.rendered).toEqual([]);
-    expect(fresh(tooBig)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
-    expect(credits()).toBe(5);
+    expect(await fresh(tooBig)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
+    expect(await credits()).toBe(5);
 
     for (const [spec, free] of [
       [FREE_SPEC, needed - 1],
@@ -392,7 +401,7 @@ describe('a full disk', () => {
       const fits = await start(spec);
       h.disk.free = free;
       await h.worker.runOnce();
-      expect(fresh(fits).status).toBe('done');
+      expect((await fresh(fits)).status).toBe('done');
     }
   });
 
@@ -418,8 +427,8 @@ describe('a full disk', () => {
       await h.worker.runOnce().catch(() => {});
       expect(await h.worker.runOnce()).toBe(false);
       expect(h.rendered).toHaveLength(1);
-      expect(fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
-      expect(credits()).toBe(5);
+      expect(await fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
+      expect(await credits()).toBe(5);
     },
   );
 
@@ -446,12 +455,12 @@ describe('a full disk', () => {
       });
       const renderId = await start(PAID_SPEC);
       await worker.runOnce();
-      expect(fresh(renderId).status).toBe('done');
+      expect((await fresh(renderId)).status).toBe('done');
       expect(answers).toEqual([expect.stringContaining('no room'), answers[0], 'ok']);
     });
 
     it('does not start a video in the room that those on their way have', async () => {
-      h.store.addCredits(h.account.id, 5, 'more', 1);
+      await h.store.addCredits(h.account.id, 5, 'more', 1);
       const first = await start(PAID_SPEC);
       h.clock.now += 1;
       const second = await start(PAID_SPEC);
@@ -468,12 +477,12 @@ describe('a full disk', () => {
       h.disk.free = video + 1e9 + MAX_UPLOAD_BYTES - 1;
       await h.worker.runOnce();
       expect(h.rendered).toEqual([]);
-      expect(fresh(first)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
+      expect(await fresh(first)).toMatchObject({ status: 'failed', error: { code: 'no_room' } });
 
       arrived.resolve();
       await receiving;
       await h.worker.runOnce();
-      expect(fresh(second).status).toBe('done');
+      expect((await fresh(second)).status).toBe('done');
     });
   });
 
@@ -483,7 +492,7 @@ describe('a full disk', () => {
     };
     const renderId = await start(PAID_SPEC);
     expect(await h.worker.runOnce()).toBe(true);
-    expect(fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'bad_audio' } });
+    expect(await fresh(renderId)).toMatchObject({ status: 'failed', error: { code: 'bad_audio' } });
   });
 });
 
@@ -503,12 +512,17 @@ describe('the limit on renders', () => {
     for (let i = 0; i < 4; i++, h.clock.now++) ids.push(await start(PAID_SPEC));
     while (await h.worker.runOnce());
     expect(h.rendered).toHaveLength(5);
-    expect(ids.map((id) => fresh(id).status)).toEqual(['failed', 'failed', 'queued', 'queued']);
-    const { error } = fresh(ids[1] ?? '');
+    expect((await inOrder(ids, fresh)).map(({ status }) => status)).toEqual([
+      'failed',
+      'failed',
+      'queued',
+      'queued',
+    ]);
+    const { error } = await fresh(ids[1] ?? '');
     expect(error?.code).toBe('busy');
     expect(error?.message).toContain('Try again tomorrow');
     // Two came back.
-    expect(credits()).toBe(100 - 2 * 3);
+    expect(await credits()).toBe(100 - 2 * 3);
   });
 
   it('lets what waits go on when there is room again', async () => {
@@ -525,22 +539,22 @@ describe('the limit on renders', () => {
     const { id: second } = await unlimited.createRender(h.caller, request);
     await h.worker.runOnce();
     expect(await h.worker.runOnce()).toBe(false);
-    expect(fresh(second)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(await fresh(second)).toMatchObject({ status: 'queued', attempts: 0 });
     h.clock.now = spent + DAY;
     await h.worker.runOnce();
-    expect(fresh(second).status).toBe('done');
+    expect((await fresh(second)).status).toBe('done');
   });
 
   it('puts a render back that lost the last place to another copy', async () => {
     await limited({ perDay: 1 });
     const renderId = await start(PAID_SPEC);
-    h.renderer.beforeDecoding = () => {
-      const [owner = ''] = h.store.activeOwners(h.clock.now);
-      h.store.startTry(renderId, owner, { presets: [], durationSeconds: 1 }, h.clock.now);
+    h.renderer.beforeDecoding = async () => {
+      const [owner = ''] = await h.store.activeOwners(h.clock.now);
+      await h.store.startTry(renderId, owner, { presets: [], durationSeconds: 1 }, h.clock.now);
     };
     await h.worker.runOnce();
     expect(h.rendered).toHaveLength(0);
-    expect(fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(await fresh(renderId)).toMatchObject({ status: 'queued', attempts: 0 });
   });
 
   it('counts by the time of rendering, not of asking', async () => {
@@ -559,7 +573,7 @@ describe('the limit on renders', () => {
     await start(PAID_SPEC);
     await h.worker.runOnce();
     await h.service.deleteAccount(h.account);
-    const { account } = h.service.createAccount('192.0.2.7');
+    const { account } = await h.service.createAccount('192.0.2.7');
     const again = async () => {
       const uploadId = await h.upload(account);
       const request = { uploadId, spec: FREE_SPEC, selection: inB };

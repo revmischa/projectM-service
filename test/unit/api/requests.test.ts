@@ -147,10 +147,10 @@ describe('at the limit of the day', { timeout: 20_000 }, () => {
   });
 
   it('payments and the worker go on, once they have shown that it is them', async () => {
-    const credits = () => h.store.account(h.account.id)?.credits ?? 0;
-    const before = credits();
+    const credits = async () => (await h.store.account(h.account.id))?.credits ?? 0;
+    const before = await credits();
     expect(await get('/webhooks/payments', 'stripe', await payment())).toBe(204);
-    expect(credits()).toBeGreaterThan(before);
+    expect(await credits()).toBeGreaterThan(before);
     expect(await askMany('/worker/owners', 'worker', 7000, asWorker)).toEqual({ 200: 7000 });
 
     const signed = await payment();

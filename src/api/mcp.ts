@@ -11,6 +11,7 @@ import {
   toAccountView,
   toPresetView,
   toRenderView,
+  toRenderViews,
   toUploadView,
 } from './schemas.ts';
 
@@ -55,7 +56,7 @@ export async function handleMcp(
   server.registerTool(
     'create_upload',
     { description: 'Get a URL to PUT an audio file to, as the raw request body' },
-    () => answer(() => toUploadView(service.createUpload(caller))),
+    () => answer(async () => toUploadView(await service.createUpload(caller))),
   );
   server.registerTool(
     'search_presets',
@@ -98,12 +99,15 @@ export async function handleMcp(
       inputSchema: z.strictObject({ id: renderId }),
       ...reading,
     },
-    ({ id }) => answer(() => view(service.getRender(account, id))),
+    ({ id }) => answer(async () => view(await service.getRender(account, id))),
   );
   server.registerTool(
     'list_renders',
     { description: 'The latest 50 videos, newest first', ...reading },
-    () => answer(() => ({ renders: service.listRenders(account, 50).map(view) })),
+    () =>
+      answer(async () => ({
+        renders: await toRenderViews(service, await service.listRenders(account, 50)),
+      })),
   );
   server.registerTool(
     'retry_render',
