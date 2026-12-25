@@ -256,6 +256,7 @@ export function createApp(options: AppOptions) {
     if (visitor) {
       checkOrigin(c, signIn);
       c.set('account', visitor);
+      c.header('cache-control', 'no-store');
       return next();
     }
     if (!key) {

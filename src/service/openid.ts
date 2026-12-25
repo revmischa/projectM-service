@@ -80,6 +80,9 @@ export class OpenIdProvider {
       clockTolerance: 60,
     });
     if (payload.nonce !== nonce) throw new Error('The ID token is for another sign-in');
+    // Who asked for it, if it is meant for several.
+    const { aud, azp = Array.isArray(aud) ? undefined : aud } = payload;
+    if (azp !== clientId) throw new Error('The ID token was made for someone else');
     return z.string().min(1).parse(payload.sub);
   }
 

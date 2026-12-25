@@ -5,6 +5,7 @@ import { createMiddleware } from 'hono/factory';
 import { ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
 import { SESSION_MS, type SignIn } from '../service/sign-in.ts';
+import { requestLimit } from './client.ts';
 import {
   apiKeySchema,
   errorSchema,
@@ -14,11 +15,16 @@ import {
   passkeyOptionsSchema,
   passkeyProofSchema,
   passkeySchema,
+  sessionQuerySchema,
   sessionSchema,
   signInIdSchema,
   signInUrlSchema,
+  signOutQuerySchema,
   toSessionView,
 } from './schemas.ts';
+
+/** Requests per address. Signing in takes two. */
+export const SIGN_INS_PER_MINUTE = 30;
 
 export interface SessionOptions {
   service: RenderService;
@@ -61,10 +67,15 @@ const hide = true;
 const routes = {
   get: createRoute({
     ...{ method: 'get', path: '/v1/session', hide },
+    request: { query: sessionQuerySchema },
     responses: { 200: json(sessionSchema, 'Who is here'), ...errors },
   }),
   start: createRoute({ ...{ method: 'post', path: '/v1/session', hide }, responses: done }),
-  signOut: createRoute({ ...{ method: 'delete', path: '/v1/session', hide }, responses: done }),
+  signOut: createRoute({
+    ...{ method: 'delete', path: '/v1/session', hide },
+    request: { query: signOutQuerySchema },
+    responses: done,
+  }),
   exchange: createRoute({
     ...{ method: 'post', path: '/v1/session/exchange', hide },
     request: body(keysSchema),
@@ -122,6 +133,11 @@ export function addSessionRoutes(
   const remember = (c: Context, token: string | undefined) => {
     if (token) cookie.set(c, token);
   };
+  const countTry = requestLimit(SIGN_INS_PER_MINUTE);
+  const limitTries = createMiddleware(async (c, next) => {
+    countTry(clientIp(c));
+    await next();
+  });
   const protect = createMiddleware(async (c, next) => {
     checkOrigin(c, signIn);
     c.header('cache-control', 'no-store');
@@ -129,23 +145,31 @@ export function addSessionRoutes(
   });
   app.use('/v1/session', protect);
   app.use('/v1/session/*', protect);
+  for (const path of ['exchange', 'passkeys', 'passkeys/options', 'sign-in/options', 'sign-in']) {
+    app.use(`/v1/session/${path}`, limitTries);
+  }
+  app.use('/v1/session/google', limitTries);
 
   app.openapi(routes.get, (c) => {
     const token = cookie.get(c);
     if (token && signIn.renew(token)) cookie.set(c, token);
-    return c.json(toSessionView(service, signIn, signIn.account(token)), 200);
+    const view = toSessionView(service, signIn, signIn.account(token));
+    const { buyer } = c.req.valid('query');
+    return c.json(buyer ? { ...view, isBuyer: signIn.hasAccount(token, buyer) } : view, 200);
   });
   app.openapi(routes.start, (c) => {
     remember(c, signIn.start(cookie.get(c), clientIp(c)));
     return c.body(null, 204);
   });
   app.openapi(routes.signOut, (c) => {
-    signIn.signOut(cookie.get(c));
+    const everywhere = c.req.valid('query').everywhere === 'true';
+    signIn.signOut(cookie.get(c), { everywhere });
     cookie.remove(c);
     return c.body(null, 204);
   });
   app.openapi(routes.exchange, (c) => {
-    const { token, ...result } = signIn.exchangeKeys(cookie.get(c), c.req.valid('json').keys);
+    const { keys, move } = c.req.valid('json');
+    const { token, ...result } = signIn.exchangeKeys(cookie.get(c), keys, { move });
     remember(c, token);
     return c.json(result, 200);
   });
@@ -153,7 +177,7 @@ export function addSessionRoutes(
     c.json({ ...(await signIn.startPasskey(cookie.get(c))) }, 200),
   );
   app.openapi(routes.addPasskey, async (c) => {
-    await signIn.addPasskey(cookie.get(c), c.req.valid('json'));
+    cookie.set(c, await signIn.addPasskey(cookie.get(c), c.req.valid('json')));
     return c.body(null, 204);
   });
   app.openapi(routes.startSignIn, async (c) => {
@@ -162,7 +186,7 @@ export function addSessionRoutes(
     return c.json({ ...options }, 200);
   });
   app.openapi(routes.signIn, async (c) => {
-    remember(c, await signIn.signIn(cookie.get(c), c.req.valid('json')));
+    cookie.set(c, await signIn.signIn(cookie.get(c), c.req.valid('json')));
     return c.body(null, 204);
   });
   app.openapi(routes.startGoogle, async (c) => {
@@ -173,7 +197,7 @@ export function addSessionRoutes(
   // People see this one in their browser, so it always leads back to the page.
   app.openapi(routes.finishGoogle, async (c) => {
     try {
-      remember(c, await signIn.finishGoogle(cookie.get(c), c.req.valid('query'), clientIp(c)));
+      cookie.set(c, await signIn.finishGoogle(cookie.get(c), c.req.valid('query'), clientIp(c)));
       return c.redirect('/', 302);
     } catch (error) {
       if (!(error instanceof ServiceError)) throw error;

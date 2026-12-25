@@ -25,7 +25,8 @@ type Challenge =
   /** Making a passkey for an account. */
   | { type: 'save'; accountId: string; challenge: string }
   | { type: 'sign-in'; challenge: string }
-  | ({ type: 'provider' } & OpenIdRequest);
+  /** Null for someone who has no account yet. */
+  | ({ type: 'provider'; accountId: string | null } & OpenIdRequest);
 
 export interface SignInOptions {
   store: Store;
@@ -84,8 +85,17 @@ export class SignIn {
     return this.#store.transaction(() => this.#open(token, this.#service.createWebAccount(ip).id));
   }
 
-  /** The API keys that the website used to keep. All their accounts become one. */
-  exchangeKeys(token: string | undefined, keys: string[]) {
+  /** Whether this browser is in the account that gets what someone bought, which may have moved. */
+  hasAccount(token: string | undefined, id: string): boolean {
+    return this.account(token)?.id === this.#store.currentAccount(id);
+  }
+
+  /**
+   * The API keys that the website used to keep, or that someone wrote down. The first one opens its
+   * account if there is none in this browser. Moving the others into that one makes their keys
+   * useless and leaves their free credits behind, so it only happens when someone asks for it.
+   */
+  exchangeKeys(token: string | undefined, keys: string[], { move = false } = {}) {
     return this.#store.transaction(() => {
       const accounts = keys.map((key) => this.#store.accountByKeyHash(hash(key))?.id);
       const isSaved = (id: string) => this.#store.signIns(id).length > 0;
@@ -94,24 +104,30 @@ export class SignIn {
       // A key doesn't open an account that has a sign-in, or it would be a second one.
       const open = known.filter((id) => !isSaved(id));
       const target = current ?? open[0];
-      for (const id of open) {
-        if (target && id !== target) this.#store.moveAccount(id, target, this.#now());
+      const others = open.filter((id) => id !== target);
+      if (target && move) {
+        for (const id of others) this.#store.moveAccount(id, target, this.#now());
       }
+      const indexes = (matches: (id: string | undefined) => boolean) =>
+        accounts.flatMap((id, i) => (matches(id) ? [i] : []));
       return {
         token: target && !current ? this.#open(token, target) : undefined,
         /** Which of the keys nobody knows. */
-        unknown: accounts.flatMap((id, i) => (id === undefined ? [i] : [])),
+        unknown: indexes((id) => id === undefined),
+        /** Which ones lead to accounts that could be moved into this one. */
+        others: move ? [] : indexes((id) => id !== undefined && others.includes(id)),
         needsSignIn: known.some((id) => id !== target && isSaved(id)),
       };
     });
   }
 
-  signOut(token: string | undefined): void {
+  signOut(token: string | undefined, { everywhere = false } = {}): void {
     const account = this.account(token);
     if (account && this.#store.signIns(account.id).length === 0) {
       const message = 'There is no way back into this account yet. Save it first, or delete it';
       throw new ServiceError('conflict', message);
     }
+    if (account && everywhere) this.#store.deleteSessions(account.id);
     if (token) this.#store.deleteSession(hash(token));
   }
 
@@ -134,7 +150,7 @@ export class SignIn {
         throw new ServiceError('conflict', message);
       }
       this.#store.removeSignIn(account.id, id);
-      this.#store.deleteOtherSessions(account.id, hash(token ?? ''));
+      this.#store.deleteSessions(account.id, { except: hash(token ?? '') });
     });
   }
 
@@ -158,7 +174,7 @@ export class SignIn {
     return options;
   }
 
-  async addPasskey(token: string | undefined, response: RegistrationResponseJSON): Promise<void> {
+  async addPasskey(token: string | undefined, response: RegistrationResponseJSON): Promise<string> {
     const { accountId, challenge } = this.#answer(token, 'save');
     const { registrationInfo } = await verifyRegistrationResponse({
       response,
@@ -170,13 +186,15 @@ export class SignIn {
     if (!registrationInfo) return this.#failed('not verified');
     const { id, publicKey, counter } = registrationInfo.credential;
     const transports = response.response.transports ?? [];
-    this.#store.transaction(() => {
+    return this.#store.transaction(() => {
       // Something else may have happened to the account while this was checked.
       if (this.#need(token).id !== accountId) this.#failed('another account');
       const passkey = { id, accountId, publicKey, counter, transports };
       if (!this.#store.addPasskey(passkey, this.#now())) {
         throw new ServiceError('conflict', 'This passkey is in use already');
       }
+      // Whoever knew the token from before doesn't get into the saved account.
+      return this.#open(token, accountId);
     });
   }
 
@@ -223,7 +241,8 @@ export class SignIn {
       .signInUrl(request)
       .catch((error: unknown) => this.#failed(error));
     const visitor = this.#visitor(token);
-    this.#expect(visitor ?? token, { type: 'provider', ...request });
+    const accountId = this.account(token)?.id ?? null;
+    this.#expect(visitor ?? token, { type: 'provider', accountId, ...request });
     return { url, token: visitor };
   }
 
@@ -235,7 +254,7 @@ export class SignIn {
     token: string | undefined,
     { code, state }: { code?: string | undefined; state?: string | undefined },
     ip: string,
-  ): Promise<string | undefined> {
+  ): Promise<string> {
     const google = this.#google();
     const expected = this.#answer(token, 'provider');
     if (!code || state !== expected.state) return this.#failed('no code, or another state');
@@ -245,6 +264,8 @@ export class SignIn {
     return this.#store.transaction(() => {
       const owner = this.#store.identityOwner(google.name, subject);
       const current = this.account(token);
+      // Another tab may have signed in while we asked Google.
+      if ((current?.id ?? null) !== expected.accountId) this.#failed('another account');
       const signIns = current ? this.signIns(current) : [];
       if (owner) {
         if (signIns.length > 0 && owner !== current?.id) {
@@ -258,7 +279,7 @@ export class SignIn {
       }
       const id = current?.id ?? this.#service.createWebAccount(ip).id;
       this.#store.addIdentity(google.name, subject, id, this.#now());
-      return current ? undefined : this.#open(token, id);
+      return this.#open(token, id);
     });
   }
 

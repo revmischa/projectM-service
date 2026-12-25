@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Account } from '../../../src/service/store.ts';
 import { authenticator } from './authenticator.ts';
@@ -33,7 +35,7 @@ function browser() {
     },
     save: async (device = authenticator(ORIGIN)) => {
       const options = await h.signIn.startPasskey(it.token);
-      await h.signIn.addPasskey(it.token, device.create(options));
+      it.token = await h.signIn.addPasskey(it.token, device.create(options));
       return device;
     },
     signIn: async (device: ReturnType<typeof authenticator>) => {
@@ -47,7 +49,7 @@ function browser() {
       const answer = await fetch(url, { redirect: 'manual' });
       const back = new URL(answer.headers.get('location') ?? '');
       const query = { ...Object.fromEntries(back.searchParams), ...change };
-      it.token = (await h.signIn.finishGoogle(it.token, query, IP)) ?? it.token;
+      it.token = await h.signIn.finishGoogle(it.token, query, IP);
     },
   };
   return it;
@@ -96,6 +98,45 @@ describe('sessions', () => {
     h.signIn.signOut(one.token);
     expect(h.signIn.account(one.token)).toBeUndefined();
     h.signIn.signOut(undefined);
+  });
+
+  it('get a new token whenever a way to sign in is used or added', async () => {
+    const one = browser();
+    one.start();
+    const { id } = one.account();
+    const planted = [one.token];
+    const device = await one.save();
+    planted.push(one.token);
+    await one.google();
+    planted.push(one.token);
+    await one.google();
+    planted.push(one.token);
+    await one.signIn(device);
+    expect(new Set([...planted, one.token]).size).toBe(5);
+    for (const token of planted) expect(h.signIn.account(token)).toBeUndefined();
+    expect(one.account().id).toBe(id);
+  });
+
+  it('can be ended everywhere at once', async () => {
+    const [one, two, stranger] = [browser(), browser(), browser()];
+    one.start();
+    stranger.start();
+    expect(() => h.signIn.signOut(one.token, { everywhere: true })).toThrow('no way back');
+    await two.signIn(await one.save());
+    h.signIn.signOut(one.token, { everywhere: true });
+    for (const { token } of [one, two]) expect(h.signIn.account(token)).toBeUndefined();
+    expect(stranger.account()).toBeDefined();
+    h.signIn.signOut(undefined, { everywhere: true });
+  });
+
+  it('are stored without what is in the cookie', () => {
+    const one = browser();
+    one.start();
+    const db = new DatabaseSync(join(h.dir, 'db.sqlite'), { readOnly: true });
+    const rows = db.prepare('SELECT * FROM sessions').all();
+    db.close();
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toContain(one.token);
   });
 
   it('are cleaned up when they have expired', async () => {
@@ -233,6 +274,8 @@ describe('Google', () => {
       { aud: 'x' },
       { iss: 'https://example.com' },
       { exp: 1000 },
+      { azp: 'x' },
+      { aud: ['client', 'x'] },
       { sub: '' },
     ]) {
       provider.claims = claims;
@@ -243,6 +286,24 @@ describe('Google', () => {
     await expect(one.google()).rejects.toMatchObject(failed);
     await expect(h.signIn.finishGoogle(one.token, {}, IP)).rejects.toMatchObject(failed);
     expect(h.signIn.account(one.token)).toBeUndefined();
+  });
+
+  it('changes nothing when the browser got another account in the meantime', async () => {
+    const saved = browser();
+    saved.start();
+    const device = await saved.save();
+    const one = browser();
+    one.start();
+    const { url } = await h.signIn.startGoogle(one.token);
+    const answer = await fetch(url, { redirect: 'manual' });
+    const back = new URL(answer.headers.get('location') ?? '');
+    const finishing = h.signIn.finishGoogle(one.token, Object.fromEntries(back.searchParams), IP);
+    // Another tab is faster, while we ask Google.
+    const { options } = await h.signIn.startSignIn(one.token);
+    const other = h.signIn.signIn(one.token, device.get(options));
+    await expect(finishing).rejects.toMatchObject(failed);
+    expect(h.signIn.account(await other)?.id).toBe(saved.account().id);
+    expect(h.store.identityOwner('google', provider.subject)).toBeUndefined();
   });
 
   it('never joins two accounts that both have a sign-in', async () => {
@@ -377,6 +438,39 @@ describe('moving what a browser had into the account', () => {
     expect(h.service.getRender(before, video.id)).toBeDefined();
   });
 
+  it('happens once, also from two tabs at the same time', async () => {
+    const { saved, device, visitor, before } = await both();
+    const mine = saved.account().credits;
+    buy(before);
+    const { options } = await h.signIn.startSignIn(visitor.token);
+    const answers = [device.get(options), device.get(options)];
+    const results = await Promise.allSettled(
+      answers.map((answer) => h.signIn.signIn(visitor.token, answer)),
+    );
+    expect(results.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(credits(saved.account())).toBe(mine + 5);
+    const { id } = saved.account();
+    expect(() => h.store.moveAccount(before.id, id, h.clock.now)).toThrow("can't be moved");
+    expect(credits(saved.account())).toBe(mine + 5);
+  });
+
+  it('never goes into an account that is closed', async () => {
+    const { saved, before } = await both();
+    const { id } = saved.account();
+    h.store.closeAccount(id, h.clock.now);
+    expect(() => h.store.moveAccount(before.id, id, h.clock.now)).toThrow("can't be moved");
+  });
+
+  it('tells a buyer whether the credits are in the account of this browser', async () => {
+    const { saved, device, visitor, before } = await both();
+    expect(h.signIn.hasAccount(visitor.token, before.id)).toBe(true);
+    expect(h.signIn.hasAccount(saved.token, before.id)).toBe(false);
+    await visitor.signIn(device);
+    expect(h.signIn.hasAccount(visitor.token, before.id)).toBe(true);
+    expect(h.signIn.hasAccount(undefined, before.id)).toBe(false);
+    expect(h.signIn.hasAccount(visitor.token, 'acc_unknown')).toBe(false);
+  });
+
   it('refuses an account that has a sign-in', async () => {
     const { saved, before } = await both();
     expect(() => h.store.moveAccount(saved.account().id, before.id, 0)).toThrow("can't be moved");
@@ -384,20 +478,27 @@ describe('moving what a browser had into the account', () => {
 });
 
 describe('the keys that browsers used to keep', () => {
-  it('become a session, with the videos of all of them', async () => {
+  it('open one account, and leave the others alone until someone wants them moved', async () => {
     const [first, second] = [h.service.createAccount(IP), h.service.createAccount(IP)];
     const videos = [
       await render(first.account, FREE_SPEC),
       await render(second.account, FREE_SPEC),
     ];
     buy(second.account);
+    h.store.addCredits(second.account.id, 2, 'free', h.clock.now);
     const mine = credits(first.account) ?? 0;
     const keys = [first.apiKey, 'pm_unknown', second.apiKey, second.apiKey];
     const { token, ...result } = h.signIn.exchangeKeys(undefined, keys);
-    expect(result).toEqual({ unknown: [1], needsSignIn: false });
+    expect(result).toEqual({ unknown: [1], others: [2, 3], needsSignIn: false });
+    expect(h.signIn.account(token)).toMatchObject({ id: first.account.id, credits: mine });
+    expect(h.service.authenticate(second.apiKey)).toMatchObject({ credits: 7 });
+
+    const moved = h.signIn.exchangeKeys(token, [second.apiKey], { move: true });
+    expect(moved).toEqual({ token: undefined, unknown: [], others: [], needsSignIn: false });
     const account = h.signIn.account(token);
     expect(account).toMatchObject({ id: first.account.id, credits: mine + 5 });
     if (account) expect(h.service.listRenders(account, 9)).toHaveLength(videos.length);
+    expect(() => h.service.authenticate(second.apiKey)).toThrow('Unknown API key');
     // For scripts, the current one still works.
     expect(h.service.authenticate(first.apiKey).id).toBe(first.account.id);
   });
@@ -408,7 +509,7 @@ describe('the keys that browsers used to keep', () => {
     one.token = h.signIn.exchangeKeys(undefined, [apiKey]).token;
     await one.save();
     const again = h.signIn.exchangeKeys(undefined, [apiKey]);
-    expect(again).toEqual({ token: undefined, unknown: [], needsSignIn: true });
+    expect(again).toEqual({ token: undefined, unknown: [], others: [], needsSignIn: true });
     const other = h.service.createAccount(IP);
     const mixed = h.signIn.exchangeKeys(undefined, [apiKey, other.apiKey]);
     expect(mixed.needsSignIn).toBe(true);

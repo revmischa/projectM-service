@@ -383,7 +383,8 @@ export class Store {
   moveAccount(from: string, to: string, now: number): void {
     this.transaction(() => {
       const account = this.account(from);
-      if (!account || from === to || this.signIns(from).length > 0) {
+      const isClosed = this.isClosed(from) || this.isClosed(to);
+      if (!account || from === to || isClosed || this.signIns(from).length > 0) {
         throw new Error(`Account ${from} can't be moved`);
       }
       const bought = this.#all('SELECT payment, credits FROM purchases WHERE account_id = ?', from)
@@ -501,11 +502,8 @@ export class Store {
     this.#run('DELETE FROM sessions WHERE token_hash = ?', tokenHash);
   }
 
-  deleteOtherSessions(accountId: string, tokenHash: string): void {
-    this.#run(
-      'DELETE FROM sessions WHERE account_id = ? AND token_hash != ?',
-      ...[accountId, tokenHash],
-    );
+  deleteSessions(accountId: string, { except = '' } = {}): void {
+    this.#run('DELETE FROM sessions WHERE account_id = ? AND token_hash != ?', accountId, except);
   }
 
   forgetSessions(now: number): void {

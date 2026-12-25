@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
+import { SIGN_INS_PER_MINUTE } from '../../../src/api/session.ts';
 import { authenticator } from '../service/authenticator.ts';
 import { DAY, harness } from '../service/harness.ts';
 import { fakeProvider } from '../service/provider.ts';
@@ -155,11 +156,54 @@ it('saves an account, signs out and in again, and adds and removes ways in', asy
   );
 });
 
+it('signs out everywhere', async () => {
+  await call('POST', '/v1/session');
+  const device = await save();
+  const first = cookie;
+  cookie = '';
+  const { body: options } = await call('POST', '/v1/session/sign-in/options');
+  await call('POST', '/v1/session/sign-in', device.get(options));
+  expect((await session()).account).not.toBeNull();
+  expect((await call('DELETE', '/v1/session?everywhere=true')).status).toBe(204);
+  cookie = first;
+  expect((await session()).account).toBeNull();
+});
+
+it('says whether what someone paid for is in this account', async () => {
+  await call('POST', '/v1/session');
+  const { account } = await session();
+  const asked = async (id: string) => (await call('GET', `/v1/session?buyer=${id}`)).body.isBuyer;
+  expect([await asked(account.id), await asked('acc_other')]).toEqual([true, false]);
+  expect(await session()).not.toHaveProperty('isBuyer');
+});
+
+it('keeps what the cookie gives access to out of caches', async () => {
+  await call('POST', '/v1/session');
+  for (const path of ['/v1/account', '/v1/renders']) {
+    expect((await call('GET', path)).headers.get('cache-control')).toBe('no-store');
+  }
+});
+
+it('lets one address try to sign in only so often', async () => {
+  const paths = ['sign-in/options', 'sign-in', 'google', 'exchange', 'passkeys/options'];
+  for (const path of paths) {
+    const { service, signIn } = h;
+    app = createApp({ service, signIn, clientIp: () => 'x', log: () => {} });
+    let tries = 0;
+    // Twice as many as are allowed, since a new minute may begin.
+    while (tries++ < 2 * SIGN_INS_PER_MINUTE) {
+      if ((await call('POST', `/v1/session/${path}`, {})).status === 429) break;
+    }
+    expect(tries).toBeLessThanOrEqual(2 * SIGN_INS_PER_MINUTE);
+    expect((await call('GET', '/v1/session')).status).toBe(200);
+  }
+});
+
 it('exchanges keys, and makes and revokes one', async () => {
   const { apiKey, account } = h.service.createAccount('192.0.2.7');
   const keys = [apiKey, 'pm_unknown'];
   const answer = await call('POST', '/v1/session/exchange', { keys });
-  expect(answer.body).toEqual({ unknown: [1], needsSignIn: false });
+  expect(answer.body).toEqual({ unknown: [1], others: [], needsSignIn: false });
   expect(answer.headers.get('cache-control')).toBe('no-store');
   expect(await session()).toMatchObject({ account: { id: account.id }, hasKey: true });
   expect((await call('DELETE', '/v1/session/key')).status).toBe(204);

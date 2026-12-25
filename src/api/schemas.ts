@@ -103,13 +103,22 @@ export const sessionSchema = z.object({
   hasKey: z.boolean(),
   /** Whether people can sign in with Google here. */
   google: z.boolean(),
+  /** Whether what `buyer` bought is in this account. Only if that was asked. */
+  isBuyer: z.boolean().optional(),
 });
+export const sessionQuerySchema = z.object({ buyer: z.string().max(100).optional() });
+export const signOutQuerySchema = z.strictObject({ everywhere: z.literal('true').optional() });
 
 export const apiKeySchema = newAccountSchema.pick({ apiKey: true });
-export const keysSchema = z.strictObject({ keys: z.array(z.string().max(200)).max(100) });
+export const keysSchema = z.strictObject({
+  keys: z.array(z.string().max(200)).max(100),
+  move: z.boolean().default(false),
+});
 export const exchangedSchema = z.object({
   /** Which of the keys nobody knows, counted from 0. */
   unknown: z.array(z.number().int()),
+  /** Which ones lead to accounts that could be moved into this one, with `move`. */
+  others: z.array(z.number().int()),
   /** One of them belongs to an account that has a sign-in, so that is the way in. */
   needsSignIn: z.boolean(),
 });
