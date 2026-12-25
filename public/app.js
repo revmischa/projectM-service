@@ -1384,7 +1384,7 @@ async function useSample({ id, title }) {
 }
 
 async function showSamples() {
-  const response = await fetch('/samples/index.json').catch(() => null);
+  const response = await fetch('/samples/index.json', { cache: 'no-cache' }).catch(() => null);
   if (!response?.ok) return;
   const { by, samples } = await response.json();
   if (samples.length === 0) return;
