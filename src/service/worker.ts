@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, stat, statfs } from 'node:fs/promises';
+import { constants, mkdir, open, readdir, statfs } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { PresetCatalog } from '../presets/catalog.ts';
@@ -344,10 +344,19 @@ export class Worker {
 
 /** The picture for people to look at, unless it is gone already or isn't one. */
 async function readFrame(path: string): Promise<string | undefined> {
-  const { size } = await stat(path).catch(() => ({ size: 0 }));
-  if (size === 0 || size > MAX_FRAME_CHARS * 0.75) return undefined;
-  const bytes = await readFile(path).catch(() => Buffer.alloc(0));
-  return bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? bytes.toString('base64') : undefined;
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
+  // The renderer can still change what is there, so everything goes by what was opened.
+  const file = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK).catch(() => undefined);
+  if (!file) return undefined;
+  try {
+    const stats = await file.stat();
+    if (!stats.isFile() || stats.size > MAX_FRAME_CHARS * 0.75) return undefined;
+    const { buffer, bytesRead } = await file.read(Buffer.alloc(stats.size), 0, stats.size, 0);
+    const bytes = buffer.subarray(0, bytesRead);
+    return bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? bytes.toString('base64') : undefined;
+  } finally {
+    await file.close();
+  }
 }
 
 function describe(error: unknown): Record<string, unknown> {

@@ -75,6 +75,9 @@ export interface SignInMethod {
   createdAt: number;
 }
 
+/** What a worker said, and when. */
+type Reported = Progress & { saidAt: number };
+
 export interface RenderFailure {
   code: string;
   message: string;
@@ -995,7 +998,10 @@ export class Store {
          ) RETURNING *`,
         ...[owner, leaseUntil, now],
       );
-      return row && toRender(row);
+      if (!row) return undefined;
+      // What another worker said about it before.
+      await this.#run('DELETE FROM progress WHERE render_id = ?', String(row.id));
+      return toRender(row);
     });
   }
 
@@ -1005,31 +1011,27 @@ export class Store {
     return (await this.#run(sql, ...values, id, owner)) > 0;
   }
 
-  /** Not one that was claimed too long ago. */
+  /**
+   * Not one that was claimed too long ago. With `progress`, also saves how far it is. A frame stays
+   * until there is another one.
+   */
   async renewLease(
     id: string,
     owner: string,
     leaseUntil: number,
-    { claimedAfter = 0 } = {},
+    { claimedAfter = 0, progress }: { claimedAfter?: number; progress?: Reported | undefined } = {},
   ): Promise<boolean> {
-    const sql = `UPDATE renders SET lease_until = ?
+    const renew = `UPDATE renders SET lease_until = ?
       WHERE id = ? AND owner = ? AND status = 'rendering' AND claimed_at >= ?`;
-    return (await this.#run(sql, leaseUntil, id, owner, claimedAfter)) > 0;
-  }
-
-  /** Returns whether the owner still has it. A frame stays until there is another one. */
-  async saveProgress(
-    id: string,
-    owner: string,
-    { seconds, frame }: Progress,
-    now: number,
-  ): Promise<boolean> {
+    const isRenewed = async () => (await this.#run(renew, leaseUntil, id, owner, claimedAfter)) > 0;
+    if (!progress) return isRenewed();
     return this.transaction(async () => {
-      if (!(await this.renderOf(id, owner))) return false;
-      const sql = `INSERT INTO progress (render_id, seconds, said_at, frame) VALUES (?, ?, ?, ?)
+      if (!(await isRenewed())) return false;
+      const { seconds, saidAt, frame = null } = progress;
+      const save = `INSERT INTO progress (render_id, seconds, said_at, frame) VALUES (?, ?, ?, ?)
         ON CONFLICT (render_id) DO UPDATE SET seconds = excluded.seconds,
           said_at = excluded.said_at, frame = coalesce(excluded.frame, progress.frame)`;
-      await this.#run(sql, id, seconds, now, frame ?? null);
+      await this.#run(save, id, seconds, saidAt, frame);
       return true;
     });
   }
@@ -1055,7 +1057,8 @@ export class Store {
   async unfinishedWithProgress(): Promise<Unfinished[]> {
     const rows = await this.#all(
       `SELECT renders.id, spec, credits, created_at, duration_seconds, status, seconds, said_at,
-         (SELECT max(started_at) FROM render_tries WHERE render_id = renders.id) AS started_at
+         (SELECT max(started_at) FROM render_tries
+          WHERE render_id = renders.id AND started_at >= claimed_at) AS started_at
        FROM renders LEFT JOIN progress ON render_id = renders.id
        WHERE status IN ('queued', 'rendering')`,
     );

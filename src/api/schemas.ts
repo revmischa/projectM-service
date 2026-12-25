@@ -193,7 +193,8 @@ export const renderSchema = z
       description: 'How much of the video there is, from 0 to 1. Null once it is done or failed',
     }),
     secondsLeft: z.number().int().nullable().openapi({
-      description: 'A guess at how long until it is done, with the wait in line',
+      description:
+        'A guess at how long until it is done, with the wait in line. Null while rendering is paused',
     }),
     frameUrl: z.string().nullable().openapi({
       description: 'A small JPEG of the part that is being made. Needs the same key',

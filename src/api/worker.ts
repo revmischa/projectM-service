@@ -67,6 +67,7 @@ export interface WorkerRoutesOptions {
 
 /** It may call many times a second. */
 const SAVE_SEEN_MS = 5000;
+const GONE_SECONDS = 120;
 
 /** Knows when the worker on another machine was last heard of, by any copy of the service. */
 export class RemoteWorker {
@@ -81,6 +82,12 @@ export class RemoteWorker {
     if (now - this.#savedAt < SAVE_SEEN_MS) return;
     await this.#store.saveWorkerSeen('remote', now);
     this.#savedAt = now;
+  }
+
+  /** It asks for work every few seconds, and says that it still works while it renders. */
+  async isGone(now: number): Promise<boolean> {
+    const seconds = await this.silentSeconds(now);
+    return seconds === null || seconds > GONE_SECONDS;
   }
 
   /** Null if never. */

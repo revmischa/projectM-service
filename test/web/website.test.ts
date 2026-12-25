@@ -617,6 +617,37 @@ it('lets the keyboard pass the presets with one Tab, and move between them with 
   expect(await focused()).toBe(shuffled[4]);
 });
 
+it('goes back when a video is started over, and says when nothing is made', async () => {
+  let isPaused = false;
+  await start({ isPaused: async () => isPaused });
+  const [far, again, over] = [1, 2, 3].map(() => Promise.withResolvers<void>());
+  h.renderer.during = async ({ onProgress }) => {
+    const report = (seconds: number) => {
+      h.clock.now += 20_000;
+      return onProgress?.({ seconds, durationSeconds: 90, framePath: '/nothing' });
+    };
+    await report(80);
+    await far?.promise;
+    // The page never hears that there was nothing in between.
+    await report(20);
+    await again?.promise;
+    isPaused = true;
+    h.clock.now += 20_000;
+    await over?.promise;
+  };
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  const bar = page.getByRole('progressbar', { name: 'How much of the video is made' });
+  const made = async () => Number(await bar.getAttribute('value'));
+  await expect.poll(made).toBeGreaterThan(0.88);
+  far?.resolve();
+  await expect.poll(made).toBeLessThan(0.5);
+  again?.resolve();
+  await page.getByText("We're taking a break").waitFor();
+  over?.resolve();
+  await videos().first().locator('video').waitFor();
+});
+
 it('says how long it will take while it waits, and shows it on a phone', async () => {
   await page.setViewportSize({ width: 375, height: 700 });
   h.store.claimRender = async () => undefined;

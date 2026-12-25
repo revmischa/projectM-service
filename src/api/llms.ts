@@ -36,7 +36,7 @@ Send JSON with \`Content-Type: application/json\`. Anything we don't know in it 
    Up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB, any common format. The link works for ${linkTime}.
 3. \`POST /v1/renders\` with \`{"uploadId": "..."}\` returns a render.
 4. \`GET /v1/renders/{id}\` every 5 seconds until \`status\` is \`done\` or \`failed\`. \`secondsLeft\` is a
-   guess at how long that takes. Then download \`videoUrl\`. That link works for
+   guess at how long that takes, or null while we don't render anything. Then download \`videoUrl\`. That link works for
    ${linkTime}. Get the render again for a new one.
 
 Send an \`Idempotency-Key\` header when starting a render, so that repeating a request that timed out

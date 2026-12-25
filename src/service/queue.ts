@@ -189,8 +189,10 @@ export class LocalQueue implements Queue {
   ) {
     const now = this.#now();
     const claimedAfter = Math.max(0, now - maxMs);
-    const isOwned = await this.#store.renewLease(id, owner, now + this.#leaseMs, { claimedAfter });
-    return isOwned && progress ? this.#store.saveProgress(id, owner, progress, now) : isOwned;
+    return this.#store.renewLease(id, owner, now + this.#leaseMs, {
+      claimedAfter,
+      progress: progress && { ...progress, saidAt: now },
+    });
   }
 
   async fetchUpload({ uploadId }: Job, _owner: string, path: string) {

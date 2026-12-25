@@ -16,8 +16,10 @@ export function about(seconds) {
 function describe({ status, queuePosition }, left) {
   if (status === 'queued') {
     const line = queuePosition ? `${queuePosition} ahead in line` : 'Up next';
+    if (left === null) return `${line}. We're taking a break, and go on by ourselves later`;
     return `${line}. Done in about ${about(left)}`;
   }
+  if (left === null) return "We're taking a break, and go on by ourselves later";
   return `About ${about(left)} left`;
 }
 
@@ -42,14 +44,14 @@ export function showProgress(first) {
   function draw() {
     const since = (performance.now() - answeredAt) / 1000;
     const { status, progress, secondsLeft } = render;
-    text.textContent = describe(render, Math.max(0, secondsLeft - since));
+    text.textContent = describe(render, secondsLeft && Math.max(0, secondsLeft - since));
     if (status === 'queued' || !progress) {
       // Without a value it only shows that something happens.
       bar.removeAttribute('value');
       shown = 0;
       return;
     }
-    const expected = progress + ((1 - progress) * since) / Math.max(secondsLeft, 1);
+    const expected = secondsLeft ? progress + ((1 - progress) * since) / secondsLeft : progress;
     // Checking and storing the video comes after the last frame.
     shown = Math.max(shown, Math.min(expected, 0.99));
     bar.value = shown;
@@ -79,7 +81,7 @@ export function showProgress(first) {
   }
 
   function update(next) {
-    if (render.progress && !next.progress) shown = 0;
+    if (next.progress < render.progress) shown = 0;
     render = next;
     answeredAt = performance.now();
     draw();

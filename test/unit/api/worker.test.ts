@@ -142,6 +142,8 @@ describe('a worker on another machine', () => {
     expect(await worker.runOnce()).toBe(false);
     expect(await remote.silentSeconds(h.clock.now + 5000)).toBe(5);
     expect(await new RemoteWorker(h.store).silentSeconds(h.clock.now + 5000)).toBe(5);
+    expect(await remote.isGone(h.clock.now + 60_000)).toBe(false);
+    expect(await remote.isGone(h.clock.now + 180_000)).toBe(true);
   });
 
   it('reports failures, which gives the credits back', async () => {

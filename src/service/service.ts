@@ -6,7 +6,7 @@ import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
 import { ServiceError } from './errors.ts';
 import { isAtStoredLimit, limitsFor } from './network.ts';
-import { secondsLeft } from './progress.ts';
+import { type Finished, secondsLeft, type Unfinished } from './progress.ts';
 import { newSeed, type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
 import { type Account, lockOf, type Render, type Store } from './store.ts';
 import {
@@ -67,8 +67,18 @@ export interface RenderServiceOptions {
   /** Closes a payment page, so that nobody can pay there anymore. */
   expireCheckout?: ((checkout: string) => Promise<void>) | undefined;
   log?: (message: string, details: Record<string, unknown>) => void;
+  /** Whether nothing is being rendered, since there is no worker at the moment. */
+  isPaused?: () => Promise<boolean>;
   now?: () => number;
 }
+
+/** All that is being made or waits, and the latest that are done. */
+interface Line {
+  unfinished: Unfinished[];
+  finished: Finished[];
+  isPaused: boolean;
+}
+const LINE_MS = 3000;
 
 /** What the API, the website and the MCP server all go through. */
 export class RenderService {
@@ -80,7 +90,9 @@ export class RenderService {
   readonly #budget: RenderBudget;
   readonly #expireCheckout: (checkout: string) => Promise<void>;
   readonly #log: (message: string, details: Record<string, unknown>) => void;
+  readonly #isPaused: () => Promise<boolean>;
   readonly #now: () => number;
+  #lineRead: { at: number; line: Promise<Line> } | undefined;
 
   constructor(options: RenderServiceOptions) {
     this.catalog = options.catalog;
@@ -91,6 +103,7 @@ export class RenderService {
     this.#budget = options.budget ?? new RenderBudget(options.store);
     this.#expireCheckout = options.expireCheckout ?? (async () => {});
     this.#log = options.log ?? (() => {});
+    this.#isPaused = options.isPaused ?? (async () => false);
     this.#now = options.now ?? Date.now;
   }
 
@@ -390,20 +403,40 @@ export class RenderService {
     return render.status === 'queued' ? await this.#store.queuePosition(render) : null;
   }
 
-  /** How far one is that isn't done, and a guess at when it will be. */
-  async progress(render: Render): Promise<{ made: number; secondsLeft: number } | null> {
+  /**
+   * How far one is that isn't done, and a guess at when it will be. That is null while nothing is
+   * rendered because the worker is gone.
+   */
+  async progress(render: Render): Promise<{ made: number; secondsLeft: number | null } | null> {
     const { id, status, durationSeconds } = render;
     if (status !== 'queued' && status !== 'rendering') return null;
-    const [unfinished, finished, seconds] = await Promise.all([
-      this.#store.unfinishedWithProgress(),
-      this.#store.latestFinished(),
-      status === 'rendering' ? this.#store.madeSeconds(id) : 0,
-    ]);
-    const left = secondsLeft(id, { unfinished, finished, now: this.#now() });
+    const now = this.#now();
+    let line = await this.#line();
+    // Asked for just now.
+    if (!line.unfinished.some((one) => one.id === id)) line = await this.#line({ fresh: true });
+    const left = secondsLeft(id, { ...line, now });
     // It got done in the meantime.
     if (left === null) return null;
+    const seconds = status === 'rendering' ? await this.#store.madeSeconds(id) : null;
     const made = durationSeconds && seconds ? Math.min(1, seconds / durationSeconds) : 0;
-    return { made, secondsLeft: left };
+    return { made, secondsLeft: line.isPaused ? null : left };
+  }
+
+  /** What the guesses go by. Everyone who waits asks all the time, so they share it for a moment. */
+  #line({ fresh = false } = {}): Promise<Line> {
+    const now = this.#now();
+    if (!fresh && this.#lineRead && now - this.#lineRead.at < LINE_MS) return this.#lineRead.line;
+    const line = Promise.all([
+      this.#store.unfinishedWithProgress(),
+      this.#store.latestFinished(),
+      this.#isPaused(),
+    ]).then(([unfinished, finished, isPaused]) => ({ unfinished, finished, isPaused }));
+    const read = { at: now, line };
+    this.#lineRead = read;
+    line.catch(() => {
+      if (this.#lineRead === read) this.#lineRead = undefined;
+    });
+    return line;
   }
 
   /** The latest picture of a video that is being made, as a JPEG. */
