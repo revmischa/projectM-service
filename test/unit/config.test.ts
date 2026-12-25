@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../../src/config.ts';
 
+const LIMITS = {
+  ...{ MAX_RENDERS_PER_DAY: '50', MAX_RENDERS_PER_MONTH: '500' },
+  ...{ MAX_DOWNLOAD_GB_PER_DAY: '50', MAX_STORED_GB: '40' },
+};
+
 describe('loadConfig', () => {
   it('wants a rootless Docker to render for a public address', () => {
-    const env = { PUBLIC_URL: 'https://example.com', LINK_SECRET: 'x'.repeat(32) };
+    const env = { PUBLIC_URL: 'https://example.com', LINK_SECRET: 'x'.repeat(32), ...LIMITS };
     expect(loadConfig(env).renderer.rootlessOnly).toBe(true);
     expect(loadConfig({ ...env, ALLOW_ROOT_DOCKER: 'true' }).renderer.rootlessOnly).toBe(false);
     expect(loadConfig({}).renderer.rootlessOnly).toBe(false);
-    expect(loadConfig({ HOST: '0.0.0.0' }).renderer.rootlessOnly).toBe(true);
+    expect(loadConfig({ HOST: '0.0.0.0', ...LIMITS }).renderer.rootlessOnly).toBe(true);
     expect(loadConfig({ HOST: '::1' }).renderer.rootlessOnly).toBe(false);
   });
 
@@ -64,9 +69,31 @@ describe('loadConfig', () => {
 
   it('needs a lasting secret for links once it is public', () => {
     const PUBLIC_URL = 'https://example.com';
-    expect(() => loadConfig({ PUBLIC_URL })).toThrow('LINK_SECRET');
-    const config = loadConfig({ PUBLIC_URL, LINK_SECRET: 'x'.repeat(32) });
+    expect(() => loadConfig({ PUBLIC_URL, ...LIMITS })).toThrow('LINK_SECRET');
+    const config = loadConfig({ PUBLIC_URL, LINK_SECRET: 'x'.repeat(32), ...LIMITS });
     expect(config.publicUrl).toBe(PUBLIC_URL);
+  });
+
+  it.each([
+    ['a public address', { PUBLIC_URL: 'https://example.com', LINK_SECRET: 'x'.repeat(32) }],
+    ['every address of the machine', { HOST: '0.0.0.0' }],
+    ['one address of the machine', { HOST: '192.0.2.1' }],
+  ])('needs every limit on what it can cost to serve %s', (_name, env) => {
+    expect(() => loadConfig(env)).toThrow(`needs ${Object.keys(LIMITS).join(', ')}`);
+    const { MAX_RENDERS_PER_MONTH: _, ...others } = LIMITS;
+    expect(() => loadConfig({ ...env, ...others })).toThrow(/needs MAX_RENDERS_PER_MONTH\./);
+    const empty = { ...LIMITS, MAX_STORED_GB: '' };
+    expect(() => loadConfig({ ...env, ...empty })).toThrow(/needs MAX_STORED_GB\./);
+    expect(loadConfig({ ...env, ...LIMITS, MAX_RENDERS_PER_DAY: '0' }).renderLimits.perDay).toBe(0);
+  });
+
+  it('gives an account a tenth of the room for videos, unless told otherwise', () => {
+    expect(loadConfig({}).renderLimits.storedBytes).toBeUndefined();
+    expect(loadConfig(LIMITS).renderLimits).toMatchObject({
+      ...{ storedBytes: 40e9, storedBytesPerAccount: 4e9 },
+    });
+    const { renderLimits } = loadConfig({ ...LIMITS, MAX_STORED_GB_PER_ACCOUNT: '7.5' });
+    expect(renderLimits.storedBytesPerAccount).toBe(7.5e9);
   });
 
   it('only pretends to sell credits on this machine', () => {

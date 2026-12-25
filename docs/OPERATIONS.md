@@ -40,7 +40,8 @@ twice. During a deploy two videos can be rendering at once, one per copy.
   allowed its own time limit on top, so a long video is not a failure. The log has the reason.
 - `waitingSeconds` is how long the oldest video has been in the queue. It never makes the check fail, since a
   restart doesn't help. Set an alert on it. It also grows when `MAX_RENDERS_PER_DAY` or
-  `MAX_RENDERS_PER_MONTH` is reached, since videos in the queue then wait for the next day or month.
+  `MAX_RENDERS_PER_MONTH` is reached, since videos in the queue then wait for the next day or month, and at
+  `MAX_STORED_GB`, until older videos expire.
 - `commit` comes from the `COMMIT` setting, or from git when running from a checkout.
 
 Restart the service when `/health` fails or doesn't answer for a few minutes. The process also exits if it can't
@@ -152,6 +153,9 @@ A 20 minute video in 4K60 can take 9 GB, and twice that in `DATA_DIR/work` while
 is stopped when a file gets over 12 GB, or all its files together over 24 GB. That is checked once a second and doesn't see
 deleted files that are still open, so only a disk of a fixed size is a real limit. Use a disk of its own for
 `DATA_DIR`, so that a full one doesn't stop the machine, and set an alert on the free space.
+
+`MAX_STORED_GB` keeps finished videos from filling the disk. Leave 30 GB of it for making the longest video, uploads
+and the database. Videos from before this setting existed aren't counted.
 
 Uploads are refused below 5 GB. Below 1 GB nothing is rendered: videos stay in the queue without losing an
 attempt, and go on by themselves once there is room. After two minutes of that `/health` fails.

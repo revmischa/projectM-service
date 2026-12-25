@@ -161,7 +161,7 @@ describe('a render whose worker died', () => {
 
     const failure = { code: 'internal', message: '' };
     expect(h.store.failRender(render, 'slow', failure, h.clock.now)).toBe(false);
-    expect(h.store.finishRender(renderId, 'slow', 1, 2)).toBe(false);
+    expect(h.store.finishRender(renderId, 'slow', { now: 1, expiresAt: 2, bytes: 3 })).toBe(false);
     expect(h.store.requeueRender(renderId, 'slow', { countAttempt: true })).toBe(false);
     expect(h.store.startTry(renderId, 'slow', { presets: [], durationSeconds: 1 }, 1)).toBe(false);
     expect(h.store.renewLease(renderId, 'slow', 1)).toBe(false);

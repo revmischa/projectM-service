@@ -109,8 +109,22 @@ set these as well when it runs on a public address:
   in a calendar month in UTC. Rendering one again because it came out black or frozen counts again. Neither
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
   came out black fails and is refunded.
+- `MAX_STORED_GB` limits the room that finished videos take together, until they expire or are deleted. Then new ones
+  are refused and waiting ones wait, so at most one video goes over it. An account gets a tenth of it, or what
+  `MAX_STORED_GB_PER_ACCOUNT` says, plus what it had waiting when it got there.
 - `MAX_DOWNLOAD_GB_PER_DAY` limits everyone's downloads together. A single video can be downloaded 10
   times a day. The samples get at most a fifth of the total.
+
+It doesn't start without these limits when `PUBLIC_URL` or `HOST` lets other machines reach it, and says which ones are
+missing. For a preview on a disk of 100 GB, these are numbers to start with. 0 allows nothing, and a very large number
+is as good as no limit.
+
+```sh
+MAX_RENDERS_PER_DAY=50
+MAX_RENDERS_PER_MONTH=500
+MAX_DOWNLOAD_GB_PER_DAY=50
+MAX_STORED_GB=40
+```
 
 Uploads are refused when less than 5 GB of disk is free. One that no video is made from is deleted after
 two hours, the others after three days.

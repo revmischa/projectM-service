@@ -275,6 +275,8 @@ export class RenderService {
         'Too many of your videos failed today. Try again tomorrow, with another song or other presets',
       );
     }
+    const noRoom = this.#budget.accountRefusal(accountId);
+    if (noRoom) throw new ServiceError('rate_limited', noRoom);
     const { maxActive } = tierFor(credits);
     if (this.#store.activeRenders(accountId) >= maxActive) {
       throw new ServiceError(

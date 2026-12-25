@@ -154,7 +154,7 @@ export function workerRoutes(options: WorkerRoutesOptions, worker = new RemoteWo
       published = true;
     };
     try {
-      return c.json({ mine: await queue.finish(render.id, owner, publish) });
+      return c.json({ mine: await queue.finish(render.id, owner, { key: pending, publish }) });
     } catch (error) {
       // Saving can still fail after it. The worker asks again, and has to find its video.
       if (published) storage.rename(video, pending);

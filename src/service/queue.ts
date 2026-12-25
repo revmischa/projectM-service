@@ -132,15 +132,19 @@ export class LocalQueue implements Queue {
     await this.#storage.store(videoKey(id), path);
   }
 
-  /** `publish` puts the video in its place. If either fails, neither has happened. */
-  async finish(id: string, owner: string, publish?: () => void) {
+  /**
+   * `video` says where the video is, if that isn't its place yet, and `publish` puts it there. If
+   * either fails, neither has happened.
+   */
+  async finish(id: string, owner: string, video?: { key: string; publish: () => void }) {
+    const bytes = await this.#storage.size(video?.key ?? videoKey(id));
     return this.#store.transaction(() => {
       const render = this.#store.renderOf(id, owner);
       if (!render) return false;
       const now = this.#now();
       const expiresAt = now + tierFor(render.credits).keepVideoMs;
-      if (!this.#store.finishRender(id, owner, now, expiresAt)) return false;
-      publish?.();
+      if (!this.#store.finishRender(id, owner, { now, expiresAt, bytes })) return false;
+      video?.publish();
       return true;
     });
   }

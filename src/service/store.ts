@@ -227,6 +227,9 @@ export const MIGRATIONS = [
    CREATE INDEX accounts_by_moved_key ON accounts (moved_key_hash);
    -- Credits to give back if it fails, if that isn't what it cost.
    ALTER TABLE renders ADD COLUMN refundable INTEGER;`,
+  `-- How much room the video takes, for as long as it is there.
+   ALTER TABLE renders ADD COLUMN bytes INTEGER;
+   CREATE INDEX renders_stored ON renders (account_id, bytes) WHERE expires_at IS NOT NULL;`,
 ];
 
 const ACCOUNT = 'SELECT id, credits, credits_owed AS creditsOwed FROM accounts';
@@ -921,9 +924,20 @@ export class Store {
     });
   }
 
-  finishRender(id: string, owner: string, now: number, expiresAt: number): boolean {
-    const set = "status = 'done', finished_at = ?, expires_at = ?";
-    return this.#updateOwned(id, owner, set, now, expiresAt);
+  finishRender(
+    id: string,
+    owner: string,
+    video: { now: number; expiresAt: number; bytes: number },
+  ): boolean {
+    const set = "status = 'done', finished_at = ?, expires_at = ?, bytes = ?";
+    return this.#updateOwned(id, owner, set, video.now, video.expiresAt, video.bytes);
+  }
+
+  /** What the videos that are still there take, of everybody or of one account. */
+  storedBytes(accountId?: string): number {
+    const sql = 'SELECT coalesce(sum(bytes), 0) AS bytes FROM renders WHERE expires_at IS NOT NULL';
+    const row = accountId ? this.#get(`${sql} AND account_id = ?`, accountId) : this.#get(sql);
+    return Number(row?.bytes);
   }
 
   /** To the account that has it now. */

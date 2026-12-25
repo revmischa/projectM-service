@@ -123,6 +123,11 @@ export class LocalStorage implements Storage {
     );
   }
 
+  async size(key: string): Promise<number> {
+    const { size } = await stat(this.path(key)).catch(() => ({ size: 0 }));
+    return size;
+  }
+
   async fetch(key: string, path: string): Promise<void> {
     await copyFile(this.path(key), path);
   }

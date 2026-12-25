@@ -102,6 +102,7 @@ describe('a worker on another machine', () => {
     expect(status(id)).toMatchObject({ status: 'done', durationSeconds: 90 });
     expect(status(id).presets).toHaveLength(3);
     expect(await h.storage.exists(videoKey(id))).toBe(true);
+    expect(h.store.storedBytes()).toBe(MP4.length);
     expect(await worker.runOnce()).toBe(false);
     expect(remote.silentSeconds(h.clock.now + 5000)).toBe(5);
   });
