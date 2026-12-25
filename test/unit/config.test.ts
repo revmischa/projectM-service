@@ -117,4 +117,29 @@ describe('loadConfig', () => {
   it('refuses a short secret', () => {
     expect(() => loadConfig({ LINK_SECRET: 'short' })).toThrow();
   });
+
+  it('needs everything for files in S3 or for the queue, and a worker elsewhere', () => {
+    const WORKER_TOKEN = 'x'.repeat(32);
+    const bucket = {
+      ...{ S3_BUCKET: 'videos', DOWNLOADS_URL: 'https://videos.example' },
+      ...{ DOWNLOADS_KEY_ID: 'K1', DOWNLOADS_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----' },
+    };
+    const queue = {
+      QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/work',
+      QUEUE_LISTENER_ROLE: 'arn:aws:iam::123456789012:role/worker',
+    };
+    const config = loadConfig({ ...bucket, ...queue, WORKER_TOKEN });
+    expect(config.bucket).toMatchObject({ name: 'videos', downloads: { keyPairId: 'K1' } });
+    expect(config.queue).toMatchObject({ url: queue.QUEUE_URL });
+    expect(loadConfig({ WORKER_TOKEN })).toMatchObject({ bucket: undefined, queue: undefined });
+    expect(() => loadConfig({ ...bucket, DOWNLOADS_KEY_ID: '', WORKER_TOKEN })).toThrow('need all');
+    expect(() => loadConfig({ ...queue, QUEUE_URL: '', WORKER_TOKEN })).toThrow('QUEUE_URL');
+    expect(() => loadConfig(bucket)).toThrow('set WORKER_TOKEN');
+    const plain = { ...bucket, DOWNLOADS_URL: 'http://videos.example', WORKER_TOKEN };
+    expect(() => loadConfig(plain)).toThrow('DOWNLOADS_URL');
+    const open = { HOST: '0.0.0.0', ...LIMITS, WORKER_TOKEN };
+    expect(loadConfig({ ...open, ...queue }).queue).toBeDefined();
+    expect(() => loadConfig({ ...open, ...bucket })).toThrow('only for this machine');
+    expect(() => loadConfig(queue)).toThrow('set WORKER_TOKEN');
+  });
 });

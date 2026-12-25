@@ -79,7 +79,7 @@ async function start(
     token,
     log,
     now,
-    publicUrl: publicUrl ?? url,
+    filesUrl: publicUrl ?? url,
     doorbell: async () => login,
   };
   service.route('/', workerRoutes(options, remote));
@@ -426,8 +426,17 @@ describe('a worker on another machine', () => {
     await start({}, { publicUrl: 'http://192.0.2.1' });
     const id = await ask();
     const lost = workerWith({ url, token, presets: h.catalog.version });
-    await expect(lost.runOnce()).rejects.toThrow('PUBLIC_URL');
+    await expect(lost.runOnce()).rejects.toThrow('FILES_URL');
     expect((await h.store.render(id, h.account.id))?.status).toBe('queued');
+
+    server.close();
+    await h.close();
+    await start({}, { publicUrl: 'https://bucket.example' });
+    await ask();
+    const claim = (filesOrigin: string) =>
+      new RemoteQueue({ url, token, presets: h.catalog.version, filesOrigin }).claim('worker-a');
+    await expect(claim('https://other.example')).rejects.toThrow('FILES_URL');
+    expect((await claim('https://bucket.example')).job).toBeDefined();
   });
 
   it('asks for another link when one no longer works', async () => {
@@ -611,7 +620,12 @@ describe('workerRoutes', () => {
     file(gzipSync('1'), { 'content-encoding': 'gzip' });
     await expect(fetching()).rejects.toThrow('compressed');
     link = 'http://192.0.2.1/files/uploads/a';
-    await expect(fetching()).rejects.toThrow('not encrypted');
+    await expect(fetching()).rejects.toThrow('FILES_URL');
+    const strict = new RemoteQueue({
+      ...{ url, token, presets: '', filesOrigin: 'https://files.example' },
+    });
+    link = 'https://192.0.2.1/files/uploads/a';
+    await expect(strict.fetchUpload(job, 'worker-a', path, signal)).rejects.toThrow('FILES_URL');
     answer = () => new Response('x'.repeat(2 ** 20 + 1));
     await expect(queue.activeOwners()).rejects.toThrow('more than');
     answer = () => new Response('{}');
@@ -678,7 +692,7 @@ describe('workerRoutes', () => {
       },
       { port: 0, host: '127.0.0.1' },
     );
-    // Only https is allowed elsewhere, and tests have no certificate.
+    // As it would be with a real bucket, but tests have no certificate.
     const at = `http://127.0.0.1:${(bucket.address() as AddressInfo).port}`;
     const realFetch = globalThis.fetch;
     const viaHttps = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
@@ -701,7 +715,7 @@ describe('workerRoutes', () => {
 
     const path = join(h.dir, 'video.mp4');
     await writeFile(path, '0123456789');
-    const queue = new RemoteQueue({ url, token, presets: '' });
+    const queue = new RemoteQueue({ url, token, presets: '', filesOrigin: 'https://bucket' });
     const { signal } = new AbortController();
     const store = () => queue.storeVideo(id, 'worker-a', path, signal);
     await expect(store()).rejects.toThrow('503');

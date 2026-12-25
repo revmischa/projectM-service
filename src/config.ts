@@ -59,6 +59,19 @@ const envSchema = z.object({
    * Without it, this process renders.
    */
   WORKER_TOKEN: tokenSchema.optional(),
+  /**
+   * Keeps songs and videos in this bucket of S3 and not in DATA_DIR. Downloads go through CloudFront, which
+   * needs its address, the id of a public key it knows, and the private one in PEM.
+   */
+  S3_BUCKET: z.string().optional(),
+  DOWNLOADS_URL: z.url({ protocol: /^https$/ }).optional(),
+  DOWNLOADS_KEY_ID: z.string().optional(),
+  DOWNLOADS_PRIVATE_KEY: z.string().startsWith('-----BEGIN').optional(),
+  /** An SQS queue that tells the worker about new videos, and the role that lets it listen there. */
+  QUEUE_URL: z.url().optional(),
+  QUEUE_LISTENER_ROLE: z.string().startsWith('arn:').optional(),
+  /** Something that plays AWS, for tests. */
+  AWS_ENDPOINT_URL: z.url().optional(),
   /** Lets a public service render with a Docker that runs as root. Not for songs from strangers. */
   ALLOW_ROOT_DOCKER: z.stringbool().default(false),
   /** Everything that is sent, the website included. Set this wherever sending data costs money. */
@@ -108,6 +121,27 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   if (Boolean(clientId) !== Boolean(clientSecret)) {
     throw new Error('Signing in with Google needs GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET');
   }
+  const endpoint = values.AWS_ENDPOINT_URL;
+  const { S3_BUCKET: name, DOWNLOADS_URL: url } = values;
+  const { DOWNLOADS_KEY_ID: keyPairId, DOWNLOADS_PRIVATE_KEY: privateKey } = values;
+  const bucket =
+    name && url && keyPairId && privateKey
+      ? { name, downloads: { url, keyPairId, privateKey }, endpoint }
+      : undefined;
+  if (!bucket && (name || url || keyPairId || privateKey)) {
+    const names = 'S3_BUCKET, DOWNLOADS_URL, DOWNLOADS_KEY_ID and DOWNLOADS_PRIVATE_KEY';
+    throw new Error(`Files in S3 need all of ${names}`);
+  }
+  const { QUEUE_URL: queueUrl, QUEUE_LISTENER_ROLE: listenerRole } = values;
+  const queue = queueUrl && listenerRole ? { url: queueUrl, listenerRole, endpoint } : undefined;
+  if (!queue && (queueUrl || listenerRole)) {
+    throw new Error('Calling the worker needs QUEUE_URL and QUEUE_LISTENER_ROLE');
+  }
+  if ((bucket || queue) && !values.WORKER_TOKEN) {
+    throw new Error(
+      'S3_BUCKET and QUEUE_URL are for a worker on another machine: set WORKER_TOKEN',
+    );
+  }
   const publicUrl = values.PUBLIC_URL ?? `http://localhost:${values.PORT}`;
   const isPublic = !isLocal(publicUrl);
   if (isPublic && values.PAYMENTS === 'fake') {
@@ -121,6 +155,11 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   if (isReachable && missing.length > 0) {
     const why = 'A service that other machines can reach, by its PUBLIC_URL or HOST,';
     throw new Error(`${why} needs ${missing.join(', ')}. The README has numbers to start with`);
+  }
+  if (isReachable && bucket) {
+    throw new Error(
+      "S3_BUCKET is only for this machine so far: MAX_DOWNLOAD_GB_PER_DAY doesn't count what CloudFront sends",
+    );
   }
   const total = values.MAX_DOWNLOAD_GB_PER_DAY ?? Number.POSITIVE_INFINITY;
   const stored = values.MAX_STORED_GB ?? Number.POSITIVE_INFINITY;
@@ -141,6 +180,8 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
       ...(values.RENDERER_CPUS ? { cpus: values.RENDERER_CPUS } : {}),
     },
     workerToken: values.WORKER_TOKEN,
+    bucket,
+    queue,
     linkSecret: values.LINK_SECRET ?? randomBytes(32).toString('hex'),
     proxies: values.PROXIES,
     startingCredits: values.STARTING_CREDITS,

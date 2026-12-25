@@ -128,8 +128,10 @@ SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the ot
   restart both sides.
 - Both sides need the same presets, and should run the same version. If they don't fit together, the worker
   gets no work and says why in its log.
-- Songs and videos go over links that the service hands out for them. They lead to `PUBLIC_URL`, so that has to start
-  with `https://`, or be the same as `SERVICE_URL`. If it doesn't, the worker gets no work.
+- Songs and videos go over links that the service hands out for them. They lead to `PUBLIC_URL`, or
+  to the bucket with files in S3. If that isn't the same host as `SERVICE_URL`, set `FILES_URL` of the worker to it,
+  such as `https://<bucket>.s3.<region>.amazonaws.com`. It has to start with `https://`. The worker follows links to no
+  other host, and gets no work if they would lead to one.
 - A link works for six hours, also after the token was changed. A new `LINK_SECRET` ends all links at once, also those
   that visitors have.
 - When the connection breaks, the worker tries again for ten minutes. If it can't be reached for a minute, the
@@ -137,6 +139,26 @@ SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the ot
 - It uses 4 CPU threads unless `RENDERER_CPUS` says otherwise. `RENDERER_GPU=true` uses the GPU.
 - `/health` of the service has `workerSilentSeconds`, the time since a worker last called. A worker that is off
   isn't a failure of the website, so set an alert on it, or on `waitingSeconds`.
+
+## Files in S3
+
+By default, songs and videos are in `DATA_DIR`. With a worker on another machine, they can be in a bucket, and the
+service never sees them. Downloads go through CloudFront. This has only run against an emulator so far, see
+[PLAN.md](PLAN.md).
+
+| Setting                 | What                                                                                  |
+| ----------------------- | ------------------------------------------------------------------------------------- |
+| `S3_BUCKET`             | Name of the bucket. The region and the login come from the usual settings of AWS      |
+| `DOWNLOADS_URL`         | Where CloudFront has the bucket. Files are at `/videos/`                              |
+| `DOWNLOADS_KEY_ID`      | Id of the public key in the key group of that rule                                    |
+| `DOWNLOADS_PRIVATE_KEY` | The private one in PEM                                                                |
+| `QUEUE_URL`             | An SQS queue, so that the worker is told about new videos. It otherwise asks for them |
+| `QUEUE_LISTENER_ROLE`   | The role that the worker gets for an hour at a time. It may only receive and delete   |
+
+**`MAX_DOWNLOAD_GB_PER_DAY` doesn't see videos that CloudFront sends**, so with `S3_BUCKET` the service only starts on
+an address of this machine for now.
+
+Start with a new database. The service doesn't move files, so songs and videos from before would be missing.
 
 ## Signing in with Google
 

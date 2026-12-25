@@ -54,6 +54,8 @@ export interface AppOptions extends RequestLimitOptions {
   requestsPerMinute?: number;
   /** Counts everything that is sent. By default there is only a limit on copies of a video. */
   downloads?: Downloads;
+  /** Where files are, if that isn't here. The page sends songs there and plays videos from there. */
+  fileOrigins?: string[];
 }
 
 /** To the API. Enough for a page that polls five videos and searches presets at the same time. */
@@ -215,7 +217,7 @@ const routes = {
 };
 
 export function createApp(options: AppOptions) {
-  const { service, signIn, payments, clientIp, log, requestsPerMinute } = options;
+  const { service, signIn, payments, clientIp, log, requestsPerMinute, fileOrigins = [] } = options;
   const countRequest = requestLimit(requestsPerMinute ?? CALLS_PER_MINUTE, options.now);
   const app = new OpenAPIHono<Env>({
     defaultHook: (result) => {
@@ -227,11 +229,11 @@ export function createApp(options: AppOptions) {
   app.use(
     secureHeaders({
       crossOriginResourcePolicy: 'same-origin',
-      // Once files are in a bucket, its address goes in connectSrc and mediaSrc.
       contentSecurityPolicy: {
         defaultSrc: ["'self'"],
         // The page looks at how long a song is before it uploads it.
-        mediaSrc: ["'self'", 'blob:'],
+        mediaSrc: ["'self'", 'blob:', ...fileOrigins],
+        ...(fileOrigins.length > 0 ? { connectSrc: ["'self'", ...fileOrigins] } : {}),
         frameAncestors: ["'none'"],
       },
     }),

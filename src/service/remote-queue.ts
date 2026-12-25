@@ -66,6 +66,8 @@ export interface RemoteQueueOptions {
   /** Which presets this worker has. Both sides have to have the same. */
   presets: string;
   maxUploadBytes?: number;
+  /** The one host besides the service that links to files may lead to. */
+  filesOrigin?: string;
 }
 
 /**
@@ -94,8 +96,8 @@ export class RemoteQueue implements Queue {
 
   async claim(owner: string) {
     this.#sending = undefined;
-    const { presets, url } = this.#options;
-    const body = { owner, presets, protocol: PROTOCOL, service: new URL(url).origin };
+    const { presets, url, filesOrigin: files } = this.#options;
+    const body = { owner, presets, protocol: PROTOCOL, service: new URL(url).origin, files };
     const { job, tookOver, isBusy = false } = await this.#post('claim', body, claimedSchema);
     this.#isBusy = isBusy;
     return { job: job ?? undefined, tookOver };
@@ -193,17 +195,17 @@ export class RemoteQueue implements Queue {
   }
 
   /**
-   * To a link that the service gave. Songs and videos only go over an encrypted connection, or to where the
-   * service is. Only there, the token goes along, so that the limits for visitors don't apply.
+   * To a link that the service gave. It may only lead to the service or to the one host in the settings, also if
+   * someone else has taken over the service. Only to the service, the token goes along, so that the limits for visitors don't apply.
    */
   #follow<T>(link: string, init: RequestInit, maxMs: number, read: (answer: Answer) => Promise<T>) {
     const url = new URL(link);
-    const { url: service, token } = this.#options;
+    const { url: service, token, filesOrigin } = this.#options;
     if (url.origin === new URL(service).origin) {
       return this.#sendTo(url, { ...init, headers: bearer(token) }, maxMs, read, true);
     }
-    if (url.protocol !== 'https:') {
-      throw new RefusedError('The service gave a link that is not encrypted');
+    if (url.origin !== filesOrigin) {
+      throw new RefusedError('The service gave a link to a host that is not FILES_URL');
     }
     return this.#sendTo(url, init, maxMs, read, true);
   }
