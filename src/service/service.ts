@@ -5,6 +5,7 @@ import type { RenderSpec } from '../render/spec.ts';
 import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
 import { ServiceError } from './errors.ts';
+import { isAtLimit } from './network.ts';
 import { newSeed, type PresetSelection, replacePresets, resolveSelection } from './selection.ts';
 import type { Account, Render, Store } from './store.ts';
 import {
@@ -46,7 +47,7 @@ export interface RetryRequest {
 
 export interface Caller {
   account: Account;
-  /** Only compared, so it can be a hash. Forgotten after a day. */
+  /** The networks they are in, see `limitsFor`. Forgotten after a day. */
   ip: string;
   /** Repeating a request with the same key returns the first render. */
   idempotencyKey?: string | undefined;
@@ -56,7 +57,7 @@ export interface RenderServiceOptions {
   store: Store;
   storage: Storage;
   catalog: PresetCatalog;
-  /** Given to the first account from an IP address each day. */
+  /** Given to the first account from an address each day. */
   startingCredits?: number;
   budget?: RenderBudget;
   creditsForSale?: boolean;
@@ -92,8 +93,12 @@ export class RenderService {
 
   /** What a new account would get. Only the first one, or making more would be a way to get more. */
   startingCredits(ip: string): number {
-    const recent = this.#store.accountsSince(ip, this.#now() - DAY_MS);
-    return recent === 0 ? this.#startingCredits : 0;
+    return this.#hasMadeAccounts(ip, 1) ? 0 : this.#startingCredits;
+  }
+
+  #hasMadeAccounts(ip: string, limit: number): boolean {
+    const since = this.#now() - DAY_MS;
+    return isAtLimit(ip, limit, (network) => this.#store.accountsSince(network, since));
   }
 
   createAccount(ip: string): { account: Account; apiKey: string } {
@@ -103,8 +108,7 @@ export class RenderService {
 
   /** For someone on the website, who has a session instead of a key. */
   createWebAccount(ip: string, keyHash: string | null = null): Account {
-    const recent = this.#store.accountsSince(ip, this.#now() - DAY_MS);
-    if (recent >= ACCOUNTS_PER_DAY_PER_IP) {
+    if (this.#hasMadeAccounts(ip, ACCOUNTS_PER_DAY_PER_IP)) {
       throw new ServiceError('rate_limited', 'Too many new accounts from this address today');
     }
     const credits = this.startingCredits(ip);
@@ -181,7 +185,9 @@ export class RenderService {
     const since = now - DAY_MS;
     if (
       this.#store.uploadsSince({ accountId: account.id }, since) >= UPLOADS_PER_DAY ||
-      this.#store.uploadsSince({ ip }, since) >= UPLOADS_PER_DAY_PER_IP
+      isAtLimit(ip, UPLOADS_PER_DAY_PER_IP, (network) =>
+        this.#store.uploadsSince({ ip: network }, since),
+      )
     ) {
       throw new ServiceError('rate_limited', `You can upload ${UPLOADS_PER_DAY} files a day`);
     }
@@ -268,7 +274,9 @@ export class RenderService {
     if (refusal) throw new ServiceError('busy', refusal);
     if (
       this.#store.failedRendersSince({ accountId }, since) >= FAILED_RENDERS_PER_DAY ||
-      this.#store.failedRendersSince({ ip }, since) >= FAILED_RENDERS_PER_DAY_PER_IP
+      isAtLimit(ip, FAILED_RENDERS_PER_DAY_PER_IP, (network) =>
+        this.#store.failedRendersSince({ ip: network }, since),
+      )
     ) {
       throw new ServiceError(
         'rate_limited',
@@ -298,7 +306,9 @@ export class RenderService {
     }
     if (
       this.#store.freeRendersSince({ accountId }, since) >= FREE_RENDERS_PER_DAY ||
-      this.#store.freeRendersSince({ ip }, since) >= FREE_RENDERS_PER_DAY_PER_IP
+      isAtLimit(ip, FREE_RENDERS_PER_DAY_PER_IP, (network) =>
+        this.#store.freeRendersSince({ ip: network }, since),
+      )
     ) {
       throw new ServiceError(
         'rate_limited',
