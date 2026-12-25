@@ -169,6 +169,8 @@ export class LocalQueue implements Queue {
     const abandoned = await this.#store.releaseAbandoned(now, MAX_ATTEMPTS, internalError);
     for (const { id } of abandoned) this.#log('took over a render', { id });
     if (abandoned.length > 0) return { tookOver: true };
+    // An idle worker asks every second, and the rest is more work.
+    if ((await this.#store.queuedRenders()) === 0) return {};
     // What waits stays in the queue until there is room for it again.
     if ((await this.#budget.refusal(now)) || !(await this.#hasRoom(0))) return {};
     const leaseUntil = now + this.#leaseMs;

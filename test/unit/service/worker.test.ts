@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RenderError } from '../../../src/render/render.ts';
 import { SandboxBrokenError } from '../../../src/render/sandbox.ts';
 import { maxVideoBytes } from '../../../src/render/spec.ts';
@@ -176,6 +176,19 @@ describe('a render whose worker died', () => {
     expect(await h.store.renewLease(renderId, 'slow', 1)).toBe(false);
     expect(await fresh(renderId)).toEqual(done);
     expect(await credits()).toBe(2);
+  });
+});
+
+describe('an idle worker', () => {
+  it('only looks whether something waits, or was left by a worker that is gone', async () => {
+    const looked = vi.spyOn(h.store, 'storedBytes');
+    expect(await h.worker.runOnce()).toBe(false);
+    expect(looked).not.toHaveBeenCalled();
+    const renderId = await start(PAID_SPEC);
+    await h.store.claimRender('dead', h.clock.now - 1);
+    expect(await h.store.queuedRenders()).toBe(0);
+    await h.worker.runOnce();
+    expect((await fresh(renderId)).status).toBe('done');
   });
 });
 

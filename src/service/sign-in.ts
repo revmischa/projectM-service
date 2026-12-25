@@ -334,6 +334,8 @@ export class SignIn {
       .subject(code, expected)
       .catch((error: unknown) => this.#failed(error));
     return this.#store.transaction(async () => {
+      // Another browser may be the first to sign in with it at the same time.
+      await this.#store.lock([lockOf.identity(google.name, hash(subject))], this.#now());
       await this.#checkStillOpen(token);
       const owner = await this.#store.identityOwner(google.name, subject);
       const current = await this.account(token);
