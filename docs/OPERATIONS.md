@@ -210,6 +210,8 @@ answers, also when that is an error. Days are in UTC.
 - The total is saved every minute and when the service stops. It goes on from there after a restart, and two copies
   during a deploy hear of each other's part that way. The counts for accounts, addresses and videos are only in
   memory, so each copy has its own, and they start again with it.
+- With the default shares, five busy addresses can use up the day between them. Then the site answers with a 503 until
+  midnight UTC. Before a day with many visitors, raise the total, or add a limit for each address at your provider.
 
 This is a brake and not a guarantee. Headers are estimated, what is under way may send a little more, and what
 the network adds isn't counted. So set a spending cap or a limit in the firewall at your provider as well.
