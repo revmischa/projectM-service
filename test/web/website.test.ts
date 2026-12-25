@@ -153,6 +153,27 @@ async function buy({ hasKey = false } = {}) {
   await page.getByText('Credits: 5').waitFor();
 }
 
+it('only loads videos and covers that are near', async () => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  h.renderer.cover = Buffer.from('ffd8ffd9', 'hex');
+  await make();
+  await button('Replace all visuals').click();
+  await expect.poll(() => videos().count()).toBe(2);
+  await videos().first().locator('video').waitFor();
+  await page.reload();
+  const last = videos().last().locator('video');
+  await last.waitFor();
+  const loaded = async () => [
+    await last.getAttribute('poster'),
+    await last.getAttribute('preload'),
+  ];
+  // Long enough for the page to have looked at where they are.
+  await page.evaluate('new Promise((done) => setTimeout(done, 200))');
+  expect(await loaded()).toEqual([null, 'none']);
+  await last.scrollIntoViewIfNeeded();
+  await expect.poll(loaded).toEqual([expect.stringMatching(/frame\.jpg$/), 'metadata']);
+});
+
 it('makes a video, replaces one visual and remembers both', async () => {
   await page.getByText('videos left today: 3').waitFor();
   await page.getByLabel('B', { exact: true }).check();
@@ -340,6 +361,7 @@ it('shows how far a video is, and says when it is done', async () => {
   await page.evaluate('look(true)');
   steps[2]?.seen.resolve();
   await card.locator('video').waitFor();
+  await expect.poll(() => card.locator('video').getAttribute('poster')).toMatch(/frame\.jpg$/);
   await expect.poll(() => page.evaluate('told')).toEqual([`Your video is done: ${song.name}`]);
   await expect.poll(() => page.title()).toMatch(/^Done - /);
   await page.evaluate('look(false)');

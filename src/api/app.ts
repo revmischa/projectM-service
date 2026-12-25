@@ -151,7 +151,7 @@ const routes = {
   frame: createRoute({
     method: 'get',
     path: '/v1/renders/{id}/frame.jpg',
-    summary: 'See the part of a video that is being made',
+    summary: 'See the part of a video that is being made, or its cover',
     security,
     request: idParam,
     responses: {
@@ -372,9 +372,11 @@ export function createApp(options: AppOptions) {
     return c.json(await toRenderView(service, render), 200);
   });
   app.openapi(routes.frame, async (c) => {
-    const frame = await service.frame(c.get('account'), c.req.valid('param').id);
+    const { jpeg, isCover } = await service.frame(c.get('account'), c.req.valid('param').id);
     const headers = { 'content-type': 'image/jpeg', 'x-content-type-options': 'nosniff' };
-    return c.body(frame, 200, { ...headers, 'cache-control': 'no-store' });
+    // A cover never changes, and the page asks for it on every visit.
+    const cache = isCover ? 'private, max-age=3600' : 'no-store';
+    return c.body(jpeg, 200, { ...headers, 'cache-control': cache });
   });
   app.openapi(routes.retryRender, async (c) => {
     const { id } = c.req.valid('param');

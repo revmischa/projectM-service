@@ -1,10 +1,17 @@
 import { copyFile, lstat, mkdir, mkdtemp, readdir, rename } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { FRAME_SECONDS, normalizeArgv, probeArgv, renderArgv, thumbnailArgv } from './pipeline.ts';
+import {
+  coverArgv,
+  FRAME_SECONDS,
+  normalizeArgv,
+  probeArgv,
+  renderArgv,
+  thumbnailArgv,
+} from './pipeline.ts';
 import { removeTree } from './remove.ts';
 import { type Mount, type Sandbox, SandboxLimitError, SandboxTimeoutError } from './sandbox.ts';
 import { type RenderSpec, SPEC_DEFAULTS, videoFormat } from './spec.ts';
-import { checkPicture, checkStreams, parseProbe } from './verify.ts';
+import { boldestFrame, checkPicture, checkStreams, parseProbe } from './verify.ts';
 
 export type RenderErrorCode =
   /** The upload has no audio we can decode. */
@@ -53,6 +60,8 @@ export interface RenderProgress {
 export interface RenderResult {
   durationSeconds: number;
   renderSeconds: number;
+  /** What the tools say is a JPEG of a good moment. Left out if that didn't work. */
+  cover?: Buffer;
 }
 
 const PREPARE_TIMEOUT_MS = 120_000;
@@ -79,9 +88,10 @@ export async function renderVideo(sandbox: Sandbox, input: RenderInput): Promise
     const renderSeconds = (performance.now() - started) / 1000;
     input.onProgress?.({ seconds: durationSeconds, durationSeconds });
 
-    await verify(sandbox, input.spec, video, durationSeconds);
+    const best = await verify(sandbox, input.spec, video, durationSeconds);
+    const cover = await takeCover(sandbox, video, best);
     await rename(video, input.outputPath);
-    return { durationSeconds, renderSeconds };
+    return { durationSeconds, renderSeconds, ...(cover ? { cover } : {}) };
   } catch (error) {
     // Any of the tools can hang or flood us, not only the renderer.
     if (error instanceof SandboxLimitError) {
@@ -228,7 +238,13 @@ export function renderTimeoutMs(
   return Math.round(Math.min(120 + durationSeconds * perSecond, most) * 1000);
 }
 
-async function verify(sandbox: Sandbox, spec: RenderSpec, video: string, durationSeconds: number) {
+/** Returns the number of the frame for the cover. */
+async function verify(
+  sandbox: Sandbox,
+  spec: RenderSpec,
+  video: string,
+  durationSeconds: number,
+): Promise<number> {
   const problems = checkStreams(await probe(sandbox, video), {
     format: videoFormat(spec),
     durationSeconds,
@@ -242,6 +258,21 @@ async function verify(sandbox: Sandbox, spec: RenderSpec, video: string, duratio
   });
   const defects = checkPicture(thumbnails.stdout);
   if (defects.length > 0) throw new RenderError('bad_picture', defects.join('; '));
+  return boldestFrame(thumbnails.stdout);
+}
+
+/** A good video without a cover is still a good video. */
+async function takeCover(sandbox: Sandbox, video: string, frame: number) {
+  const command = {
+    argv: coverArgv('/in/file', frame),
+    mounts: [{ host: video, container: '/in/file' }],
+    timeoutMs: PREPARE_TIMEOUT_MS,
+  };
+  const taken = await sandbox.run(command).catch((error: unknown) => {
+    if (error instanceof SandboxLimitError || error instanceof SandboxTimeoutError) return null;
+    throw error;
+  });
+  return taken?.exitCode === 0 && taken.stdout.length > 0 ? taken.stdout : undefined;
 }
 
 async function probe(sandbox: Sandbox, file: string) {

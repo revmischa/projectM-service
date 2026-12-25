@@ -259,6 +259,7 @@ What people get is hard to predict, so the design makes trying cheap:
 - **Same again, better** renders a stored sequence at a higher quality. The intended path is to try
   things for free at 720p, then pay for the one that worked.
 - A render that comes out black, white or frozen is retried automatically with other presets.
+- A finished video has a cover: its keyframe with the boldest shapes, since every video starts black. It is kept in the database next to how far a video is, and goes when the video goes.
 - Presets that never look right are screened out ahead of time, see the README.
 
 One limit: projectM picks colors and transition styles at random and has no seed for them. The same

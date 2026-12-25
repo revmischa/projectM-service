@@ -57,10 +57,7 @@ const MIN_THUMBNAILS = 4;
  * on their own, so it is worth another try with different ones.
  */
 export function checkPicture(thumbnails: Buffer): string[] {
-  const frames: Buffer[] = [];
-  for (let at = 0; at + THUMBNAIL_BYTES <= thumbnails.length; at += THUMBNAIL_BYTES) {
-    frames.push(thumbnails.subarray(at, at + THUMBNAIL_BYTES));
-  }
+  const frames = split(thumbnails);
   if (frames.length === 0) return ['no decodable frames'];
   // Every video fades in from black, so a few seconds are too short to judge.
   if (frames.length < MIN_THUMBNAILS) return [];
@@ -78,6 +75,26 @@ export function checkPicture(thumbnails: Buffer): string[] {
     }
   }
   return still / (frames.length - 1) >= MOSTLY ? ['mostly frozen'] : [];
+}
+
+/**
+ * The number of the frame that says most about the video: the one with the boldest shapes. The first one
+ * is black. Fine noise is gray at this size, so it doesn't count.
+ */
+export function boldestFrame(thumbnails: Buffer): number {
+  const contrasts = split(thumbnails).map((frame) => {
+    const level = mean(frame, (value) => value);
+    return mean(frame, (value) => (value - level) ** 2);
+  });
+  return Math.max(0, contrasts.indexOf(Math.max(...contrasts)));
+}
+
+function split(thumbnails: Buffer): Buffer[] {
+  const frames: Buffer[] = [];
+  for (let at = 0; at + THUMBNAIL_BYTES <= thumbnails.length; at += THUMBNAIL_BYTES) {
+    frames.push(thumbnails.subarray(at, at + THUMBNAIL_BYTES));
+  }
+  return frames;
 }
 
 function mean(frame: Buffer, value: (byte: number, at: number) => number): number {

@@ -43,6 +43,7 @@ class FakeSandbox implements Sandbox {
       }),
     );
   thumbnails = moving;
+  cover: () => SandboxResult = () => ok('a cover');
 
   async run(command: SandboxCommand): Promise<SandboxResult> {
     this.commands.push(command);
@@ -63,6 +64,7 @@ class FakeSandbox implements Sandbox {
         ? ok(JSON.stringify({ format: { duration: String(this.duration) }, streams: [] }))
         : this.probeVideo();
     }
+    if (command.argv.includes('mjpeg')) return this.cover();
     if (command.argv.includes('-skip_frame')) return ok(this.thumbnails);
     await writeFile(join(host('/out'), 'audio.wav'), 'the audio');
     await this.tamper(join(host('/out'), 'audio.wav'));
@@ -97,6 +99,24 @@ describe('renderVideo', () => {
     expect(sandbox.presetOrder).toEqual(['b', 'a', 'b']);
     expect(renderCommand()?.argv).toContain('preset-duration=5');
     expect((await readdir(dir)).sort()).toEqual(['a.milk', 'b.milk', 'out.mp4']);
+  });
+
+  it('takes a cover, and does without if that fails', async () => {
+    expect((await renderVideo(sandbox, input)).cover?.toString()).toBe('a cover');
+    for (const cover of [
+      () => ({ ...ok('half a cov'), exitCode: 1 }),
+      () => ok(''),
+      () => {
+        throw new SandboxTimeoutError('slow');
+      },
+    ]) {
+      sandbox.cover = cover;
+      expect(await renderVideo(sandbox, input)).not.toHaveProperty('cover');
+    }
+    sandbox.cover = () => {
+      throw new Error('Docker is gone');
+    };
+    await expect(renderVideo(sandbox, input)).rejects.toThrow('Docker is gone');
   });
 
   it('never switches away from a single preset', async () => {

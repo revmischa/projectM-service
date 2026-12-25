@@ -197,7 +197,8 @@ export const renderSchema = z
         'A guess at how long until it is done, with the wait in line. Null while rendering is paused',
     }),
     frameUrl: z.string().nullable().openapi({
-      description: 'A small JPEG of the part that is being made. Needs the same key',
+      description:
+        'A small JPEG of the part that is being made, or the cover once it is done. Needs the same key',
     }),
     quality: renderSpecSchema.shape.quality,
     fps: renderSpecSchema.shape.fps,
@@ -287,6 +288,7 @@ export async function toRenderView(
 ): Promise<z.infer<typeof renderSchema>> {
   const { spec } = render;
   const progress = await service.progress(render);
+  const frame = `/v1/renders/${render.id}/frame.jpg`;
   return {
     id: render.id,
     uploadId: render.uploadId,
@@ -295,8 +297,10 @@ export async function toRenderView(
     progress: progress && Math.round(progress.made * 1000) / 1000,
     secondsLeft: progress?.secondsLeft ?? null,
     frameUrl: progress?.made
-      ? `/v1/renders/${render.id}/frame.jpg?at=${Math.round(progress.made * 1000)}`
-      : null,
+      ? `${frame}?at=${Math.round(progress.made * 1000)}`
+      : (await service.hasCover(render))
+        ? frame
+        : null,
     ...spec,
     reaction: spec.reaction ?? SPEC_DEFAULTS.reaction,
     transitionSeconds: spec.transitionSeconds ?? SPEC_DEFAULTS.transitionSeconds,

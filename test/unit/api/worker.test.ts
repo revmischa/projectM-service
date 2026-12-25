@@ -126,7 +126,7 @@ describe('a worker on another machine', () => {
       await writeFile(framePath, jpeg);
       await onProgress?.({ seconds: 45, durationSeconds: 90, framePath });
       const progress = await h.service.progress(await status(id));
-      during = [progress?.made, await h.service.frame(h.account, id)];
+      during = [progress?.made, (await h.service.frame(h.account, id)).jpeg];
     };
     await worker.runOnce();
     expect(during).toEqual([0.5, jpeg]);

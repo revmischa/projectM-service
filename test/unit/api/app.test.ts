@@ -95,7 +95,7 @@ describe('API', () => {
     expect((await app.request(done.videoUrl)).status).toBe(404);
   });
 
-  it('shows the part of a video that is being made, but only to its owner', async () => {
+  it('shows the part of a video that is being made and then its cover, but only to its owner', async () => {
     const created = await call('POST', '/v1/renders', { uploadId: await upload() });
     const path = `/v1/renders/${created.body.id}`;
     expect(created.body).toMatchObject({ progress: 0, frameUrl: null });
@@ -114,6 +114,7 @@ describe('API', () => {
         headers: { authorization: `Bearer ${key}` },
       });
       expect(frame.headers.get('content-type')).toBe('image/jpeg');
+      expect(frame.headers.get('cache-control')).toBe('no-store');
       expect(Buffer.from(await frame.arrayBuffer())).toEqual(jpeg);
       const others = { authorization: `Bearer ${apiKey}` };
       expect((await app.request(body.frameUrl, { headers: others })).status).toBe(404);
@@ -122,7 +123,13 @@ describe('API', () => {
     await h.worker.runOnce();
     const { body: done } = await call('GET', path);
     expect(done).toMatchObject({ status: 'done', progress: null, secondsLeft: null });
-    expect(done.frameUrl).toBeNull();
+    expect(done.frameUrl).toBe(`${path}/frame.jpg`);
+    expect((await app.request(done.frameUrl)).status).toBe(401);
+    const headers = { authorization: `Bearer ${key}` };
+    const cover = await app.request(done.frameUrl, { headers });
+    expect(cover.headers.get('cache-control')).toBe('private, max-age=3600');
+    await call('DELETE', path);
+    expect((await call('GET', path)).body.frameUrl).toBeNull();
   });
 
   it('charges once per idempotency key', async () => {

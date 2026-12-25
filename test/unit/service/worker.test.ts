@@ -79,7 +79,7 @@ describe('Worker', () => {
         // Too soon after the one before.
         await onProgress?.({ seconds: seconds + 1, durationSeconds: 90, framePath });
         const progress = await h.service.progress(await fresh(renderId));
-        seen.push([progress, (await h.service.frame(h.account, renderId)).equals(jpeg)]);
+        seen.push([progress, (await h.service.frame(h.account, renderId)).jpeg.equals(jpeg)]);
       }
     };
     await h.worker.runOnce();
@@ -91,9 +91,49 @@ describe('Worker', () => {
     expect(seen).toEqual([at(30, 22), at(45, 22), at(60, 17)]);
     const done = await fresh(renderId);
     expect(await h.service.progress(done)).toBeNull();
-    await expect(h.service.frame(h.account, renderId)).rejects.toMatchObject({ code: 'not_found' });
-    await h.service.cleanUp();
-    expect(await h.store.frame(renderId)).toBeNull();
+  });
+
+  describe('the cover', () => {
+    const jpeg = (text: string) => Buffer.concat([Buffer.from('ffd8ff', 'hex'), Buffer.from(text)]);
+    const make = async (cover: Buffer | undefined) => {
+      const renderId = await start();
+      const framePath = join(h.dir, 'frame.jpg');
+      await writeFile(framePath, jpeg('on the way'));
+      h.renderer.during = async ({ onProgress }) => {
+        h.clock.now += 10_000;
+        // The worker has to wait for this one.
+        void onProgress?.({ seconds: 80, durationSeconds: 90, framePath });
+      };
+      h.renderer.cover = cover;
+      await h.worker.runOnce();
+      return renderId;
+    };
+    const shown = async (id: string) =>
+      String((await h.service.frame(h.account, id)).jpeg.subarray(3));
+
+    it('stays for as long as the video', async () => {
+      const deleted = await make(jpeg('cover'));
+      const expired = await make(jpeg('cover'));
+      await h.service.cleanUp();
+      expect(await shown(deleted)).toBe('cover');
+
+      await h.service.deleteVideo(h.account, deleted);
+      expect(await h.store.frame(deleted)).toBeNull();
+      h.clock.now = (await fresh(expired)).expiresAt ?? 0;
+      await expect(h.service.frame(h.account, expired)).rejects.toMatchObject({
+        code: 'not_found',
+      });
+      await h.service.cleanUp();
+      expect(await h.store.frame(expired)).toBeNull();
+    });
+
+    it.each([
+      ['there is none', undefined],
+      ["it isn't a JPEG", Buffer.from('<svg>')],
+      ['it is too large', jpeg('x'.repeat(200_000))],
+    ])('is the last picture if %s', async (_, cover) => {
+      expect(await shown(await make(cover))).toBe('on the way');
+    });
   });
 
   it('only passes on pictures that are files of the renderer', async () => {
