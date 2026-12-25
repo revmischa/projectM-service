@@ -26,6 +26,7 @@
     "benchmark": "node scripts/benchmark.ts",
     "backdrop": "node scripts/backdrop.ts",
     "samples": "node scripts/samples.ts",
+    "site": "node infra/site.ts",
     "backup": "node scripts/backup.ts",
     "restore": "node scripts/restore.ts",
     "presets:fetch": "scripts/fetch-presets.sh",
@@ -42,9 +43,13 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@alchemy.run/aws": "2.0.0-beta.88",
     "@biomejs/biome": "^2.6.11",
+    "@effect/platform-node": "~4.2.2",
     "@types/node": "^24.19.5",
     "@vitest/coverage-v8": "^5.1.2",
+    "alchemy": "2.0.0-beta.88",
+    "effect": "~4.2.2",
     "playwright-core": "^1.66.1",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"

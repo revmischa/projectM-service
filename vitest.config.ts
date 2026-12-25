@@ -3,9 +3,13 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     coverage: {
-      include: ['src/**/*.ts'],
+      include: ['src/**/*.ts', 'infra/**/*.ts'],
       // Only wires things together. test/processes and test/render run it.
-      exclude: ['src/main.ts', 'src/server.ts'],
+      exclude: [
+        ...['src/main.ts', 'src/server.ts'],
+        // These need an account at AWS.
+        ...['infra/aws.ts', 'infra/site.ts', 'infra/stack.ts'],
+      ],
       reporter: ['text-summary', 'html'],
       thresholds: { statements: 90, branches: 85, functions: 90, lines: 90 },
     },

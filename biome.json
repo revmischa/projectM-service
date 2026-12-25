@@ -11,6 +11,9 @@
     }
   },
   "overrides": [
-    { "includes": ["scripts/**"], "linter": { "rules": { "suspicious": { "noConsole": "off" } } } }
+    {
+      "includes": ["scripts/**", "infra/site.ts"],
+      "linter": { "rules": { "suspicious": { "noConsole": "off" } } }
+    }
   ]
 }
