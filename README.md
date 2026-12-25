@@ -154,9 +154,11 @@ takes over, written in the code of the preset it is showing.
 The rest of the page is black and white, so all color comes from the visuals.
 
 The four loops in `public/backdrop/` are also the example at the top of the page. `pnpm backdrop <preset id> ...`
-renders others into `data/backdrop`, which isn't in this repository, and the page then shows those instead. It
-leaves out presets that flash over a large part of the picture. That check is rough and doesn't prove that a loop
-is safe for everyone. `--public` replaces the four, and a test fails if one of them is in
+renders others into `data/backdrop`, which isn't in this repository, and the page then shows those instead. An open
+page goes through four by itself and then repeats them, since each takes a few megabytes.
+
+`pnpm backdrop` leaves out presets that flash over a large part of the picture. That check is rough and doesn't
+prove that a loop is safe for everyone. With `--public` it replaces the four, and a test fails if one of them is in
 `presets/removed.json`.
 
 People without a song at hand can try one of ours, and watch what came out of it. `pnpm samples list.json`

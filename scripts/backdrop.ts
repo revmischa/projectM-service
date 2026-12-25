@@ -3,6 +3,7 @@ import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promis
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadCatalog } from '../src/presets/pack.ts';
+import { FLASH_GRID, flashingShare } from '../src/render/flashing.ts';
 import { renderVideo } from '../src/render/render.ts';
 import { DockerSandbox } from '../src/render/sandbox.ts';
 import { renderSpecSchema } from '../src/render/spec.ts';
@@ -49,45 +50,6 @@ async function ffmpeg(folder: string, ...args: string[]) {
   return stdout;
 }
 
-const GRID = 64 * 36;
-/**
- * How much of the picture flashes more than three times in the worst second. A flash is there and
- * back again, by a tenth of the full brightness. The guidelines for websites (WCAG 2.3.1) are about
- * a quarter of the middle of the view. This is a rough check, not one that proves a loop is safe.
- */
-function flashingShare(frames: Buffer): number {
-  const count = Math.floor(frames.length / GRID);
-  const turns = new Uint8Array(count * GRID);
-  for (let cell = 0; cell < GRID; cell++) {
-    // Light, not the value in the file, which is far from linear.
-    const light = (frame: number) => ((frames[frame * GRID + cell] ?? 0) / 255) ** 2.2;
-    let extreme = light(0);
-    let rising = 0;
-    for (let frame = 1; frame < count; frame++) {
-      const now = light(frame);
-      const darker = Math.min(now, extreme);
-      const direction = Math.sign(now - extreme);
-      if (direction === rising) extreme = now;
-      else if (Math.abs(now - extreme) >= 0.1 && darker < 0.8) {
-        turns[frame * GRID + cell] = 1;
-        rising = direction;
-        extreme = now;
-      }
-    }
-  }
-  let worst = 0;
-  for (let start = 0; start + FPS <= count; start++) {
-    let cells = 0;
-    for (let cell = 0; cell < GRID; cell++) {
-      let sum = 0;
-      for (let frame = start; frame < start + FPS; frame++) sum += turns[frame * GRID + cell] ?? 0;
-      if (sum > 6) cells++;
-    }
-    worst = Math.max(worst, cells / GRID);
-  }
-  return worst;
-}
-
 // The second before the loop starts is faded in over its end, so it starts where it stopped.
 const seamless = [
   `[0:v]trim=start=${WARM_UP - 1},setpts=PTS-STARTPTS,scale=640:360,fps=${FPS},split[a][b]`,
@@ -127,8 +89,15 @@ try {
         loop,
       );
       await rm(join(folder, 'full.mp4'));
-      const small = ['-vf', 'scale=64:36:flags=area,format=gray', '-f', 'rawvideo', '-'];
-      const share = flashingShare(await ffmpeg(folder, '-i', loop, ...small));
+      const { width, height } = FLASH_GRID;
+      const small = [
+        '-vf',
+        `scale=${width}:${height}:flags=area,format=rgb24`,
+        '-f',
+        'rawvideo',
+        '-',
+      ];
+      const share = flashingShare(await ffmpeg(folder, '-i', loop, ...small), FPS);
       console.log(id, `${Math.round(share * 100)}% flashes`, name);
       if (share > MAX_FLASHING) continue;
       await ffmpeg(folder, '-i', loop, '-frames:v', '1', '-q:v', '6', still);

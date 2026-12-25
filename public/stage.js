@@ -11,10 +11,13 @@ const canvas = $('stage-video');
 const code = $('stage-code');
 
 const EACH_MS = 30_000;
+/** An open page goes through this many by itself, then repeats them. Each takes a few megabytes. */
+const BY_ITSELF = 4;
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 let backdrops = [];
 let current = 0;
+let furthest = 0;
 let paused = calm;
 let following = null;
 let source = '';
@@ -89,8 +92,9 @@ function pause() {
   for (const video of loops) video.pause();
 }
 
-function next() {
-  current = (current + 1) % backdrops.length;
+function next(among = backdrops.length) {
+  current = (current + 1) % among;
+  furthest = Math.max(furthest, current);
   showLoop();
 }
 
@@ -140,7 +144,7 @@ $('stage-pause').onclick = () => {
   else if (!paused) play();
   drawControls();
 };
-$('stage-next').onclick = next;
+$('stage-next').onclick = () => next();
 addEventListener('resize', fill);
 addEventListener('pointermove', ({ clientX, clientY, pointerType }) => {
   if (pointerType !== 'mouse') return;
@@ -148,7 +152,8 @@ addEventListener('pointermove', ({ clientX, clientY, pointerType }) => {
   stage.style.setProperty('--y', `${clientY}px`);
 });
 setInterval(() => {
-  if (!paused && !following && !document.hidden && backdrops.length > 0) next();
+  if (paused || following || document.hidden || backdrops.length === 0) return;
+  next(Math.min(backdrops.length, Math.max(BY_ITSELF, furthest + 1)));
 }, EACH_MS);
 
 drawControls();

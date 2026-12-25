@@ -81,24 +81,45 @@ export function fileRoutes(storage: LocalStorage, options: FileOptions) {
 
 const loopsSchema = z.array(z.object({ id: z.string(), name: z.string() }));
 
+const LOOP_TYPES: Record<string, string> = {
+  jpg: 'image/jpeg',
+  mp4: 'video/mp4',
+  milk: 'text/plain',
+};
+
 /** The website. */
 export function pageRoutes(options: { catalog?: PresetCatalog; dataDir?: string } = {}) {
   const { catalog, dataDir } = options;
-  const app = new Hono();
+  const website = join(import.meta.dirname, '../../public');
   // Loops of our own in `<dataDir>/backdrop` take the place of the few in the repository.
-  if (catalog && dataDir) {
-    app.get('/backdrop/index.json', async (c, next) => {
-      const text = await readFile(join(dataDir, 'backdrop/index.json'), 'utf8').catch(() => null);
-      if (text === null) return next();
-      const loops = loopsSchema.parse(JSON.parse(text)).filter(({ id }) => catalog.get(id));
-      return loops.length > 0 ? c.json(loops) : next();
-    });
-    const files = serveStatic({ root: dataDir });
-    app.get('/backdrop/:name{\\w+\\.(jpg|mp4|milk)}', (c, next) =>
-      catalog.get(c.req.param('name').split('.')[0] ?? '') ? files(c, next) : next(),
-    );
-  }
-  return app.get('/*', serveStatic({ root: join(import.meta.dirname, '../../public') }));
+  const ours = dataDir && join(dataDir, 'backdrop');
+  const isShown = (id: string) => catalog?.get(id) !== undefined;
+  return new Hono<DownloadEnv>()
+    .get('/backdrop/index.json', async (c, next) => {
+      if (!ours) return next();
+      const loops = await readFile(join(ours, 'index.json'), 'utf8')
+        .then((text) => loopsSchema.parse(JSON.parse(text)))
+        .catch(() => []);
+      const shown = loops.filter(({ id }) => isShown(id));
+      return shown.length > 0 ? c.json(shown) : next();
+    })
+    .get('/backdrop/:name{\\w+\\.(jpg|mp4|milk)}', async (c) => {
+      const name = c.req.param('name');
+      const [id = '', type = ''] = name.split('.');
+      const exists = (path: string) =>
+        stat(path).then(
+          () => true,
+          () => false,
+        );
+      const own = ours && isShown(id) ? join(ours, name) : undefined;
+      const path = own && (await exists(own)) ? own : join(website, 'backdrop', name);
+      // Counts with the samples, so that the page itself goes on when they have used up their share.
+      const start = type === 'mp4' ? c.get('startDownload') : undefined;
+      const onSend = start && ((size: number) => start({ key: name, size }));
+      const headers = { 'cache-control': 'public, max-age=3600' };
+      return sendFile(path, LOOP_TYPES[type] ?? '', c.req.header('range'), headers, onSend);
+    })
+    .get('/*', serveStatic({ root: website }));
 }
 
 /** What belongs to a preset: a picture, and the equations and shaders it is made of. */
