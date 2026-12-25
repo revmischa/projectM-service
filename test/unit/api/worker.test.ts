@@ -8,9 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../../src/api/app.ts';
 import { listen } from '../../../src/api/listen.ts';
 import { RemoteWorker, workerRoutes } from '../../../src/api/worker.ts';
+import { createLog } from '../../../src/log.ts';
 import { RenderError } from '../../../src/render/render.ts';
 import { maxVideoBytes } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
+import { LogSender } from '../../../src/service/log-sender.ts';
 import { type Job, LEASE_MS, LocalQueue } from '../../../src/service/queue.ts';
 import { PROTOCOL, RemoteQueue } from '../../../src/service/remote-queue.ts';
 import { MAX_UPLOAD_BYTES } from '../../../src/service/tiers.ts';
@@ -31,6 +33,7 @@ let answer: (
   next: () => Promise<unknown>,
 ) => Response | undefined | Promise<Response | undefined>;
 const logged: string[] = [];
+const atService: unknown[] = [];
 
 async function start(
   limits: RenderLimits = {},
@@ -55,7 +58,16 @@ async function start(
     log: () => {},
   });
   remote = new RemoteWorker(h.store);
-  const options = { queue, store: h.store, storage: h.storage, catalog: h.catalog, token, now };
+  const log = createLog((line) => atService.push(JSON.parse(line)), now);
+  const options = {
+    queue,
+    store: h.store,
+    storage: h.storage,
+    catalog: h.catalog,
+    token,
+    log,
+    now,
+  };
   app.route('/', workerRoutes(options, remote));
   answer = () => undefined;
   const between = async (request: Request, env: object) =>
@@ -89,6 +101,7 @@ function workerWith(
 
 beforeEach(async () => {
   logged.length = 0;
+  atService.length = 0;
   return start();
 });
 afterEach(async () => {
@@ -116,6 +129,52 @@ const post = (path: string, body: object) =>
   });
 
 describe('a worker on another machine', () => {
+  it('has its log at the service', async () => {
+    const queue = new RemoteQueue({ url, token, presets: h.catalog.version });
+    const failed: unknown[] = [];
+    const sender = new LogSender(
+      (lines) => queue.sendLog(lines),
+      (error) => failed.push(error),
+    );
+    const log = createLog(
+      (line) => sender.add(line),
+      () => h.clock.now,
+    );
+    const loggedAt = new Date(h.clock.now).toISOString();
+    log('render done', { id: 'ren_1', from: 'the service', loggedAt: 'yesterday' });
+    answer = () => new Response('', { status: 503 });
+    await sender.flush();
+    h.clock.now += 60_000;
+    answer = () => undefined;
+    await sender.flush();
+    await sender.flush();
+    expect(failed).toHaveLength(1);
+    const time = new Date(h.clock.now).toISOString();
+    const line = { level: 'info', message: 'render done', id: 'ren_1', from: 'worker' };
+    expect(atService).toEqual([{ time, ...line, loggedAt }]);
+  });
+
+  it('is gone if all it does is to log that it fails', async () => {
+    const lines = [{ time: '2026-01-01T00:00:00Z', level: 'error', message: 'worker failed' }];
+    await worker.runOnce();
+    for (let i = 0; i < 4; i++) {
+      expect(await remote.isGone(h.clock.now)).toBe(i === 3);
+      h.clock.now += 50_000;
+      expect((await post('log', { lines })).status).toBe(200);
+    }
+    await worker.runOnce();
+    expect(await remote.isGone(h.clock.now)).toBe(false);
+  });
+
+  it.each([
+    { lines: [{ time: 'now', level: 'info', message: 'a' }] },
+    { lines: [{ time: '2026-01-01T00:00:00Z', level: 'loud', message: 'a' }] },
+    { lines: Array(100).fill({ time: '2026-01-01T00:00:00Z', level: 'info', message: 'a' }) },
+  ])('only takes lines that a worker writes', async (body) => {
+    expect((await post('log', body)).status).toBe(400);
+    expect(atService).toEqual([]);
+  });
+
   it('says how far it is, with a picture', async () => {
     const id = await ask();
     const jpeg = Buffer.from('ffd8ff00ffd9', 'hex');

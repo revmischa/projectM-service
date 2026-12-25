@@ -4,6 +4,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream } from 'node:stream/web';
 import { z } from 'zod';
+import type { LogLine } from '../log.ts';
 import { renderSpecSchema } from '../render/spec.ts';
 import type { Progress } from './progress.ts';
 import {
@@ -106,6 +107,11 @@ export class RemoteQueue implements Queue {
 
   async activeOwners() {
     return this.#json('owners', {}, ownersSchema).then(({ owners }) => owners);
+  }
+
+  /** Not a part of the queue, but it goes the same way. */
+  async sendLog(lines: LogLine[]): Promise<void> {
+    await this.#post('log', { lines }, z.object({}));
   }
 
   async fetchUpload({ id }: Job, owner: string, path: string, signal: AbortSignal) {

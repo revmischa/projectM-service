@@ -41,7 +41,7 @@ function start(limits: Partial<DownloadLimits> = {}) {
   });
   const budget = new RenderBudget(store);
   const queue = new LocalQueue({ store, storage, copies: 1, budget, now });
-  app.route('/', workerRoutes({ queue, store, storage, catalog, token, now }));
+  app.route('/', workerRoutes({ queue, store, storage, catalog, token, now, log: () => {} }));
   app.route('/', healthRoutes({ commit: 'c', store, now }));
   app.route('/', pageRoutes());
 }

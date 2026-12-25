@@ -1,7 +1,16 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { z } from 'zod';
 
 /** `level` in the details is `info` unless it says otherwise. */
 export type Log = (message: string, details?: Record<string, unknown>) => void;
+
+/** What `createLog` writes. */
+export const logLineSchema = z.looseObject({
+  time: z.iso.datetime(),
+  level: z.enum(['info', 'error']),
+  message: z.string(),
+});
+export type LogLine = z.infer<typeof logLineSchema>;
 
 const context = new AsyncLocalStorage<Record<string, unknown>>();
 
