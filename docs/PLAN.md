@@ -9,7 +9,7 @@ What exists so far is marked under [Phases](#phases).
 ## Architecture
 
 ```
-browser / agent ──► API and website ──► job queue (SQLite) ──► worker ──► renderer
+browser / agent ──► API and website ──► job queue (Postgres) ──► worker ──► renderer
                           │                                      │      (sandboxed container,
                           └────── uploads and videos ────────────┘       CPU or GPU)
 ```
@@ -38,20 +38,32 @@ What has to be in place on it first is in [Operations](OPERATIONS.md#rendering-o
 
 ```
 browser / agent ──► CloudFront ──┬──► S3: the page, presets, samples, finished videos
-        │                        └──► Lambda Web Function: the API ──► Aurora DSQL
-        │                                       ▲
-        └── uploads, straight to S3             └── worker on the desktop, which reads and writes S3 with signed URLs
+        │                        ├──► public function: the API ────────► Aurora DSQL
+        │              Stripe ──►└──► back function: webhooks, worker ──►     ▲
+        │                                    │                                │
+        │                         "new work" ▼          takes it, says how far it is
+        │                                   SQS ──► worker on the desktop ────┘
+        └── uploads, straight to S3 ◄───────────────┘ with signed URLs
 ```
 
+- **What counts is in the database**: credits, the queue, and who works on what. A message, an environment of a function or
+  a worker can be lost at any time, and nothing is lost with it but time.
+- **Two functions with the same code**: the public one for people and agents, and a back one for Stripe's webhooks, the worker
+  and what runs on a schedule. Each has its own limits, so a rush on the public one doesn't touch videos and purchases.
 - **CloudFront** on the free flat-rate plan: 100 GB and a million requests a month. There are no overage charges. Someone who
   goes far over it may get slower delivery, sometimes after a single month. 100 GB is about 80 views of a four-minute
   sample in 4K. It includes the DNS zone, a firewall and the certificate, and leaves out access logs and response headers
   of our own, so a CloudFront Function adds the content security policy. AWS accounts on the Free Tier can't have this
   plan.
-- **Paths**: the plan allows five rules for paths, and five for the firewall. The function gets everything by default, so new
-  routes need no rule. S3 gets `/` with the page itself, `/files/*` with its scripts, samples and loops,
-  `/v1/presets/*/*` with thumbnails and sources, and `/videos/*`. So the page doesn't need the function. In step 1, S3 is the
-  default for everything.
+- **Paths**: the plan allows five rules for paths, and five for the firewall. S3 is the default, and the function at CloudFront
+  answers 404 to what it doesn't know, so scans for other people's software don't wake anything, and the page doesn't need the
+  API to show up. `/openapi.json` and `/llms.txt` become files of the release. Four rules are left:
+
+  | Path               | Goes to             | What                                                                      |
+  | ------------------ | ------------------- | ------------------------------------------------------------------------- |
+  | `/v1/presets/*/*`  | S3                  | Thumbnails and sources                                                    |
+  | `/v1/back/*`       | the back function   | `/webhooks/payments`, `/worker/*` and `/health` of today, which move here |
+  | `/v1/*` and `/mcp` | the public function | Everything else. These are two rules                                      |
 - **Lambda Web Function**: runs our Node server as it is, with many requests in one environment. CloudFront signs its
   requests to it (`IamAuth`), so nobody gets around the firewall. Whether a webhook from Stripe and our own `Authorization`
   arrive that way has to be tried. If not, CloudFront adds a secret header, and the server refuses what comes without it. That
@@ -62,7 +74,10 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   counts something and then adds to it has to change a row that both have in common, or lock what it read with
   `SELECT ... FOR UPDATE`. A transaction may run more than once, so nothing in it reaches outside the database. It can
   change 3,000 rows at most, so cleaning up goes in batches.
-- **S3**: a signed URL is only good for one key and one size. Old files go by themselves with lifecycle rules.
+- **S3**: a signed URL is only good for one key and one size. The hourly clean-up deletes files whose time is up. A lifecycle rule is
+  only the safety net, and set longer than any video is kept. One request can
+  send 5 GB, and the longest video in 4K may have 9 GB, so videos go up in parts, and parts of an upload that never finished are
+  deleted by a rule as well.
 - **Locally** and in tests, [PGlite](https://pglite.dev) stands in for DSQL and a folder for S3, so it still runs without an account.
   PGlite has one connection and never shows a conflict, so the tests of races also have to pass on a real DSQL cluster
   before step 4.
@@ -72,29 +87,49 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
 - **Timers** don't run when no environment does. Cleaning up becomes a scheduled call every hour that does no harm when two run at once.
   An environment gets about a second to stop, so nothing may depend on finishing then.
 
-| A month                                                               | About     |
-| --------------------------------------------------------------------- | --------- |
-| CloudFront, DNS zone, firewall                                        | $0.00     |
-| DSQL, within the free part                                            | $0.00     |
-| Web Function: 0.3 GB in use all month, since the worker keeps calling | $2.90     |
-| S3: 50 GB of samples and videos                                       | $1.15     |
-| Key for what Alchemy knows, two stages                                | $2.00     |
-| Domain, $16 a year                                                    | $1.33     |
-| **Total**, without tax and the desktop's electricity                  | **$7.38** |
+| A month                                                        | About               |
+| -------------------------------------------------------------- | ------------------- |
+| CloudFront, DNS zone, firewall                                 | $0.00               |
+| DSQL, within the free part                                     | $0.00               |
+| Two Web Functions: $2.90 for each that never sleeps, see below | up to $5.80         |
+| S3: 50 GB of samples and videos                                | $1.15               |
+| Key for what Alchemy knows, two stages                         | $2.00               |
+| Domain, $16 a year                                             | $1.33               |
+| **Total**, without tax and the desktop's electricity           | **$4.50 to $10.30** |
 
 Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wasn't clear. Nothing of this has run yet.
 
 - **What it can cost at worst.** The function is the only part that grows with traffic and has no ceiling of its own. An
   environment that is busy all day costs $5.42 a day. `maxEnvironments` can't be less than 2, and two of them come to
-  $10.84 **a day**, or about $325 a month. So before the API goes online there has to be a low `rateLimit` for normal days,
-  and an alarm that sets it to 0 at about $1 a day, tried once for real. It goes by the function's own use, since the bill
-  lags behind. Both limits go up as sales come in, not before. The page and the samples go on without
-  the function, and turning it on again is one command.
-- **What has to be measured** on the first stage: AWS may keep a second environment running. Then the $2.90 becomes about $5.80,
-  which with the rest is over $10 a month.
-- **The worker** asks for work every 5 seconds today, which alone is half of the million requests, and a transaction each time.
-  With nothing to do it will ask every 30 seconds, about 86,000 times a month. What that costs in DSQL has to be measured
-  before relying on the free part.
+  $10.84 **a day**, or about $325 a month. The lowest `rateLimit` is 100 requests a second, which is no limit on the cost:
+  that many all day are another $2.60. So before the API goes online there has to be an alarm, tried once for real. It goes
+  by the function's own use, since the bill lags behind.
+- **Limits, in this order.** The firewall limits requests per address on `/v1/*`. At half of the daily limit, new accounts
+  and free videos stop. At the limit, about $1 at first, the `rateLimit` of the public function goes to 0, and it answers 503.
+  It comes back by itself the next day, with the same limit. The page, the samples, webhooks and videos in the making go on
+  in the meantime. New links to finished videos have to wait. Both limits go up as sales come in, not before. The back
+  function only answers to the worker's token and Stripe's signature, but others can still wake it. It has a higher limit of its
+  own, $3 a day at first, with an email at half of it. At the limit it goes to 0 too, and finished videos and
+  webhooks wait as in the table below.
+- **A small function looks at the use every five minutes** and does this. It runs on a schedule and needs neither of the other two.
+  An alarm goes off when it fails or doesn't run, since without it there is no limit.
+  The numbers are a few minutes old by then, so $1 is where it starts to act and not the most a day can cost.
+- **The worker is told, and doesn't ask.** Today it asks the website for work every 5 seconds. Then the function never
+  sleeps, and that would be half of the million requests. Instead, the API puts a message into an SQS queue after a video
+  was ordered. The worker keeps a request to SQS open, which answers as soon as there is a message, or after 20 seconds
+  without one. That is about 130,000 requests a month, of a million that are free. The message only says "look now". The
+  worker then takes work from the database as before, so messages that come twice, late or never do no harm. In case one is
+  lost, it also looks by itself every ten minutes. It gets a login from the back function that lasts an hour and is good for this
+  one queue.
+- **Its sign of life** is that open request, also while it renders. SQS counts them, and an alarm goes off when there are none for
+  15 minutes. That works without the functions, for as long as its login lasts. The alarm also tells the database, which the page goes by. Each worker has a
+  sign of life of its own.
+- **What has to be measured** on the first stage: how long the function stays up after the last request, since its memory is
+  paid for until then, and how long the first request after that waits. AWS gives no number for either. If ten minutes aren't
+  enough for it to stop, looking every ten minutes saves nothing and has to become rarer.
+- **Whether AWS keeps a second environment up** gets measured as well. Its docs name no minimum. With two for each function that never
+  sleep, the functions cost $11.60 a month and everything about $16, which is too much. Then there is one function for both
+  until videos sell, and a rush can turn that off.
 - **A real cluster** before anyone uses it: the tests of races run on it, since conflicts only show at the end of a transaction there
   and nobody waits for a lock. 20 tries may be too few for what all renders share. Backing up and restoring too. What it costs to
   save a picture of each video every five seconds also gets measured. If it's too much, the pictures go to S3.
@@ -106,6 +141,58 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   month. Only the worker reads songs there directly, a few MB each.
 - **To try early** on the test stage: a request with a key, one with a body, a webhook from Stripe, an MCP call, and one
   straight to the function, which has to fail.
+
+### When something breaks
+
+What has to happen by the time credits are for sale. Retries, credits back for a video that failed, and restoring from a
+copy are there already. The rest is to be built.
+
+| What fails                         | What people notice                                 | What happens                                                                                                                                                                                                      |
+| ---------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The desktop, its power or its line | Videos wait. The page says so before anyone orders | An email after 15 minutes. After a day without a video, credits come back by themselves                                                                                                                           |
+| The graphics card or its driver    | Videos take longer                                 | The worker makes a short test video when it starts and each day, and goes on with the CPU                                                                                                                         |
+| A render                           | Nothing, or a short wait                           | It is tried again with other presets. After that, the credits come back                                                                                                                                           |
+| A worker, in the middle of a video | A longer wait                                      | Its claim runs out, and the video is made again. What the old one still sends has another name and is never shown                                                                                                 |
+| A message from SQS                 | Up to ten minutes more                             | The worker looks by itself                                                                                                                                                                                        |
+| The back function                  | Videos take longer to show up                      | The worker keeps finished videos, also when it restarts, and delivers them before it takes new work. Nothing is taken from it in the first 15 minutes after a break. Stripe repeats webhooks for up to three days |
+| A bad release                      | Little                                             | A few requests go to a new release first. Going back takes one command                                                                                                                                            |
+| The database                       | The page works, ordering doesn't                   | It is in three data centers. If it has to be restored, that makes a new one, and the functions get its address                                                                                                    |
+| Stripe                             | Buying doesn't work, the rest does                 | Every hour, the service goes through Stripe's own list of events of the last days, with refunds and disputes, and adds what it missed                                                                             |
+| Too much traffic                   | See above, in what order it gives way              | An email at each step                                                                                                                                                                                             |
+
+- **Each claim has a file of its own**: render, worker and attempt are in its name. Finishing a video saves that name in the same
+  change that checks who has the render, and links go by the saved name. So a signed URL that is still good can't replace a
+  finished video, and nothing has to be renamed, which S3 can't do. The hourly
+  clean-up deletes what no render names, once it is older than a claim can last. A lifecycle rule can't tell the two apart.
+- **What notices trouble doesn't depend on what it watches.** Credits back after a day, calling for Fargate and the limits run in the
+  small scheduled function, and emails come from AWS's alarms.
+- **Releases** go to the first stage, then to the real one. A migration only adds, and what is no longer used goes one release
+  later, so that the release before still runs. The same goes for the worker: today it has to be the same version as
+  the service and have the same presets, so each deploy would stop rendering until somebody updates the desktop. The
+  service has to accept the version before as well.
+- **Two things are watched from outside**: that the page answers, and that a test video gets made each day, from the
+  order to the finished file.
+
+### A second place to render
+
+This desktop is the only one for now. While it is off, everything waits, which is fine for free videos and not for paid ones.
+
+- **Next: Fargate**, for paid videos that have waited for half an hour, also when the desktop is busy with another one. The
+  scheduled function starts a task for one render, and only that can be claimed with it. So each worker has one video at a time, where
+  now there is one for all. The task gets a login for this render alone, with signed URLs for its own files, and
+  the process that opens the song gets not even that. It never has the worker's token. If two tasks start for the same video,
+  one of them gets nothing.
+- **What Fargate can cost** has a ceiling: two tasks at a time, a number a day, a time limit for each that goes by the length of the song,
+  and it stops with the monthly limit on renders. It has no GPU, so it is slower. A 4 minute song is about $0.05 in 1080p
+  on 8 vCPUs and $0.21 in 4K on 16, which is a guess from the times on this desktop until one has run there. The longest videos need more than the 20 GB of
+  disk that come with a task. It runs in a public subnet that lets nothing in, since a NAT gateway would cost more than all the rest.
+- **ECS on this desktop** (ECS Anywhere) would start and update the worker from AWS. It needs two agents that run as root,
+  and with them, whoever gets into the AWS account may also get into a computer at home. After a free start it is
+  $7.48 a month, more than all the rest. systemd restarts the worker for nothing.
+- **Step Functions** could decide between the two, and 4,000 steps a month are free. But who has which video, and what was paid for
+  it, has to change together in the database. A second record of that could disagree with it.
+- **WebSockets** would tell the worker just as fast as SQS, but hold a connection to the function, which then never sleeps.
+- **[In the cloud with a GPU](#rendering-in-the-cloud)**, once there is more to do than the desktop can.
 
 ### Logs and costs
 
@@ -119,7 +206,8 @@ The service writes [its log](OPERATIONS.md#logs) already. Sending the worker's a
   test compares the logs of a whole run with a list of such values.
 - **Where**: CloudWatch, searchable, kept for 30 days. The worker sends its own through the website, so there is one place to look.
   Credits and purchases are also in the database, which is what counts.
-- **Alerts** by email: no worker for 15 minutes, renders that keep failing, errors above the usual, a webhook that fails, a
+- **Alerts** by email: no worker for 15 minutes, a daily test video that didn't come, renders that keep failing, errors
+  above the usual, a webhook that fails, a
   budget that is half used.
 - **Cost of AWS**: tags on everything, so that spending can be seen by part and by day, and a budget with alerts.
 - **Cost of a video**: `pnpm costs` adds up the time on the machine and the bytes stored for each kind of video, and compares
@@ -129,14 +217,20 @@ The service writes [its log](OPERATIONS.md#logs) already. Sending the worker's a
 
 There are two stages, one to try things on and the real one, and they share nothing. Migrations run on the first one before
 the other. What Alchemy knows about them is kept in AWS, not here or on one computer, and holds no readable secrets.
-Restoring the database from a backup has to have worked once before credits cost money.
+The database can keep a week of its past, for cents, which has to be switched on. A copy goes to S3 every night, as a second way.
+Going back also loses the purchases and credits since then, a minute's worth or up to a day's, so afterwards the
+service goes through Stripe's events for that time. Restoring from both has to have worked once before credits cost money.
 
 Steps, each of which works on its own:
 
 1. The page, the presets and the samples on trackmelt.com, with uploads turned off.
 2. The database behind an interface with async calls, in Postgres.
 3. Uploads and videos in S3.
-4. The API in the function, and the worker on the desktop.
+4. The API in the function, SQS, and the worker on the desktop.
+5. Files named by claim, one video for each worker, and Fargate as the second place to render, before credits are for sale.
+
+**When to pay for more.** CloudFront's next plan is $15 a month, with 50 TB instead of 100 GB, 50 GB of S3 and access logs. It
+is time for it when a month gets to 80 GB, or as soon as videos sell. Going up works at once.
 
 ## Rendering in the cloud
 
