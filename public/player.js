@@ -56,6 +56,10 @@ export async function createPlayer(video, onProblem) {
       hls = undefined;
       onProblem();
     });
+    current.on(Hls.Events.MANIFEST_PARSED, () => {
+      // Until it knows how large the player is, or it may start with 4K.
+      if (current.autoLevelCapping === -1) current.autoLevelCapping = 0;
+    });
     current.loadSource(url);
     current.attachMedia(video);
     play();
