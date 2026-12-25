@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { THUMBNAIL_BYTES } from '../../../src/render/pipeline.ts';
-import { checkPicture, checkStreams, type Probe } from '../../../src/render/verify.ts';
+import {
+  boldestFrame,
+  checkPicture,
+  checkStreams,
+  type Probe,
+} from '../../../src/render/verify.ts';
 
 const format = { width: 1280, height: 720, fps: 30, maxKbps: 8000 };
 const expected = { format, durationSeconds: 10 };
@@ -24,6 +29,23 @@ describe('checkStreams', () => {
     ['8 seconds long', probe([video, audio], 8)],
   ])('reports %s', (problem, input) => {
     expect(checkStreams(input, expected)).toEqual([expect.stringContaining(problem)]);
+  });
+});
+
+describe('boldestFrame', () => {
+  const draw = (value: (at: number) => number) =>
+    Buffer.from(Array.from({ length: THUMBNAIL_BYTES }, (_, at) => value(at)));
+
+  it('takes shapes over what is black, plain or close to noise', () => {
+    const frames = [
+      draw(() => 0),
+      draw(() => 255),
+      draw((at) => 120 + (at % 7)),
+      draw((at) => (at % 64 < 20 ? 230 : 15)),
+      draw(() => 90),
+    ];
+    expect(boldestFrame(Buffer.concat(frames))).toBe(3);
+    expect(boldestFrame(Buffer.alloc(0))).toBe(0);
   });
 });
 

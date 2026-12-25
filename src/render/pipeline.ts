@@ -34,6 +34,16 @@ export function thumbnailArgv(file: string): Argv {
   ];
 }
 
+/** One of the frames of `thumbnailArgv` in color, as a JPEG to show until someone plays the video. */
+export function coverArgv(file: string, number: number): Argv {
+  return [
+    'ffmpeg',
+    ...['-nostdin', '-v', 'error', '-skip_frame', 'nokey', '-i', file, '-an'],
+    ...['-fps_mode', 'passthrough', '-vf', `select=eq(n\\,${number}),scale=960:540`],
+    ...['-frames:v', '1', '-c:v', 'mjpeg', '-q:v', '8', '-f', 'image2pipe', '-'],
+  ];
+}
+
 export interface PipelineOptions {
   audio: string;
   presetDir: string;

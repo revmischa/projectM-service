@@ -37,6 +37,7 @@ const SLACK_MS = 2 * 60_000;
 const RECORD_TRIES = 5;
 /** How often to say how far it is. */
 const REPORT_MS = 5000;
+const MAX_FRAME_BYTES = MAX_FRAME_CHARS * 0.75;
 
 export interface WorkerOptions {
   queue: Queue;
@@ -260,7 +261,10 @@ export class Worker {
     this.#leftovers = false;
   }
 
-  async #render(render: Job, signal: AbortSignal): Promise<RenderResult & StepTimes> {
+  async #render(
+    render: Job,
+    signal: AbortSignal,
+  ): Promise<Omit<RenderResult, 'cover'> & StepTimes> {
     const { queue, workDir } = this.#options;
     const work = join(workDir, this.#owner);
     await mkdir(work, { recursive: true });
@@ -273,9 +277,15 @@ export class Worker {
       });
       const fetched = performance.now();
       const job = { owner: this.#owner, signal, allow: (ms: number) => this.#allow(ms) };
-      const result = await this.#renderWithRetries(render, { audioPath, outputPath }, job);
+      const { cover, ...result } = await this.#renderWithRetries(
+        render,
+        { audioPath, outputPath },
+        job,
+      );
       const rendered = performance.now();
-      if (!(await this.#record(() => queue.renew(render.id, this.#owner), { signal })))
+      const frame = cover && toFrame(cover);
+      const last = frame ? { seconds: result.durationSeconds, frame } : undefined;
+      if (!(await this.#record(() => queue.renew(render.id, this.#owner, last), { signal })))
         throw new Error('Lost the lease');
       await this.#record(() => queue.storeVideo(render.id, this.#owner, outputPath, signal), {
         signal,
@@ -370,10 +380,11 @@ export class Worker {
       };
       try {
         const { maxDurationSeconds } = tierFor(render.credits);
-        return await this.#options.render(
-          { ...files, spec, choosePresets, maxDurationSeconds, onProgress },
-          job,
-        );
+        const input = { ...files, spec, choosePresets, maxDurationSeconds, onProgress };
+        const result = await this.#options.render(input, job);
+        // Or a picture that is still on its way could replace the cover.
+        await settled();
+        return result;
       } catch (error) {
         const badPicture = error instanceof RenderError && error.code === 'bad_picture';
         // Someone who asked for exact presets gets those or nothing.
@@ -392,13 +403,18 @@ async function readFrame(path: string): Promise<string | undefined> {
   if (!file) return undefined;
   try {
     const stats = await file.stat();
-    if (!stats.isFile() || stats.size > MAX_FRAME_CHARS * 0.75) return undefined;
+    if (!stats.isFile() || stats.size > MAX_FRAME_BYTES) return undefined;
     const { buffer, bytesRead } = await file.read(Buffer.alloc(stats.size), 0, stats.size, 0);
-    const bytes = buffer.subarray(0, bytesRead);
-    return bytes.subarray(0, 3).toString('hex') === 'ffd8ff' ? bytes.toString('base64') : undefined;
+    return toFrame(buffer.subarray(0, bytesRead));
   } finally {
     await file.close();
   }
+}
+
+/** In base64, if it can be a small JPEG. The renderer can write anything. */
+function toFrame(bytes: Buffer): string | undefined {
+  const isJpeg = bytes.subarray(0, 3).toString('hex') === 'ffd8ff';
+  return isJpeg && bytes.length <= MAX_FRAME_BYTES ? bytes.toString('base64') : undefined;
 }
 
 /** What a song or preset can't be blamed for. */

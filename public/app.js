@@ -649,6 +649,7 @@ async function freshUrl(card, render) {
 
 function finished(card, render) {
   const video = el('video', { src: render.videoUrl, controls: true, preload: 'metadata' });
+  if (render.frameUrl) video.poster = render.frameUrl;
   let renewedAt = 0;
   video.onerror = () => {
     // Or a video that is really broken would be loaded forever.

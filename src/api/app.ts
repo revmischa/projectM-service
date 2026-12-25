@@ -151,7 +151,7 @@ const routes = {
   frame: createRoute({
     method: 'get',
     path: '/v1/renders/{id}/frame.jpg',
-    summary: 'See the part of a video that is being made',
+    summary: 'See the part of a video that is being made, or its cover',
     security,
     request: idParam,
     responses: {

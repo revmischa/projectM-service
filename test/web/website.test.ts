@@ -340,6 +340,7 @@ it('shows how far a video is, and says when it is done', async () => {
   await page.evaluate('look(true)');
   steps[2]?.seen.resolve();
   await card.locator('video').waitFor();
+  expect(await card.locator('video').getAttribute('poster')).toMatch(/frame\.jpg$/);
   await expect.poll(() => page.evaluate('told')).toEqual([`Your video is done: ${song.name}`]);
   await expect.poll(() => page.title()).toMatch(/^Done - /);
   await page.evaluate('look(false)');

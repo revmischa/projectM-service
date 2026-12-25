@@ -4,11 +4,11 @@ import type { RenderSpec } from '../render/spec.ts';
 export interface Progress {
   /** How much of the video there is. */
   seconds: number;
-  /** A small JPEG of that part, in base64. */
+  /** A small JPEG of that part, in base64. The last one stays as the cover of the finished video. */
   frame?: string | undefined;
 }
 
-/** The most for a frame, in base64. They have about 30 KB. */
+/** The most for a frame, in base64. They have about 30 KB, and a cover a few times that. */
 export const MAX_FRAME_CHARS = 200_000;
 
 /** A video that isn't done, as far as the queue knows. */

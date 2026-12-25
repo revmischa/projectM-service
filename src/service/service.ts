@@ -459,10 +459,16 @@ export class RenderService {
     return line;
   }
 
-  /** The latest picture of a video that is being made, as a JPEG. */
+  /** Whether a finished video that is still there has a picture. */
+  async hasCover(render: Render): Promise<boolean> {
+    return this.videoUrl(render) !== null && this.#store.hasFrame(render.id);
+  }
+
+  /** The latest picture of a video that is being made, or the cover of a finished one, as a JPEG. */
   async frame(account: Account, id: string): Promise<Buffer<ArrayBuffer>> {
-    const { status } = await this.getRender(account, id);
-    const frame = status === 'rendering' ? await this.#store.frame(id) : null;
+    const render = await this.getRender(account, id);
+    const isThere = render.status === 'rendering' || this.videoUrl(render) !== null;
+    const frame = isThere ? await this.#store.frame(id) : null;
     if (!frame) throw new ServiceError('not_found', 'There is no picture of it at the moment');
     return Buffer.from(frame, 'base64');
   }

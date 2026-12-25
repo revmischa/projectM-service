@@ -1049,8 +1049,14 @@ export class Store {
     return row?.frame == null ? null : String(row.frame);
   }
 
+  async hasFrame(id: string): Promise<boolean> {
+    return (await this.#count('progress WHERE render_id = ? AND frame IS NOT NULL', id)) > 0;
+  }
+
+  /** Except for the covers of videos that are still there. */
   async forgetProgress(): Promise<void> {
-    const isOver = "render_id IN (SELECT id FROM renders WHERE status != 'rendering')";
+    const isOver =
+      "render_id IN (SELECT id FROM renders WHERE status != 'rendering' AND expires_at IS NULL)";
     await this.#inParts('DELETE FROM progress', 'render_id', isOver);
   }
 
@@ -1260,7 +1266,10 @@ export class Store {
   }
 
   async markVideoDeleted(id: string): Promise<void> {
-    await this.#run('UPDATE renders SET expires_at = NULL WHERE id = ?', id);
+    await this.transaction(async () => {
+      await this.#run('UPDATE renders SET expires_at = NULL WHERE id = ?', id);
+      await this.#run('DELETE FROM progress WHERE render_id = ?', id);
+    });
   }
 }
 

@@ -80,6 +80,7 @@ export async function harness(
     before: (_attempt: number): void => {},
     /** Can say how far it is. */
     during: (_input: RenderInput): void | Promise<void> => {},
+    cover: undefined as Buffer | undefined,
   };
   const render = async (input: RenderInput): Promise<RenderResult> => {
     const { durationSeconds } = renderer;
@@ -89,7 +90,8 @@ export async function harness(
     await renderer.during(input);
     await writeFile(input.outputPath, `video of ${await readFile(input.audioPath, 'utf8')}`);
     if (renderer.videoBytes) await truncate(input.outputPath, renderer.videoBytes);
-    return { durationSeconds, renderSeconds: 1 };
+    const { cover } = renderer;
+    return { durationSeconds, renderSeconds: 1, ...(cover ? { cover } : {}) };
   };
   const worker = new Worker({
     queue: new LocalQueue({ store, storage, copies, budget, now, log }),
