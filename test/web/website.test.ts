@@ -229,7 +229,10 @@ it('offers songs of ours to those without one', async () => {
   await page.getByRole('link', { name: 'A Band' }).waitFor();
   await page.getByRole('button', { name: /^No song at hand/ }).waitFor();
   await page.getByRole('button', { name: 'Song b', exact: true }).click();
-  expect(await page.locator('#sample').getAttribute('src')).toBe('/samples/b.mp4');
+  const sources = await page
+    .locator('#sample source')
+    .evaluateAll((all) => all.map((one) => one.getAttribute('src')));
+  expect(sources).toEqual(['/samples/b.webm', '/samples/b.mp4']);
   const use = async () => {
     await button('Use this song').click();
     await page.locator('#file-name', { hasText: 'Song b.mp3' }).waitFor();
