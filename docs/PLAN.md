@@ -91,12 +91,28 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **The worker** asks for work every 5 seconds today, which alone is half of the million requests, and a transaction each time.
   With nothing to do it will ask every 30 seconds, about 86,000 times a month. What that costs in DSQL has to be measured
   before relying on the free part.
-- **Logs** are kept for two weeks, without a line for each request, since they cost by size.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
 - **Downloads** go through CloudFront, never straight from S3, where a GB costs $0.09 after the first 100 GB a
   month. Only the worker reads songs there directly, a few MB each.
 - **To try early** on the test stage: a request with a key, one with a body, a webhook from Stripe, an MCP call, and one
   straight to the function, which has to fail.
+
+### Logs and costs
+
+- **What is logged**: one JSON line for each thing that happens. Renders (queued, started, finished, failed and why, with how long
+  each step took), sign-ins, credits, purchases, webhooks, deletions, the worker's comings and goings, refused requests by
+  kind, and every error with a request id. Requests are counted by route and status, and only slow or failed ones get a
+  line of their own, since logs cost by size.
+- **What isn't**: keys, cookies, signed links, email and network addresses, names of files and songs. Accounts appear by id. A
+  test compares the logs of a whole run with a list of such values.
+- **Where**: CloudWatch, searchable, kept for 30 days. The worker sends its own through the website, so there is one place to look.
+  Credits and purchases are also in the database, which is what counts.
+- **Alerts** by email: no worker for 15 minutes, renders that keep failing, errors above the usual, a webhook that fails, a
+  budget that is half used.
+- **Cost of AWS**: tags on everything, so that spending can be seen by part and by day, and a budget with alerts.
+- **Cost of a video**: each render records the seconds of CPU and GPU, bytes stored and downloads. A report compares that
+  with what its credits were sold for, after Stripe's fee. Prices come from that.
+- **Visits**: the free plan has no access logs. CloudFront's totals of requests, bytes and errors have to do at first.
 
 There are two stages, one to try things on and the real one, and they share nothing. Migrations run on the first one before
 the other. What Alchemy knows about them is kept in AWS, not here or on one computer, and holds no readable secrets.
@@ -335,13 +351,19 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
 5. **Payments**: credits and Stripe Checkout, behind an interface with a fake for local use. Done.
    A refund or a dispute takes the credits back.
 6. **Website and MCP server.** Done.
-7. **Preview**: the steps under [Hosting](#hosting), the worker on the desktop, and free credits for everyone. Signing in is done. Still needed:
+7. **Preview**: the steps under [Hosting](#hosting), the worker on the desktop, and free credits for everyone. It should be short,
+   since the aim is to sell credits soon. Signing in is done. Still needed:
+   - [Logs and costs](#logs-and-costs), from the first render on, so that there are numbers to set prices with.
    - On the desktop, a user of its own, rootless Docker and a disk of fixed size. No songs of strangers before that.
    - A setting for the highest quality on offer.
    - A budget alert, an alarm that turns the function off, and a Turnstile check on new accounts.
    - A test of the loops and samples for flashes and patterns with a proper tool.
    - A test of signing in with real passkeys and Google.
-8. **Launch**: domain, terms and privacy pages, takedown address, alerts and a daily spending limit.
+8. **Selling credits**:
+   - Prices, from what renders cost and how long they take. The benchmark has short clips, so whole songs in each quality first.
+   - A Stripe account. First its test mode against the real thing: a purchase, a refund, a dispute and a webhook that comes twice.
+   - Terms, refund rules, a privacy page, a takedown address, and sales tax.
+   - A daily limit on spending, and a restored backup.
 
 ## Decisions
 
@@ -349,11 +371,11 @@ Made:
 
 - The name is Trackmelt, at trackmelt.com. Passkeys only work on one domain, so it stays.
 - The preset licensing risk is accepted.
-- Free credits in a preview first. Prices come after the benchmark.
+- Free credits in a preview first, then selling them soon after. Prices come after the benchmark.
 - Less than $10 a month, and no server: Lambda, DSQL, S3 and CloudFront in us-west-2, and rendering on a desktop. See
   [Hosting](#hosting).
 
 Open:
 
 1. Prices, after the benchmark.
-2. A Stripe account, or another seller that handles sales tax. Not needed for the preview.
+2. A Stripe account, or another seller that handles sales tax. Needed before selling, not for the preview.
