@@ -59,6 +59,14 @@ export const functionNames = (stage: Stage) => ({
   back: `${APP}-${stage}-back`,
 });
 
+export const queueName = (stage: Stage) => `${APP}-${stage}-work`;
+/** The role that lets the worker listen to the queue. */
+export const listenerName = (stage: Stage) => `${APP}-${stage}-listener`;
+export const listenerArn = (stage: Stage, account: string) =>
+  `arn:aws:iam::${account}:role/${listenerName(stage)}`;
+/** What each function signs in to the database as. */
+export const LOGINS = { public: 'visitors', back: 'back' } as const;
+
 /** What a resource is for. The bucket with the files is `media`, since the page in it is small. */
 export type Part = 'page' | 'media' | 'state' | 'budget' | 'api' | 'videos';
 /** On everything that takes tags, so that the bill can be split by them. */

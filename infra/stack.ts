@@ -5,12 +5,19 @@ import * as RemovalPolicy from 'alchemy/RemovalPolicy';
 import { inMemoryState } from 'alchemy/State/InMemoryState';
 import { localState } from 'alchemy/State/LocalState';
 import * as Effect from 'effect/Effect';
-import { z } from 'zod';
-import { createApi, createCustomerOrigin, createLinkKeys, videosBehavior } from './api.ts';
-import { requestFunction, responseFunction } from './edge.ts';
+import {
+  createApi,
+  createCustomerOrigin,
+  createLinkKeys,
+  createSources,
+  videosBehavior,
+} from './api.ts';
+import { nameFunction, requestFunction, responseFunction } from './edge.ts';
 import { firewallRules } from './firewall.ts';
+import { createFunctions, functionBehaviors, functionOrigins } from './functions.ts';
 import { filesPolicy } from './policy.ts';
 import { releaseSchema } from './release.ts';
+import { serviceSchema } from './service.ts';
 import { readSettings } from './settings.ts';
 import {
   APP,
@@ -31,7 +38,9 @@ const release = releaseFile
   : undefined;
 const { domain, isProtected, ownsFiles, hasLocalState, hasApi } = STAGES[stage];
 const settings = readSettings(process.env);
-const downloadsKey = process.env.SITE_DOWNLOADS_KEY;
+const service = process.env.SITE_SERVICE
+  ? serviceSchema.parse(JSON.parse(process.env.SITE_SERVICE))
+  : undefined;
 const accounts = {
   prod: ownsFiles
     ? settings.SITE_AWS_ACCOUNT_ID
@@ -110,6 +119,33 @@ const createFilesBucket = AWS.S3.Bucket('Files', {
   ],
 });
 
+/** The two functions with what they need, and how CloudFront gets to them. */
+const createService = Effect.fn(function* () {
+  if (!service) throw new Error('SITE_SERVICE is not set');
+  const { isOpen, downloadsKey, ...rest } = service;
+  const { database, queue } = yield* createSources(stage);
+  const linkKeys = yield* createLinkKeys(downloadsKey);
+  const functions = yield* createFunctions({
+    ...{ stage, settings, database, queue, downloadsKeyId: linkKeys.keyId, ...rest },
+  });
+  const name = yield* AWS.CloudFront.Function('VideoName', { code: nameFunction() });
+  const customers = yield* createCustomerOrigin({ stage, settings });
+  const videos = videosBehavior(linkKeys.groupId, SECURITY_HEADERS_POLICY, name);
+  const { public: visitors, back } = functions;
+  return {
+    queue,
+    back,
+    // Before its tables are there, the service can't start, so nobody is sent to it.
+    origins: [customers, ...(isOpen ? functionOrigins(functions) : [])],
+    behaviors: [...(isOpen ? functionBehaviors : []), videos],
+    outputs: {
+      database: database.endpoint,
+      roles: { public: visitors.roleArn, back: back.roleArn },
+      urls: { public: visitors.url, back: back.url },
+    },
+  };
+});
+
 const site = Effect.gen(function* () {
   if (ownsFiles) yield* createFilesBucket;
   // The first deploy starts with this alone, and sends the files before anything shows them.
@@ -127,8 +163,7 @@ const site = Effect.gen(function* () {
   });
   const firewall = domain ? yield* createFirewall : undefined;
   const certificate = domain ? yield* createCertificate(domain) : undefined;
-  const customers = hasApi ? yield* createCustomerOrigin({ stage, settings }) : undefined;
-  const linkKeys = hasApi ? yield* createLinkKeys(z.string().parse(downloadsKey)) : undefined;
+  const api = hasApi ? yield* createService() : undefined;
 
   const distribution = yield* AWS.CloudFront.Distribution('Site', {
     comment: `Trackmelt ${stage}`,
@@ -141,12 +176,10 @@ const site = Effect.gen(function* () {
         s3Origin: true,
         originAccessControlId: access.originAccessControlId,
       },
-      ...(customers ? [customers] : []),
+      ...(api ? api.origins : []),
     ],
-    // The API gets its own behaviors: /v1/* and /mcp. The free plan allows 5.
-    ...(linkKeys
-      ? { orderedCacheBehaviors: [videosBehavior(linkKeys.groupId, SECURITY_HEADERS_POLICY)] }
-      : {}),
+    // The free plan allows 5, with the default.
+    ...(api ? { orderedCacheBehaviors: api.behaviors } : {}),
     defaultCacheBehavior: {
       targetOriginId: 'files',
       viewerProtocolPolicy: 'redirect-to-https',
@@ -182,7 +215,7 @@ const site = Effect.gen(function* () {
       });
     }
   }
-  const api = hasApi ? yield* createApi({ stage, settings }, distribution) : undefined;
+  if (api) yield* createApi({ stage, settings }, { site: distribution, ...api });
   return {
     address: distribution.domainName,
     distributionId: distribution.distributionId,
@@ -190,8 +223,7 @@ const site = Effect.gen(function* () {
     // For the plan, see docs/HOSTING.md.
     distribution: distribution.distributionArn,
     ...(firewall ? { firewall: firewall.webAclArn } : {}),
-    // What the service gets as its settings, see docs/HOSTING.md.
-    ...(api ? { api: { ...api, downloadsKey: linkKeys?.keyId } } : {}),
+    ...(api ? { api: api.outputs } : {}),
   };
 });
 

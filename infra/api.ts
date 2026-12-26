@@ -9,6 +9,8 @@ import {
   APP,
   customerBucketName,
   functionNames,
+  listenerName,
+  queueName,
   STAGES,
   type Stage,
   siteUrl,
@@ -16,14 +18,12 @@ import {
 } from './stage.ts';
 
 /**
- * What the service needs, without the two functions that it runs in: the database, the queue, the bucket for
- * customers, the key for links, and what watches the cost and the worker.
+ * What the service needs, besides the two functions that it runs in, see `infra/functions.ts`: the database, the
+ * queue, the bucket for customers, the key for links, and what watches the cost and the worker.
  */
 
 /** AWS's own rule that never caches. Few people watch the same video, and a deleted one is gone at once. */
 const NEVER_CACHE = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
-/** AWS's own rule that passes on the query, which has the name that a video is saved with. */
-const PASS_QUERY = 'b689b0a8-53d0-40ab-baf2-68738e2966ac';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The service deletes files when their time is up. This is for those that it forgot. */
@@ -69,6 +69,8 @@ export const createCustomerOrigin = ({ stage, settings }: Place) =>
 export const videosBehavior = (
   groupId: AWS.CloudFront.KeyGroup['keyGroupId'],
   responseHeadersPolicyId: string,
+  /** Puts the name to save the video with into the answer. */
+  nameFunction: AWS.CloudFront.Function,
 ) => ({
   pathPattern: '/videos/*',
   targetOriginId: 'customers',
@@ -77,8 +79,10 @@ export const videosBehavior = (
   cachedMethods: ['GET' as const, 'HEAD' as const],
   compress: false,
   cachePolicyId: NEVER_CACHE,
-  originRequestPolicyId: PASS_QUERY,
   responseHeadersPolicyId,
+  functionAssociations: [
+    { eventType: 'viewer-response' as const, functionArn: nameFunction.functionArn },
+  ],
   trustedKeyGroups: [groupId],
 });
 
@@ -143,47 +147,41 @@ const createCustomerBucket = ({ stage, settings }: Place, site: AWS.CloudFront.D
 };
 
 /** It rings when there is work. What a message said is in the database, so none has to be kept for long. */
-const createQueue = ({ stage, settings }: Place) =>
-  Effect.gen(function* () {
-    const { account, region } = placeOf(settings);
-    const queueName = `${APP}-${stage}-work`;
-    const queue = yield* AWS.SQS.Queue('Work', {
-      queueName,
-      messageRetentionPeriod: '1 hour',
-      sqsManagedSseEnabled: true,
-      tags: tagsFor(stage, 'api'),
-    });
-    // The service gives this to the worker, for an hour each time.
-    const listener = yield* AWS.IAM.Role('Listener', {
-      roleName: `${APP}-${stage}-listener`,
-      description: 'Listens for work on one queue',
-      assumeRolePolicyDocument: {
+const createQueue = (stage: Stage) =>
+  AWS.SQS.Queue('Work', {
+    queueName: queueName(stage),
+    messageRetentionPeriod: '1 hour',
+    sqsManagedSseEnabled: true,
+    tags: tagsFor(stage, 'api'),
+  });
+
+/** The back function gives this to the worker, for an hour each time, and nobody else can. */
+const createListener = ({ stage, settings }: Place, back: AWS.Lambda.WebFunction) => {
+  const { account, region } = placeOf(settings);
+  return AWS.IAM.Role('Listener', {
+    roleName: listenerName(stage),
+    description: 'Listens for work on one queue',
+    assumeRolePolicyDocument: {
+      Version: '2012-10-17',
+      Statement: [
+        { Effect: 'Allow', Principal: { AWS: back.roleArn }, Action: ['sts:AssumeRole'] },
+      ],
+    },
+    inlinePolicies: {
+      Listen: {
         Version: '2012-10-17',
-        // Whoever of this account has the right to, which is given to the back function alone.
         Statement: [
           {
             Effect: 'Allow',
-            Principal: { AWS: `arn:aws:iam::${account}:root` },
-            Action: ['sts:AssumeRole'],
+            Action: ['sqs:ReceiveMessage', 'sqs:DeleteMessage'],
+            Resource: [`arn:aws:sqs:${region}:${account}:${queueName(stage)}`],
           },
         ],
       },
-      inlinePolicies: {
-        Listen: {
-          Version: '2012-10-17',
-          Statement: [
-            {
-              Effect: 'Allow',
-              Action: ['sqs:ReceiveMessage', 'sqs:DeleteMessage'],
-              Resource: [`arn:aws:sqs:${region}:${account}:${queueName}`],
-            },
-          ],
-        },
-      },
-      tags: tagsFor(stage, 'api'),
-    });
-    return { queue, listener };
+    },
+    tags: tagsFor(stage, 'api'),
   });
+};
 
 const createWatcher = (
   { stage, settings }: Place,
@@ -313,15 +311,28 @@ const createAlarms = (
     });
   });
 
-export const createApi = (place: Place, site: AWS.CloudFront.Distribution) =>
+/** What the two functions need to know before there is a site in front of them. */
+export const createSources = (stage: Stage) =>
   Effect.gen(function* () {
-    const { stage, settings } = place;
     const database = yield* AWS.DSQL.Cluster('Database', {
       deletionProtectionEnabled: STAGES[stage].isProtected,
       tags: tagsFor(stage, 'api'),
     });
-    const bucket = yield* createCustomerBucket(place, site);
-    const { queue, listener } = yield* createQueue(place);
+    return { database, queue: yield* createQueue(stage) };
+  });
+
+export const createApi = (
+  place: Place,
+  {
+    site,
+    queue,
+    back,
+  }: { site: AWS.CloudFront.Distribution; queue: AWS.SQS.Queue; back: AWS.Lambda.WebFunction },
+) =>
+  Effect.gen(function* () {
+    const { stage, settings } = place;
+    yield* createCustomerBucket(place, site);
+    yield* createListener(place, back);
     const topic = yield* AWS.SNS.Topic('Alerts', {
       topicName: `${APP}-${stage}-alerts`,
       tags: tagsFor(stage, 'api'),
@@ -333,10 +344,4 @@ export const createApi = (place: Place, site: AWS.CloudFront.Distribution) =>
     });
     const watcher = yield* createWatcher(place, { topic, site });
     yield* createAlarms(place, { topic, queue, watcher });
-    return {
-      database: database.endpoint,
-      bucket: bucket.bucketName,
-      queue: queue.queueUrl,
-      listenerRole: listener.roleArn,
-    };
   });

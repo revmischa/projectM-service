@@ -1,10 +1,16 @@
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { requestFunction, responseFunction } from '../../../infra/edge.ts';
+import { nameFunction, requestFunction, responseFunction } from '../../../infra/edge.ts';
 import { SECURITY_HEADERS } from '../../../infra/headers.ts';
 import { createRelease } from '../../../infra/release.ts';
+import { cloudFrontLinks } from '../../../src/storage/cloudfront.ts';
 import { findUnsupported, LOOP, load } from './cloudfront.ts';
 
+const { privateKey } = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
 const release = createRelease({
   ...{ index: '0'.repeat(64), page: 'a'.repeat(12), lists: 'f'.repeat(12) },
   ...{ backdrop: 'b'.repeat(12), loops: [LOOP], presets: 'c'.repeat(12), sources: [LOOP] },
@@ -22,6 +28,7 @@ const ask = (uri: string, host = 'trackmelt.com') =>
 it('only uses what CloudFront says that its runtime has', () => {
   expect(findUnsupported(requestFunction(release))).toEqual([]);
   expect(findUnsupported(responseFunction())).toEqual([]);
+  expect(findUnsupported(nameFunction())).toEqual([]);
   const others = {
     'function handler({ request }) { return request; }': 'ObjectPattern',
     'function handler(event) { const { a } = event; return a; }': 'ObjectPattern',
@@ -70,6 +77,25 @@ it('answers everything else itself, so that S3 is never asked for it', () => {
 it('sends www to the address without it', () => {
   const { statusCode, headers } = ask('/icon.svg', 'www.trackmelt.com');
   expect([statusCode, headers.location?.value]).toEqual([301, 'https://trackmelt.com/icon.svg']);
+});
+
+it('says what a video is called, as its signed link does', () => {
+  const url = new URL(
+    cloudFrontLinks({ url: 'https://x.example', keyPairId: 'K1', privateKey })('videos/a.mp4', {
+      ...{ filename: 'projectm-1a2b3c4d.mp4', isSaved: true, expiresAt: Date.now() + 60_000 },
+    }),
+  );
+  const raw = /response-content-disposition=([^&]+)/.exec(url.search)?.[1] ?? '';
+  const nameFor = (value?: string) => {
+    const querystring = value === undefined ? {} : { 'response-content-disposition': { value } };
+    const event = { request: { querystring }, response: { headers: {} } };
+    return load(nameFunction())(event).headers['content-disposition']?.value;
+  };
+  const wanted = 'attachment; filename="projectm-1a2b3c4d.mp4"';
+  // CloudFront doesn't say whether it decodes this.
+  expect([nameFor(raw), nameFor(decodeURIComponent(raw))]).toEqual([wanted, wanted]);
+  expect(nameFor()).toBeUndefined();
+  expect(nameFor('inline; filename="a"; x="b"')).toBeUndefined();
 });
 
 it('says how long a browser can keep a file', () => {

@@ -1,16 +1,21 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { awsEnvironment, Bucket } from '../../../infra/aws.ts';
+import { findApiProblems } from '../../../infra/check-api.ts';
 import { AwsSite } from '../../../infra/cloud.ts';
 import { foldersOf } from '../../../infra/release.ts';
+import type { Service } from '../../../infra/service.ts';
 import type { Stage } from '../../../infra/stage.ts';
 import { smallSite } from './cloudfront.ts';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
+vi.mock('../../../infra/package.ts', () => ({ packageService: vi.fn() }));
+vi.mock('../../../infra/check-api.ts', () => ({ findApiProblems: vi.fn(async () => []) }));
 
 type Env = Record<string, string | undefined>;
 /** What a program says, or an error for one that fails. */
@@ -20,7 +25,7 @@ const ACCOUNT = '111122223333';
 let dir = '';
 let ran: { line: string; env: Env; input: string | null }[] = [];
 /** By what the command contains. The first that fits counts, and all others say nothing. */
-let answers: [part: string, answer: (env: Env) => Answer][] = [];
+let answers: [part: string, answer: (env: Env, line: string) => Answer][] = [];
 const linesWith = (part: string) => ran.filter(({ line }) => line.includes(part));
 
 beforeEach(async () => {
@@ -31,7 +36,7 @@ beforeEach(async () => {
     const line = [command, ...args].join(' ');
     const call = { line, env, input: null as string | null };
     ran.push(call);
-    const answer = answers.find(([part]) => line.includes(part))?.[1](env) ?? '';
+    const answer = answers.find(([part]) => line.includes(part))?.[1](env, line) ?? '';
     const stdin = {
       end: (text: string) => {
         call.input = text;
@@ -51,6 +56,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  vi.mocked(findApiProblems).mockClear();
   await rm(dir, { recursive: true });
 });
 
@@ -61,8 +67,38 @@ const asAccount = (): typeof answers => [
   ['get-caller-identity', () => ACCOUNT],
   ['export-credentials', () => credentials('ID')],
   ['describe-key', () => key],
-  ['get-parameters', () => JSON.stringify({ Parameters: [] })],
+  // Only what was saved before.
+  [
+    'get-parameters',
+    (_, line) => {
+      const name = /--names (\S+)/.exec(line)?.[1] ?? '';
+      const saved = linesWith(`put-parameter --name ${name} `)[0]?.input;
+      return JSON.stringify({ Parameters: saved ? [{ Value: saved }] : [] });
+    },
+  ],
+  ['get-web-function-endpoint', () => new Error('(ResourceNotFoundException) There is none')],
+  ['git describe', () => 'abc\n'],
+  // A deploy of `dev` makes the service, and says what it made.
+  ['alchemy deploy', (env) => (env.SITE_SERVICE ? saveOutputs(SERVICE) : '')],
 ];
+const roleArn = (name: string) => `arn:aws:iam::${ACCOUNT}:role/${name}`;
+/** What Alchemy leaves of a deploy with the service. */
+const SERVICE = {
+  ...{ address: 'x.cloudfront.net', distributionId: 'D1', functions: [] },
+  api: {
+    database: 'abc.dsql.us-west-2.on.aws',
+    roles: { public: roleArn('visitors'), back: roleArn('back') },
+    urls: { public: 'https://public.example', back: 'https://back.example' },
+  },
+};
+const saveOutputs = (outputs: object) => {
+  mkdirSync(join(dir, 'state/trackmelt/dev'), { recursive: true });
+  writeFileSync(join(dir, 'state/trackmelt/dev/__stack_output__.json'), JSON.stringify(outputs));
+  return '';
+};
+/** What Alchemy was told about the service, each time. */
+const serviceIn = (part: string): Service[] =>
+  linesWith(part).map(({ env }) => JSON.parse(env.SITE_SERVICE ?? 'null'));
 const stage = (env: Env = {}, name: Stage = 'dev') =>
   new AwsSite(
     name,
@@ -122,8 +158,9 @@ it('takes the release and the state from nowhere else', async () => {
   await site.deploy(null);
   await site.deploy(smallSite().release);
   const inherited = linesWith('alchemy deploy').map(({ env }) => env);
-  expect(inherited.map((env) => env.SITE_WITHOUT_STATE)).toEqual([undefined, undefined]);
-  expect(inherited.map((env) => env.SITE_RELEASE)).toEqual([undefined, join(dir, 'release.json')]);
+  const file = join(dir, 'release.json');
+  expect(inherited.map((env) => env.SITE_WITHOUT_STATE)).toEqual(Array(3).fill(undefined));
+  expect(inherited.map((env) => env.SITE_RELEASE)).toEqual([undefined, file, file]);
 });
 
 describe('the state', () => {
@@ -178,16 +215,15 @@ describe('the secrets', () => {
       expect(seen).not.toContain(part);
     }
     for (const { line } of made) expect(line).toContain('--type SecureString');
-    const [deploy] = linesWith('alchemy deploy');
-    expect(deploy?.env.SITE_DOWNLOADS_KEY).toContain('BEGIN PUBLIC KEY');
+    expect(serviceIn('alchemy deploy')[0]?.downloadsKey).toContain('BEGIN PUBLIC KEY');
   });
 
   it('are neither made by a preview nor for a stage without the API', async () => {
     answers = asAccount();
     await stage().preview(release);
-    expect(linesWith('alchemy plan')[0]?.env.SITE_DOWNLOADS_KEY).toContain('BEGIN PUBLIC KEY');
-    await stage({ SITE_DOWNLOADS_KEY: 'left over' }, 'prod').deploy(release);
-    expect(linesWith('alchemy deploy')[0]?.env.SITE_DOWNLOADS_KEY).toBeUndefined();
+    expect(serviceIn('alchemy plan')[0]?.downloadsKey).toContain('BEGIN PUBLIC KEY');
+    await stage({ SITE_SERVICE: 'left over' }, 'prod').deploy(release);
+    expect(linesWith('alchemy deploy')[0]?.env.SITE_SERVICE).toBeUndefined();
     expect(linesWith('put-parameter')).toEqual([]);
   });
 
@@ -205,6 +241,140 @@ describe('the secrets', () => {
     expect(names?.split(' ')).toHaveLength(5);
     expect(names).toContain('/trackmelt/dev/watcher');
     expect(names).not.toContain('prod');
+  });
+});
+
+describe('a deploy with the service', () => {
+  const release = smallSite().release;
+  const STEPS: [step: string, part: string][] = [
+    ['secrets', 'put-parameter --name /trackmelt/dev/secrets/LINK_SECRET'],
+    ['logins', 'infra/logins.ts'],
+    ['tables', 'pnpm -s tables'],
+    ['deploy', 'alchemy deploy'],
+    ['back again', 'update-web-function-endpoint'],
+  ];
+  const steps = () =>
+    ran.flatMap(({ line }) =>
+      STEPS.filter(([, part]) => line.includes(part)).map(([step]) => step),
+    );
+  const endpoint = (rateLimit: number) =>
+    JSON.stringify({
+      revisionWeights: [{ revisionId: 'before', weight: 100 }],
+      throttleConfig: { rateLimit },
+    });
+
+  it('sends nobody to it the first time before the database is ready', async () => {
+    answers = asAccount();
+    await stage().deploy(release);
+    expect(steps()).toEqual(['secrets', 'deploy', 'logins', 'tables', 'deploy']);
+    expect(serviceIn('alchemy deploy')).toMatchObject([
+      { isOpen: false, commit: 'abc' },
+      { isOpen: true, commit: 'abc', address: 'x.cloudfront.net' },
+    ]);
+  });
+
+  it('makes nothing if there is no bucket for the code', async () => {
+    answers = [['head-bucket', () => new Error('(404) Not Found')], ...asAccount()];
+    await expect(stage().deploy(release)).rejects.toThrow('bucket for code is missing');
+    expect(steps()).toEqual([]);
+  });
+
+  it('updates the tables before the code after that', async () => {
+    saveOutputs(SERVICE);
+    answers = asAccount();
+    await stage().deploy(release);
+    expect(steps()).toEqual(['secrets', 'logins', 'tables', 'deploy']);
+    const [logins, tables] = [linesWith('infra/logins.ts'), linesWith('pnpm -s tables')].flat();
+    expect(logins?.line).toContain(`visitors=${roleArn('visitors')} back=${roleArn('back')}`);
+    expect(tables?.line).toMatch(/tables visitors back$/);
+  });
+
+  it('signs in as admin only for the logins and the tables', async () => {
+    answers = asAccount();
+    await stage().deploy(release);
+    const asAdmin = ran.filter(({ env }) => env.DATABASE_URL !== undefined);
+    expect(asAdmin.map(({ env }) => env.DATABASE_URL)).toEqual(
+      Array(2).fill('postgres://admin@abc.dsql.us-west-2.on.aws/postgres'),
+    );
+    expect(asAdmin.map(({ line }) => /logins|tables/.exec(line)?.[0])).toEqual([
+      'logins',
+      'tables',
+    ]);
+  });
+
+  it.each([
+    ['infra/logins.ts', ['secrets', 'logins']],
+    ['pnpm -s tables', ['secrets', 'logins', 'tables']],
+  ])('leaves the old version alone if %s fails, and can be repeated', async (part, done) => {
+    saveOutputs(SERVICE);
+    answers = [[part, () => new Error('no luck')], ...asAccount()];
+    await expect(stage().deploy(release)).rejects.toThrow('no luck');
+    expect(steps()).toEqual(done);
+    ran = [];
+    answers = asAccount();
+    await stage().deploy(release);
+    expect(steps()).toEqual(['secrets', 'logins', 'tables', 'deploy']);
+  });
+
+  it('goes on where the first one stopped', async () => {
+    answers = [['pnpm -s tables', () => new Error('no luck')], ...asAccount()];
+    await expect(stage().deploy(release)).rejects.toThrow('no luck');
+    expect(serviceIn('alchemy deploy').map(({ isOpen }) => isOpen)).toEqual([false]);
+    ran = [];
+    answers = asAccount();
+    await stage().deploy(release);
+    expect(serviceIn('alchemy deploy').map(({ isOpen }) => isOpen)).toEqual([true]);
+  });
+
+  it('leaves a function off that was turned off', async () => {
+    saveOutputs(SERVICE);
+    answers = [
+      ['get-web-function-endpoint --function-name trackmelt-dev-public', () => endpoint(0)],
+      ['get-web-function-endpoint', () => endpoint(100)],
+      ...asAccount(),
+    ];
+    await stage().deploy(release);
+    expect(serviceIn('alchemy deploy')[0]?.off).toEqual(['public']);
+    expect(vi.mocked(findApiProblems).mock.lastCall?.[0].off).toEqual(['public']);
+  });
+
+  it('stops if AWS does not say whether one is off', async () => {
+    saveOutputs(SERVICE);
+    answers = [['get-web-function-endpoint', () => new Error('AccessDenied')], ...asAccount()];
+    await expect(stage().deploy(release)).rejects.toThrow('AccessDenied');
+    expect(linesWith('alchemy deploy')).toEqual([]);
+  });
+
+  it('puts the last version back if the new one does not answer', async () => {
+    saveOutputs(SERVICE);
+    vi.mocked(findApiProblems).mockResolvedValueOnce(['/v1/offer answers 502, not 200']);
+    answers = [['get-web-function-endpoint', () => endpoint(100)], ...asAccount()];
+    await expect(stage().deploy(release)).rejects.toThrow('/v1/offer answers 502');
+    const back = linesWith('update-web-function-endpoint').map(({ line }) => line);
+    expect(back).toHaveLength(2);
+    for (const line of back) {
+      expect(line).toContain('--revision-weights [{"revisionId":"before","weight":100}]');
+      // It must not turn one on that is off.
+      expect(line).not.toContain('throttle');
+    }
+  });
+
+  it('has nothing to put back the first time', async () => {
+    vi.mocked(findApiProblems).mockResolvedValueOnce(['/v1/offer answers 502, not 200']);
+    answers = [['get-web-function-endpoint', () => endpoint(100)], ...asAccount()];
+    const failing = stage().deploy(release);
+    await expect(failing).rejects.toThrow('There was no version before\n/v1/offer answers 502');
+    expect(linesWith('update-web-function-endpoint')).toEqual([]);
+  });
+
+  it('keeps logs for 30 days', async () => {
+    saveOutputs(SERVICE);
+    answers = asAccount();
+    await stage().deploy(release);
+    const groups = linesWith('put-retention-policy').map(({ line }) => line);
+    expect(groups).toHaveLength(4);
+    for (const line of groups) expect(line).toContain('--retention-in-days 30');
+    expect(groups[0]).toContain('/aws/lambda/web/trackmelt-dev-');
   });
 });
 

@@ -107,7 +107,7 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
 | **Total**, without tax and the desktop's electricity           | **$3.50 to $9.30** |
 
 Prices are from AWS on 2026-12-25, for us-west-2. Nothing of this has run yet. What is set up so far is in
-[Hosting](HOSTING.md#what-the-api-needs).
+[Hosting](HOSTING.md#the-api).
 
 - **What it can cost at worst.** The function is the only part that grows with traffic and has no ceiling of its own. An
   environment that is busy all day costs $5.42 a day. `maxEnvironments` can't be less than 2, and two of them come to

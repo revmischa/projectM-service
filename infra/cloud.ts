@@ -3,8 +3,10 @@ import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { alchemyEnvironment, Bucket, must, run } from './aws.ts';
 import { findProblems, waitForRelease } from './check.ts';
+import { findApiProblems } from './check-api.ts';
 import type { Site } from './commands.ts';
 import { type AskAws, checkDomain } from './dns.ts';
+import { packageService } from './package.ts';
 import type { Release } from './release.ts';
 import {
   ensureSecrets,
@@ -14,10 +16,13 @@ import {
   secretName,
   watcherStateName,
 } from './secrets.ts';
+import type { Service } from './service.ts';
 import {
   APP,
   fileOriginsOf,
   filesBucketName,
+  functionNames,
+  LOGINS,
   STAGES,
   type Stage,
   siteUrl,
@@ -25,8 +30,13 @@ import {
   tagsFor,
 } from './stage.ts';
 import { report } from './status.ts';
+import { ROLES, type Role } from './watcher/decide.ts';
 
 const STACK = 'infra/stack.ts';
+const ROOT = join(import.meta.dirname, '..');
+/** What the two functions write, and what Lambda copies from. */
+const logGroupsOf = (name: string) => ['', '.local'].map((end) => `/aws/lambda/web/${name}${end}`);
+const KEEP_LOGS_DAYS = '30';
 
 const siteSchema = z.object({
   /** The one that CloudFront gave it. */
@@ -34,6 +44,26 @@ const siteSchema = z.object({
   distributionId: z.string(),
   functions: z.array(z.string()),
 });
+
+/** What a deploy has made for the service. */
+const apiSchema = z.object({
+  address: z.string(),
+  api: z.object({
+    database: z.string().regex(/^[\w.-]+\.on\.aws$/),
+    roles: z.record(z.enum(ROLES), z.string()),
+    urls: z.record(z.enum(ROLES), z.url()),
+  }),
+});
+type Api = z.output<typeof apiSchema>['api'];
+/** How visitors get to a function, as AWS has it now. */
+const endpointSchema = z.object({
+  revisionWeights: z.array(z.object({ revisionId: z.string(), weight: z.number() })),
+  throttleConfig: z.object({ rateLimit: z.number().optional() }).optional(),
+});
+type Endpoint = z.output<typeof endpointSchema>;
+type Endpoints = Partial<Record<Role, Endpoint>>;
+const offIn = (endpoints: Endpoints) =>
+  ROLES.filter((role) => endpoints[role]?.throttleConfig?.rateLimit === 0);
 
 const keySchema = z.object({
   KeyMetadata: z.object({ KeyId: z.string() }),
@@ -65,7 +95,7 @@ export class AwsSite implements Site {
     // Only `#alchemy` sets the others. Left over in a shell, they would make a second site, or
     // show another release.
     const own = { ALCHEMY_STAGE: stage, SITE_WITHOUT_STATE: undefined, SITE_RELEASE: undefined };
-    this.#env = { ...env, ...own, SITE_DOWNLOADS_KEY: undefined };
+    this.#env = { ...env, ...own, SITE_SERVICE: undefined };
     this.#out = out;
     if (!STAGES[stage].hasLocalState) return;
     // Otherwise it would land in the folder of the code, and be lost with it.
@@ -82,7 +112,7 @@ export class AwsSite implements Site {
   async preview(release: Release) {
     const more = {
       ...((await this.hasState()) ? {} : { SITE_WITHOUT_STATE: '1' }),
-      ...(await this.#downloadsKey(previewPublicKey)),
+      ...(STAGES[this.stage].hasApi ? await this.#previewService() : {}),
     };
     await this.#alchemy(['plan', STACK, '--stage', this.stage, '--detailed'], release, more);
   }
@@ -95,9 +125,132 @@ export class AwsSite implements Site {
   }
 
   async deploy(release: Release | null) {
-    const more = release ? await this.#downloadsKey(ensureSecrets) : {};
-    await this.#alchemy(['deploy', STACK, '--stage', this.stage, '--yes'], release, more);
+    if (release && STAGES[this.stage].hasApi) await this.#deployService(release);
+    else await this.#deployStack(release);
     if (!this.#localState) await this.#tagState();
+  }
+
+  async #deployStack(release: Release | null, more = {}) {
+    await this.#alchemy(['deploy', STACK, '--stage', this.stage, '--yes'], release, more);
+  }
+
+  /**
+   * The database comes before the code that needs it, so visitors have the old version until its tables are ready.
+   * Whatever fails, nothing after it is done, and all of it can be repeated.
+   */
+  async #deployService(release: Release) {
+    await this.#needAssetsBucket();
+    const downloadsKey = await ensureSecrets(this.#secrets, this.stage);
+    const commit = await this.#package();
+    const service = { downloadsKey, commit };
+    // The first time, there is neither a database nor a role to make a login for. Nobody is sent to it yet.
+    const isFirst = !(await this.#api());
+    if (isFirst) await this.#deployFunctions(release, { ...service, isOpen: false });
+    const before = await this.#api();
+    if (!before) throw new Error('The deploy has made no functions');
+    await this.#updateDatabase(before.api);
+    const { address } = before;
+    // As late as possible, since the watcher may turn one off or on at any time.
+    const endpoints = await this.#endpoints();
+    const off = offIn(endpoints);
+    await this.#deployFunctions(release, { ...service, address, off, isOpen: true });
+    const problems = await this.#findApiProblems(commit);
+    if (problems.length === 0) return;
+    if (!isFirst) await this.#putBack(endpoints);
+    const what = isFirst ? 'There was no version before' : 'The version before is back';
+    throw new Error([`The new service has problems. ${what}`, ...problems].join('\n'));
+  }
+
+  /** Alchemy only misses it halfway, once it has made other things. */
+  async #needAssetsBucket() {
+    const { AWS_ACCOUNT_ID: account = '', AWS_REGION: region = '' } = this.#env;
+    if (await this.#hasBucket(`alchemy-assets-${account}-${region}-an`, account)) return;
+    throw new Error(
+      "Alchemy's bucket for code is missing. See the first deploy in docs/HOSTING.md",
+    );
+  }
+
+  async #deployFunctions(release: Release, service: Omit<Service, 'off'> & { off?: Role[] }) {
+    await this.#deployStack(release, this.#serviceEnv({ off: [], ...service }));
+    for (const group of Object.values(functionNames(this.stage)).flatMap(logGroupsOf)) {
+      const keep = ['--log-group-name', group, '--retention-in-days', KEEP_LOGS_DAYS];
+      await this.#aws(['logs', 'put-retention-policy', ...keep]);
+    }
+  }
+
+  readonly #serviceEnv = (service: Service) => ({ SITE_SERVICE: JSON.stringify(service) });
+
+  async #previewService() {
+    const before = await this.#api();
+    return this.#serviceEnv({
+      downloadsKey: await previewPublicKey(this.#secrets, this.stage),
+      commit: await this.#package(),
+      off: offIn(await this.#endpoints()),
+      isOpen: before !== null,
+      ...(before && { address: before.address }),
+    });
+  }
+
+  /** Puts the service where Alchemy takes it from, and says which commit it is. */
+  async #package(): Promise<string> {
+    const { DATA_DIR = join(ROOT, 'data') } = this.#env;
+    await packageService(join(this.#out, '../api'), {
+      ...{ root: ROOT, dataDir: DATA_DIR },
+      run: (argv, cwd) => must(argv, { env: this.#env, quiet: true, cwd }),
+    });
+    const git = ['git', 'describe', '--always', '--abbrev=40', '--exclude=*', '--dirty'];
+    return (await must(git, { env: this.#env, quiet: true, cwd: ROOT })).trim();
+  }
+
+  /** Both can sign in, and find the tables that they need. Only this ever changes tables or rights. */
+  async #updateDatabase({ database, roles }: Api) {
+    const env = await alchemyEnvironment(this.#env);
+    const admin = { ...env, DATABASE_URL: `postgres://admin@${database}/postgres` };
+    const logins = ROLES.map((role) => `${LOGINS[role]}=${roles[role]}`);
+    await must(['node', join(ROOT, 'infra/logins.ts'), ...logins], { env: admin });
+    await must(['pnpm', '-s', 'tables', LOGINS.public, LOGINS.back], { env: admin, cwd: ROOT });
+  }
+
+  /** What the last deploy made for the service, or null if there was none. */
+  async #api() {
+    return apiSchema.safeParse(await this.#outputs()).data ?? null;
+  }
+
+  async #endpoints(): Promise<Endpoints> {
+    const found: Endpoints = {};
+    for (const role of ROLES) {
+      const args = ['aws', 'lambda-web', 'get-web-function-endpoint', ...this.#endpointOf(role)];
+      const { code, stdout, stderr } = await run([...args, '--output', 'json'], {
+        ...{ env: this.#env, quiet: true },
+      });
+      if (code === 0) found[role] = endpointSchema.parse(JSON.parse(stdout));
+      // Anything else could hide that it is turned off.
+      else if (!stderr.includes('ResourceNotFoundException')) throw new Error(stderr);
+    }
+    return found;
+  }
+
+  #endpointOf(role: Role) {
+    return ['--function-name', functionNames(this.stage)[role], '--endpoint-name', 'default'];
+  }
+
+  /** Newer tables are no problem for the version before, since a change only adds something. */
+  async #putBack(endpoints: Endpoints) {
+    for (const role of ROLES) {
+      const weights = endpoints[role]?.revisionWeights;
+      if (!weights) continue;
+      const args = ['lambda-web', 'update-web-function-endpoint', ...this.#endpointOf(role)];
+      await this.#aws([...args, '--revision-weights', JSON.stringify(weights)]);
+    }
+  }
+
+  async #findApiProblems(commit: string): Promise<string[]> {
+    const now = await this.#api();
+    const token = await this.#secrets.read(secretName(this.stage, 'OPERATOR_TOKEN'));
+    if (!now || !token) return ['The deploy is not complete'];
+    const url = siteUrl(now.address, STAGES[this.stage].domain);
+    const off = offIn(await this.#endpoints());
+    return findApiProblems({ url, urls: now.api.urls, commit, token, off });
   }
 
   async inspect(release: Release) {
@@ -142,12 +295,6 @@ export class AwsSite implements Site {
       await must(given, { env: this.#env, quiet: true, input: value });
     },
   };
-
-  /** The public key for links to videos, if this stage has any. */
-  async #downloadsKey(find: typeof ensureSecrets) {
-    if (!STAGES[this.stage].hasApi) return {};
-    return { SITE_DOWNLOADS_KEY: await find(this.#secrets, this.stage) };
-  }
 
   /** Alchemy doesn't know of these. */
   async #forgetSecrets() {
