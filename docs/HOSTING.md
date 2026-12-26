@@ -233,9 +233,10 @@ Before a second person uses a stage, look whether a request with a made-up addre
 4. Gives each function a login of its own to the database, linked to its role.
 5. `pnpm tables` updates the tables and gives both logins their rights. This and the step before are the only ones that sign in as `admin`.
 6. The back, and then the function for visitors. Each deploy makes a new version of both, also with the same commit. One that is
-   turned off stays off.
-7. Asks both through the site, and directly, which has to fail, for five minutes at most. If an answer is still wrong, the deploy
-   fails, and the last version that passed gets all visitors again. It first gives itself its rights to the tables, with its own
+   turned off stays off. If AWS refuses something, it tries once more: CloudFront doesn't take a change to the site while one of
+   its origins changes.
+7. Asks both through the site, and directly, which has to fail, for five minutes at most. If an answer is still wrong, or step 6
+   has failed twice, the deploy fails, and the last version that passed gets all visitors again. It first gives itself its rights to the tables, with its own
    `pnpm tables` from the package that Lambda has. As long as none has ever passed, both functions are turned off instead, and the next
    deploy turns them on to try again.
 

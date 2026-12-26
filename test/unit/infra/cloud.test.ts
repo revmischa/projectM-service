@@ -60,7 +60,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllEnvs();
-  vi.mocked(findApiProblems).mockClear();
+  vi.mocked(findApiProblems).mockReset().mockResolvedValue([]);
   await rm(dir, { recursive: true });
 });
 
@@ -405,6 +405,19 @@ describe('a deploy with the service', () => {
     expect(linesWith('alchemy deploy')).toEqual([]);
   });
 
+  it('tries again if CloudFront refuses two changes at once', async () => {
+    saveOutputs(SERVICE);
+    let count = 0;
+    const refuse = () => (++count === 1 ? new Error('PreconditionFailed') : '');
+    answers = [['alchemy deploy', refuse], passed, ...asAccount()];
+    await stage().deploy(release);
+    const [first, second, ...others] = serviceIn('alchemy deploy');
+    // The same deploy, so the functions are left alone the second time.
+    expect(second?.deploy).toBe(first?.deploy);
+    expect(others).toEqual([]);
+    expect(savedAsPassed()).toEqual([{ public: 'new', back: 'new' }]);
+  });
+
   it('is another one each time, or the same commit could not come back', async () => {
     answers = asAccount();
     await stage().deploy(release);
@@ -452,6 +465,15 @@ describe('a deploy with the service', () => {
       expect(visitors).toContain('--revision-weights [{"revisionId":"public-1","weight":100}]');
       // It must not turn one on that is off.
       expect(updates().join()).not.toContain('throttle');
+      expect(savedAsPassed()).toEqual([]);
+    });
+
+    it('goes back as well if Alchemy fails, since it may have changed the functions by then', async () => {
+      answers = [['alchemy deploy', () => new Error('no luck')], ...before, ...asAccount()];
+      const failing = stage().deploy(release);
+      await expect(failing).rejects.toThrow(/no luck\nThe version before is back\./);
+      expect(linesWith('alchemy deploy')).toHaveLength(2);
+      expect(updates()).toHaveLength(2);
       expect(savedAsPassed()).toEqual([]);
     });
 
