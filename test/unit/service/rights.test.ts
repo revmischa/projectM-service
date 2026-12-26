@@ -9,7 +9,6 @@ it('has a grant for every table, and lets nobody write to the versions', async (
   const made = MIGRATIONS.flatMap(
     (sql) => /^CREATE TABLE IF NOT EXISTS (\w+)/.exec(sql)?.[1] ?? [],
   );
-  expect(grants.shift()).toBe('GRANT USAGE ON SCHEMA public TO visitors');
   const granted = grants.map((sql) => / ON (\w+) TO visitors$/.exec(sql)?.[1]);
   expect(granted.sort()).toEqual([...made, 'migrations'].sort());
   expect(grants).toContain('GRANT SELECT ON migrations TO visitors');

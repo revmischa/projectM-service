@@ -24,13 +24,13 @@ function checkLogin(login: string) {
   if (!/^[a-z][a-z0-9_]*$/.test(login)) throw new Error(`Not a name for a login: ${login}`);
 }
 
-/** One statement each, for the login of one half. They can be repeated. */
+/**
+ * One statement each, for the login of one half. They can be repeated. There is none for the schema: every login may
+ * use `public` from the start, and DSQL lets nobody change that.
+ */
 export function grantsFor(login: string, role: Role): string[] {
   checkLogin(login);
-  return [
-    `GRANT USAGE ON SCHEMA public TO ${login}`,
-    ...ALL.map((table) => `GRANT ${rightsOn(table, role).join(', ')} ON ${table} TO ${login}`),
-  ];
+  return ALL.map((table) => `GRANT ${rightsOn(table, role).join(', ')} ON ${table} TO ${login}`);
 }
 
 /** Takes back what a version before may have given. Leaves alone what is needed, so a running copy goes on. */
