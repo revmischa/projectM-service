@@ -7,6 +7,12 @@ import { type Preset, PresetCatalog, presetSchema } from './catalog.ts';
 /** Made for blending between presets, dull on their own. */
 const SKIPPED_CATEGORIES = new Set(['! Transition']);
 
+/**
+ * In bytes. An encrypted home folder can't store longer names, and git then leaves the files out. The service and
+ * its worker have to know the same presets, so nobody gets them.
+ */
+const MAX_NAME = 143;
+
 /** Lists a pack laid out as Category/Subcategory/Name.milk, leaving out exact duplicates. */
 export async function indexPack(dir: string): Promise<Preset[]> {
   const paths = await Array.fromAsync(glob('**/*.milk', { cwd: dir }));
@@ -14,6 +20,7 @@ export async function indexPack(dir: string): Promise<Preset[]> {
   for (const path of paths.sort()) {
     const [category = '', ...rest] = path.split(sep);
     if (rest.length === 0 || SKIPPED_CATEGORIES.has(category)) continue;
+    if (Buffer.byteLength(basename(path)) > MAX_NAME) continue;
     const id = presetId(await readFile(join(dir, path)));
     if (presets.has(id)) continue;
     presets.set(id, {
