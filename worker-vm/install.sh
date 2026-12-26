@@ -5,12 +5,14 @@
 #   - the user trackmelt-worker, in the group kvm
 #   - /var/lib/trackmelt-worker, with the disk
 #   - /etc/trackmelt-worker and /etc/systemd/system/trackmelt-worker.service
+#   - a log of its own that keeps nothing for longer than 30 days, set in /etc/systemd/journald@trackmelt-worker.conf
 #   - a table in the firewall that only concerns that user
 set -euo pipefail
 name=trackmelt-worker
 home=/var/lib/$name
 etc=/etc/$name
 unit=/etc/systemd/system/$name.service
+log=/etc/systemd/journald@$name.conf
 release=https://cloud-images.ubuntu.com/releases/noble/release-20261213
 here=$(dirname "$(readlink -f "$0")")
 [[ $EUID == 0 ]] || { echo 'Run it with sudo' >&2; exit 1; }
@@ -18,7 +20,9 @@ here=$(dirname "$(readlink -f "$0")")
 if [[ ${1:-} == remove ]]; then
   systemctl disable --now "$name" 2>/dev/null || true
   nft delete table inet trackmelt_worker 2>/dev/null || true
-  rm -rf "$home" "$etc" "$unit"
+  systemctl stop "systemd-journald@$name.socket" "systemd-journald-varlink@$name.socket" \
+    "systemd-journald@$name.service" 2>/dev/null || true
+  rm -rf "$home" "$etc" "$unit" "$log" "/var/log/journal/$(cat /etc/machine-id).$name"
   systemctl daemon-reload
   if id "$name" > /dev/null 2>&1; then userdel "$name"; fi
   echo 'Removed. The packages of QEMU are still there.'
@@ -41,6 +45,7 @@ rm -rf "$home/new"
 "$here/build.sh" "$image" "$home/new"
 chown -R "$name:$name" "$home/new"
 
+printf '[Journal]\nStorage=persistent\nMaxFileSec=1day\nMaxRetentionSec=29day\nSystemMaxUse=1G\n' > "$log"
 cat > "$unit" <<EOF
 [Unit]
 Description=Virtual machine that renders videos
@@ -49,6 +54,7 @@ Wants=network-online.target
 
 [Service]
 User=$name
+LogNamespace=$name
 # It has to work, or the machine doesn't start.
 ExecStartPre=+/usr/sbin/nft -f $etc/firewall.nft
 ExecStart=$etc/run.sh $home/vm
@@ -88,4 +94,4 @@ systemctl stop "$name"
 rm -rf "$home/vm"
 mv "$home/new" "$home/vm"
 systemctl enable --now "$name"
-echo "It sets itself up now. Watch it with: journalctl -fu $name"
+echo "It sets itself up now. Watch it with: journalctl --namespace=$name -f"

@@ -31,6 +31,10 @@ chown worker: /etc/worker/token
 mkdir -p data/work
 chown worker: data data/work
 
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nMaxFileSec=1day\nMaxRetentionSec=29day\n' > /etc/systemd/journald.conf.d/worker.conf
+systemctl restart systemd-journald
+
 # Docker runs as root in here. The wall around it is the virtual machine, which holds nothing else.
 cat > /etc/systemd/system/worker.service <<EOF
 [Unit]

@@ -167,7 +167,7 @@ virtual machine.** On Ubuntu 24.04 with systemd:
 umask 077; openssl rand -hex 32 > worker-token      # the token, the same as WORKER_TOKEN of the service
 sudo env SERVICE_URL=https://... FILES_URL=https://... WORKER_TOKEN_FILE=worker-token \
   COMMIT=$(git rev-parse HEAD) worker-vm/install.sh
-journalctl -fu trackmelt-worker                     # its console
+journalctl --namespace=trackmelt-worker -f          # its console
 ```
 
 - It downloads an Ubuntu image and QEMU. The machine then sets itself up, with Docker, Node, the presets and the
@@ -177,6 +177,7 @@ journalctl -fu trackmelt-worker                     # its console
 - Nothing can connect to it, and there is no login. To change or update anything, run `install.sh` again with another
   commit. It replaces the whole machine. A video in progress goes back to the queue.
 - It renders on the CPU, with `VM_CPUS` threads (12), up to 12 GB of memory and `DISK_GB` of disk (60).
+- Its log is kept for up to 30 days.
 - `sudo worker-vm/install.sh remove` takes everything away again, except for the packages.
 
 A Docker directly on the machine needs all of this first, before a public website is connected to it:
