@@ -52,6 +52,24 @@ async function makeRole({ endpoint, region }: StandIn['config']): Promise<string
   return arn;
 }
 
+/** The address of the same database for a login that can't change its tables. */
+async function onlyRows(url: string): Promise<string> {
+  const database = await connect({ url, dataDir: dir });
+  for (const sql of [
+    "CREATE ROLE visitors LOGIN PASSWORD 'visitors'",
+    'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO visitors',
+  ]) {
+    await database.query(sql);
+  }
+  await database.close();
+  const visitors = Object.assign(new URL(url), { username: 'visitors', password: 'visitors' }).href;
+  const theirs = await connect({ url: visitors, dataDir: dir });
+  await expect(theirs.query('DROP TABLE sent')).rejects.toThrow('must be owner');
+  await expect(theirs.query('CREATE TABLE more (n bigint)')).rejects.toThrow('permission denied');
+  await theirs.close();
+  return visitors;
+}
+
 it.each([
   ['one process', false],
   ['a public and a back one', true],
@@ -77,8 +95,12 @@ it.each([
     DATABASE_URL: isSplit ? await postgres.createDatabase() : '',
   };
   const tokens = { WORKER_TOKEN: token, OPERATOR_TOKEN: operatorToken };
-  const service = await startService(dir, { ...env, ...(isSplit ? { ROLE: 'public' } : tokens) });
-  const back = isSplit ? await startService(dir, { ...env, ...tokens, ROLE: 'back' }) : service;
+  const back = await startService(dir, { ...env, ...tokens, ...(isSplit ? { ROLE: 'back' } : {}) });
+  const service = isSplit
+    ? await startService(dir, {
+        ...{ ...env, ROLE: 'public', DATABASE_URL: await onlyRows(env.DATABASE_URL) },
+      })
+    : back;
   // The page may send songs to the bucket, and play videos from CloudFront.
   const policy = (await fetch(service.url)).headers.get('content-security-policy');
   expect(policy).toContain(`connect-src 'self' ${config.endpoint} https://videos.example`);

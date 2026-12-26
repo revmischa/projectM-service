@@ -20,7 +20,7 @@ import { loadCatalog } from './presets/pack.ts';
 import { renderVideo } from './render/render.ts';
 import { type Sandbox, sandboxFor } from './render/sandbox.ts';
 import { RenderBudget } from './service/budget.ts';
-import { openDatabase } from './service/database.ts';
+import { openDatabase, openUpdatedDatabase } from './service/database.ts';
 import { OpenIdProvider } from './service/openid.ts';
 import { LocalQueue, reservedBytes, writtenIn } from './service/queue.ts';
 import { RenderService } from './service/service.ts';
@@ -52,7 +52,9 @@ export async function startServer(
     'presets/screened-out.json',
   ]);
   await mkdir(config.dataDir, { recursive: true });
-  const store = new Store(await openDatabase(config.database));
+  // Strangers talk to the public half, so its login needn't be able to change tables.
+  const open = config.role === 'public' ? openUpdatedDatabase : openDatabase;
+  const store = new Store(await open(config.database));
   const workDir = join(config.dataDir, 'work');
   const copies = config.isWorkerElsewhere ? 1 : 2;
   const local: LocalStorage = new LocalStorage({
