@@ -93,9 +93,11 @@ export async function findApiProblems(
         ]),
     // The function at CloudFront lets any id through, so S3 answers. Without the right to list, that is a 403.
     expectStatus(missing, 404, () => ask(`${url}${missing}`)),
-    ...Object.entries(urls).map(([role, direct]) =>
-      expectStatus(`The ${role} function by itself`, 403, () => ask(`${direct}/v1/offer`)),
-    ),
+    ...(['public', 'back'] as const)
+      .filter((role) => !off.includes(role))
+      .map((role) =>
+        expectStatus(`The ${role} function by itself`, 403, () => ask(`${urls[role]}/v1/offer`)),
+      ),
   ];
   return (await Promise.all(checks)).flat();
 }

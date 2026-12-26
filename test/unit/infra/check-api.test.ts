@@ -92,7 +92,8 @@ it('says when nothing answers at all', async () => {
 });
 
 it('expects nothing of one that is turned off', async () => {
-  const none = site((path, status) => (status === 403 || !/^\/(v1|mcp)/.test(path) ? status : 503));
+  // Also to someone who asks it directly.
+  const none = site((path, status) => (/^\/(v1|mcp)/.test(path) ? 503 : status));
   expect(await find(none, { off: ['public', 'back'] })).toEqual([]);
 });
 
