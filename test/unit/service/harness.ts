@@ -13,7 +13,7 @@ import { Store } from '../../../src/service/store.ts';
 import { Worker } from '../../../src/service/worker.ts';
 import { LocalStorage } from '../../../src/storage/local.ts';
 import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
-import { testDatabase } from './database.ts';
+import { forVisitors, testDatabase } from './database.ts';
 
 export const id = (n: number) => n.toString(16).padStart(12, '0');
 export const FREE_SPEC: RenderSpec = { quality: '720p', fps: 30, presetSeconds: 30 };
@@ -47,10 +47,13 @@ export async function harness(
     realDisk?: boolean;
     /** Has its worker on another machine. */
     remote?: boolean;
+    /** Gives what visitors use only the rights of the public half. The worker and `store` keep all. */
+    isPublic?: boolean;
   } & Partial<RenderServiceOptions> = {},
 ) {
   const dir = await mkdtemp(join(tmpdir(), 'service-'));
-  const { baseUrl = 'http://x', limits, google, realDisk, remote, ...serviceOptions } = options;
+  const { baseUrl = 'http://x', limits, google, realDisk, remote, ...others } = options;
+  const { isPublic, ...serviceOptions } = others;
   const clock = { now: 1_800_000_000_000 };
   const now = () => clock.now;
   const database = await testDatabase();
@@ -70,9 +73,13 @@ export async function harness(
   });
   const catalog = new PresetCatalog(presets);
   const budget = new RenderBudget(store, limits);
-  const service = new RenderService({ store, storage, catalog, budget, now, ...serviceOptions });
+  const theirs = isPublic ? new Store(await forVisitors(database)) : store;
+  const service = new RenderService({
+    ...{ store: theirs, storage, catalog, now, ...serviceOptions },
+    budget: isPublic ? new RenderBudget(theirs, limits) : budget,
+  });
   const { log = () => {} } = serviceOptions;
-  const signIn = new SignIn({ store, service, google, publicUrl: baseUrl, now, log });
+  const signIn = new SignIn({ store: theirs, service, google, publicUrl: baseUrl, now, log });
 
   const rendered: { presets: string[]; input: RenderInput }[] = [];
   const renderer = {

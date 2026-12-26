@@ -1,19 +1,21 @@
 import { NOT_IN_BACKUPS, TABLES } from './backup.ts';
 import type { Queries } from './database.ts';
 
-/** What only the back half writes to: the worker, payments and schedules. The deploy writes the versions. */
-const NOT_FOR_VISITORS = [
-  ...['disputes', 'origins', 'pauses', 'purchases', 'refunds'],
-  ...['render_tries', 'workers'],
-];
+/** What only the back half writes to: the worker, payments and schedules. */
+const READ_ONLY = 'disputes origins pauses refunds render_tries workers'.split(' ');
+/** Moving an account to another takes its purchases along. */
+const UPDATE_ONLY = ['purchases'];
 const ALL = [...Object.keys(TABLES), ...NOT_IN_BACKUPS, 'migrations'];
 
 /** One statement each, for the login of one half. They can be repeated. */
 export function grantsFor(login: string, role: 'public' | 'back'): string[] {
   if (!/^[a-z][a-z0-9_]*$/.test(login)) throw new Error(`Not a name for a login: ${login}`);
-  const readOnly = ['migrations', ...(role === 'public' ? NOT_FOR_VISITORS : [])];
   const tables = ALL.map((table) => {
-    const rights = readOnly.includes(table) ? 'SELECT' : 'SELECT, INSERT, UPDATE, DELETE';
+    let rights = 'SELECT, INSERT, UPDATE, DELETE';
+    if (role === 'public' && READ_ONLY.includes(table)) rights = 'SELECT';
+    if (role === 'public' && UPDATE_ONLY.includes(table)) rights = 'SELECT, UPDATE';
+    // The deploy writes the versions.
+    if (table === 'migrations') rights = 'SELECT';
     return `GRANT ${rights} ON ${table} TO ${login}`;
   });
   return [`GRANT USAGE ON SCHEMA public TO ${login}`, ...tables];
