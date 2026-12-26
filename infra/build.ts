@@ -6,6 +6,7 @@ import { dataDirOf } from '../src/config.ts';
 import type { PresetCatalog } from '../src/presets/catalog.ts';
 import { loadCatalog } from '../src/presets/pack.ts';
 import { CODECS, listName } from '../src/render/streams.ts';
+import { apiTexts } from './api-texts.ts';
 import { requestFunction } from './edge.ts';
 import { type PageFiles, withHashedNames, withoutApi } from './page.ts';
 import {
@@ -159,8 +160,32 @@ export async function checkListed(out: string, { lists, backdrop, samples }: Rel
   }
 }
 
-/** Puts everything a release consists of into a folder, laid out like the bucket. */
-export async function build(out: string, env: NodeJS.ProcessEnv): Promise<Release> {
+/** The picture and the source of every visual that can be chosen. */
+async function readPresets(dataDir: string, catalog: PresetCatalog): Promise<FileSet> {
+  const dir = join(dataDir, 'presets');
+  const pictures = new Set(await readdir(join(dir, 'thumbnails')));
+  const files: FileSet = new Map();
+  const missing: string[] = [];
+  for (const { id, path } of catalog.filter()) {
+    if (!pictures.has(`${id}.jpg`)) missing.push(id);
+    files.set(`${id}/thumbnail.jpg`, join(dir, 'thumbnails', `${id}.jpg`));
+    files.set(`${id}/source.milk`, join(dir, 'pack', path));
+  }
+  if (missing.length > 0) {
+    throw new Error(`${missing.length} visuals have no picture, such as ${missing[0]}`);
+  }
+  return files;
+}
+
+/**
+ * Puts everything a release consists of into a folder, laid out like the bucket. With an API behind the
+ * page, that includes what the page and agents need for it.
+ */
+export async function build(
+  out: string,
+  env: NodeJS.ProcessEnv,
+  { hasApi = false } = {},
+): Promise<Release> {
   const dataDir = dataDirOf(env);
   const catalog = await loadCatalog(
     join(dataDir, 'presets', 'index.json'),
@@ -170,8 +195,13 @@ export async function build(out: string, env: NodeJS.ProcessEnv): Promise<Releas
   const samples = await readSamples(dataDir, catalog);
 
   const page = await readPublic();
-  const html = page.get('index.html')?.toString('utf8') ?? '';
-  page.set('index.html', Buffer.from(withoutApi(html)));
+  if (hasApi) {
+    for (const [name, text] of await apiTexts()) page.set(name, text);
+  } else {
+    const html = page.get('index.html')?.toString('utf8') ?? '';
+    page.set('index.html', Buffer.from(withoutApi(html)));
+  }
+  const presets = hasApi ? await readPresets(dataDir, catalog) : samples.sources;
 
   await rm(out, { recursive: true, force: true });
   const written: FileSet = new Map();
@@ -207,12 +237,13 @@ export async function build(out: string, env: NodeJS.ProcessEnv): Promise<Releas
     lists: await hashSet(lists),
     backdrop: await hashSet(backdrop.files),
     loops: backdrop.loops.map(({ id }) => id),
-    presets: await hashSet(samples.sources),
+    presets: await hashSet(presets),
     sources: [...samples.sources.keys()].map((name) => dirname(name)),
+    ...(hasApi ? { hasAllPresets: true as const } : {}),
     samples: songs,
     streams: [...streams].sort(),
   });
-  const sets = [written, lists, backdrop.files, samples.sources, ...samples.songs.values()];
+  const sets = [written, lists, backdrop.files, presets, ...samples.songs.values()];
   for (const [i, folder] of foldersOf(release).entries()) {
     await link(join(out, folder), sets[i] ?? new Map());
   }

@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { build, checkListed, filesOfSample } from '../../../infra/build.ts';
 import { withHashedNames, withoutApi } from '../../../infra/page.ts';
+import { releaseSchema } from '../../../infra/release.ts';
+import { createApp } from '../../../src/api/app.ts';
+import { harness } from '../service/harness.ts';
 import { smallSite } from './cloudfront.ts';
 
 describe('names with a hash', () => {
@@ -125,6 +128,36 @@ describe('a build', () => {
     const names = await readdir(join(dir, 'out'), { recursive: true });
     expect(names.filter((name) => /(?:^|\/)a[-.]/.test(name))).toHaveLength(5);
     expect(names.filter((name) => /(?:^|\/)b[-.]/.test(name))).toEqual([]);
+    await rm(dir, { recursive: true });
+  });
+
+  it('has every preset and describes the API, if there is one', async () => {
+    const { dir, id } = await folder([]);
+    const make = () => build(join(dir, 'out'), { DATA_DIR: dir }, { hasApi: true });
+    await expect(make()).rejects.toThrow('thumbnails');
+    await mkdir(join(dir, 'presets/thumbnails'));
+    await expect(make()).rejects.toThrow(`1 visuals have no picture, such as ${id}`);
+    await writeFile(join(dir, `presets/thumbnails/${id}.jpg`), 'picture');
+    const release = await make();
+    expect(release).toMatchObject({ hasAllPresets: true, sources: [] });
+    expect(releaseSchema.parse(JSON.parse(JSON.stringify(release)))).toEqual(release);
+    const read = (name: string) => readFileSync(join(dir, 'out', name), 'utf8');
+    expect(read(`presets/${release.presets}/${id}/thumbnail.jpg`)).toBe('picture');
+    expect(read(`presets/${release.presets}/${id}/source.milk`)).toBe('code');
+    expect(read(`page/${release.page}/index.html`)).not.toContain('data-soon>');
+    expect(release.files).toEqual(expect.arrayContaining(['/openapi.json', '/llms.txt']));
+
+    // The same as from the service.
+    const h = await harness();
+    const app = createApp({
+      ...{ service: h.service, signIn: h.signIn, clientIp: () => '', log: () => {} },
+    });
+    for (const name of ['openapi.json', 'llms.txt']) {
+      expect(read(`page/${release.page}/${name}`)).toBe(
+        await (await app.request(`/${name}`)).text(),
+      );
+    }
+    await h.close();
     await rm(dir, { recursive: true });
   });
 
