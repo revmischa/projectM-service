@@ -63,6 +63,28 @@ export async function openDatabase(
   }
 }
 
+/**
+ * For a process that may not change tables. Another one has to update them first. Newer tables are fine, since
+ * a migration only adds things: a copy of the version before can still start during a deploy.
+ */
+export async function openUpdatedDatabase(options: DatabaseOptions): Promise<Database> {
+  const database = await connect(options);
+  try {
+    const version = await versionOf(database);
+    if (version === RESTORING) throw restoredInPart();
+    if ((version ?? 0) < MIGRATIONS.length) {
+      throw new UnusableError(
+        `The database is at version ${version ?? 0}, and this code needs ${MIGRATIONS.length}. ` +
+          'Start the back half first, which updates it',
+      );
+    }
+    return database;
+  } catch (error) {
+    await database.close();
+    throw error;
+  }
+}
+
 /** Without updating the tables. */
 export async function connect({ url, dataDir, waitMs }: DatabaseOptions): Promise<Database> {
   return url ? connectTo(url) : openFolder(databaseFolder(dataDir), waitMs ?? WAIT_FOR_FOLDER_MS);
@@ -305,7 +327,7 @@ export async function migrate(
       return false;
     }
     if (version === RESTORING) {
-      throw new UnusableError('A backup was only restored in part. Start again with an empty one');
+      throw restoredInPart();
     }
     if (version > migrations.length) {
       throw new UnusableError(
@@ -345,3 +367,6 @@ export async function migrate(
 class UnusableError extends Error {
   override name = 'UnusableError';
 }
+
+const restoredInPart = () =>
+  new UnusableError('A backup was only restored in part. Start again with an empty one');

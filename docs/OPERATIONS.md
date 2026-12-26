@@ -124,6 +124,9 @@ Everything else is a 404, whatever is in front of them. Both need `DATABASE_URL`
 back gets `WORKER_TOKEN` and `OPERATOR_TOKEN`. They only read `DATA_DIR`, for the list of presets. Neither has a timer, so
 without the schedule nothing is ever deleted.
 
+Only the back updates the tables, when it starts, so the public half's login to the database needs no right to change
+them. In an update, start the back first. The public half doesn't start before the tables are new enough.
+
 There can be several copies of each, and this is what they share:
 
 | Limit                                                        | Counted                                                   |

@@ -10,6 +10,7 @@ import {
   migrate,
   openDatabase,
   openInMemory,
+  openUpdatedDatabase,
   versionOf,
 } from '../../../src/service/database.ts';
 import { MIGRATIONS } from '../../../src/service/migrations.ts';
@@ -87,6 +88,26 @@ describe('migrations', () => {
       'at version 3, and this code only knows 1',
     );
     expect(await versionOf(database)).toBe(3);
+  });
+
+  it('are left to another process by one that may not change tables', async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), 'tables-'));
+    try {
+      const empty = openUpdatedDatabase({ dataDir });
+      await expect(empty).rejects.toThrow(`at version 0, and this code needs ${MIGRATIONS.length}`);
+      const old = await openDatabase({ dataDir }, MIGRATIONS.slice(0, -1));
+      await old.close();
+      await expect(openUpdatedDatabase({ dataDir })).rejects.toThrow('Start the back half first');
+      // Newer ones only have more in them.
+      for (const migrations of [MIGRATIONS, [...MIGRATIONS, COUNTER]]) {
+        await (await openDatabase({ dataDir }, migrations)).close();
+        const database = await openUpdatedDatabase({ dataDir });
+        expect(await versionOf(database)).toBe(migrations.length);
+        await database.close();
+      }
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 
   it('only use what Aurora DSQL has', () => {
