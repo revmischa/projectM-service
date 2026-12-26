@@ -160,14 +160,32 @@ There can be several copies of each, and this is what they share:
 The website needs very little of a machine, and rendering a lot. With `WORKER_TOKEN` set, the service doesn't
 render. One worker on another machine does.
 
-**Don't connect a personal computer to a public website before all of this is in place.** The worker opens files
-from strangers, and a container is not a perfect wall:
+The worker opens files from strangers, and a container is not a perfect wall. **On a personal computer, run it in a
+virtual machine.** On Ubuntu 24.04 with systemd:
+
+```shell
+umask 077; openssl rand -hex 32 > worker-token      # the token, the same as WORKER_TOKEN of the service
+sudo env SERVICE_URL=https://... FILES_URL=https://... WORKER_TOKEN_FILE=worker-token \
+  COMMIT=$(git rev-parse HEAD) worker-vm/install.sh
+journalctl -fu trackmelt-worker                     # its console
+```
+
+- It downloads an Ubuntu image and QEMU. The machine then sets itself up, with Docker, Node, the presets and the
+  renderer from that commit, which has to be on GitHub.
+- The machine sees none of this computer's files. It runs as a user of its own, `trackmelt-worker`, that the firewall
+  only lets reach the internet and this computer's DNS: not this computer, the home network or a VPN.
+- Nothing can connect to it, and there is no login. To change or update anything, run `install.sh` again with another
+  commit. It replaces the whole machine. A video in progress goes back to the queue.
+- It renders on the CPU, with `VM_CPUS` threads (12), up to 12 GB of memory and `DISK_GB` of disk (60).
+- `sudo worker-vm/install.sh remove` takes everything away again, except for the packages.
+
+A Docker directly on the machine needs all of this first, before a public website is connected to it:
 
 - A user of its own for the worker, that isn't in the groups `docker`, `sudo`, `lxd`, `video` or `render`.
 - Rootless Docker for that user. `pnpm worker` refuses to work without it, also for a service on localhost,
   which may be a tunnel. So does `pnpm start` when it renders and `PUBLIC_URL` or `HOST` lets other machines
   in. `ALLOW_ROOT_DOCKER=true` turns that off, for trying things out with your own songs and never for those
-  of strangers.
+  of strangers, unless the whole machine is there for nothing else, like the virtual one above.
 - Limits that work: rootless Docker ignores the ones on CPU, memory and processes unless systemd passes them on.
   `docker info` warns about it, and `docker run --rm --memory=64m projectm-renderer cat
   /sys/fs/cgroup/memory.max` has to print 67108864.

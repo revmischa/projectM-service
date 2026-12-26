@@ -33,6 +33,7 @@ After touching:
 | `test/web/`          | Browser tests of the website, with a fake renderer                                     |
 | `test/aws/`          | S3 and SQS, with a stand-in for AWS                                                    |
 | `test/unit/`         | Fast tests, mirroring `src/`                                                           |
+| `worker-vm/`         | A virtual machine for the worker on a personal computer                                |
 
 ## Conventions
 
