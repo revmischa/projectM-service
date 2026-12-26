@@ -164,8 +164,8 @@ The worker opens files from strangers, and a container is not a perfect wall. **
 virtual machine.** On Ubuntu 24.04 with systemd:
 
 ```shell
-umask 077; openssl rand -hex 32 > worker-token      # the token, the same as WORKER_TOKEN of the service
-sudo env SERVICE_URL=https://... FILES_URL=https://... WORKER_TOKEN_FILE=worker-token \
+(umask 077; openssl rand -hex 32 > ~/worker-token)  # the token, the same as WORKER_TOKEN of the service
+sudo env SERVICE_URL=https://... FILES_URL=https://... WORKER_TOKEN_FILE=~/worker-token \
   COMMIT=$(git rev-parse HEAD) worker-vm/install.sh
 journalctl --namespace=trackmelt-worker -f          # its console
 ```

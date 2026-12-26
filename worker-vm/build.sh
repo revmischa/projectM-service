@@ -8,7 +8,8 @@ usage='SERVICE_URL=https://... FILES_URL=https://... WORKER_TOKEN_FILE=... COMMI
 image=${1:?$usage}
 folder=${2:?$usage}
 here=$(dirname "$(readlink -f "$0")")
-sha256=ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2
+# shellcheck source=worker-vm/image.env
+. "$here/image.env"
 
 # They end up in a script and in the settings of a unit, so only what a URL, a commit and a number need.
 check() {
@@ -58,8 +59,28 @@ write_files:
 EOF
   indent < "$here/guest.sh"
   cat <<EOF
+  - path: /etc/systemd/system/worker-setup.service
+    content: |
+      [Unit]
+      Description=Sets up the worker, and tries again until it worked
+      ConditionPathExists=!/etc/worker/done
+      After=network-online.target
+      Wants=network-online.target
+      StartLimitIntervalSec=0
+      [Service]
+      Type=oneshot
+      ExecStart=/etc/worker/guest.sh
+      Restart=on-failure
+      RestartSec=30
+      StandardOutput=journal+console
+      StandardError=journal+console
+      [Install]
+      WantedBy=multi-user.target
 runcmd:
-  - [/etc/worker/guest.sh]
+  - &setup [sh, -c, 'if [ -s /etc/systemd/system/worker-setup.service ]; then systemctl enable --now --no-block worker-setup; fi']
+# Runs at every start, unlike the one above. The first start may have been cut off before that one.
+bootcmd:
+  - *setup
 EOF
 } > "$seed/user-data"
 truncate -s 1M "$folder/seed.img"
