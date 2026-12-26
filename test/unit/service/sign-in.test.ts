@@ -777,3 +777,46 @@ it('forgets every way in when the account is deleted', async () => {
   await again.google();
   expect((await again.account()).id).not.toBe(account.id);
 });
+
+it('needs no more than the rights of the public half, like everything else a visitor does', async () => {
+  await h.close();
+  const google = provider.google;
+  h = await harness({ baseUrl: ORIGIN, startingCredits: 5, google, isPublic: true });
+  const saved = browser();
+  await saved.start();
+  const device = await saved.save();
+  await saved.google();
+  await h.signIn.createKey(saved.token);
+  await h.signIn.createKey(saved.token, { replace: true });
+  await h.signIn.revokeKey(saved.token);
+
+  const visitor = browser();
+  const before = await visitor.start();
+  const ask = { spec: FREE_SPEC, selection: { mode: 'random', filter: {} } } as const;
+  const caller = { account: before, ip: IP, idempotencyKey: 'a' };
+  const video = await h.service.createRender(caller, { ...ask, uploadId: await h.upload(before) });
+  await h.worker.runOnce();
+  await h.service.addCheckout(before.id, 'cs_1');
+  // With a purchase, which the back has saved.
+  const purchase = { accountId: before.id, credits: 5, amount: 500, reference: 'b', payment: 'p' };
+  await h.store.addPurchase(purchase, h.clock.now);
+  const mine = (await saved.account()).credits;
+  await visitor.signIn(device);
+  const account = await visitor.account();
+  expect(account).toMatchObject({ id: (await saved.account()).id, credits: mine + 5 });
+
+  expect((await h.service.getRender(account, video.id)).status).toBe('done');
+  await h.service.progress(video);
+  await h.service.queuePosition(video);
+  await h.service.freeRendersLeft(account);
+  expect(await h.service.listRenders(account, 10)).toHaveLength(1);
+  const again = await h.service.retryRender({ account, ip: IP }, video.id, { keep: [] });
+  await h.service.deleteVideo(account, again.id);
+  await h.service.deleteUpload(account, await h.upload(account));
+  const [method] = await h.signIn.signIns(account);
+  if (!method) throw new Error('No way to sign in');
+  await h.signIn.remove(visitor.token, method);
+  await h.signIn.signOut(saved.token);
+  await h.service.deleteAccount(account, { confirmed: true });
+  expect(await h.store.isClosed(account.id)).toBe(true);
+});
