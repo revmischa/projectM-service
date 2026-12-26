@@ -2,6 +2,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { expect, it } from 'vitest';
+import { LAUNCH } from '../../src/render/pipeline.ts';
 import { DockerSandbox } from '../../src/render/sandbox.ts';
 
 const image = process.env.RENDERER_IMAGE ?? 'projectm-renderer';
@@ -51,6 +52,17 @@ it('limits how big a file can get', async () => {
     });
   expect((await write(1024)).exitCode).toBe(0);
   expect((await write(1025)).exitCode).not.toBe(0);
+});
+
+it('says at once that the renderer crashed', async () => {
+  const pipeline = ['videotestsrc', 'is-live=true', '!', 'fakesink'];
+  const crash = ['sh', '-c', '"$@" & sleep 2; kill -SEGV $!; wait $!', 'sh'] as const;
+  const { exitCode, stderr } = await new DockerSandbox({ image }).run({
+    argv: [...crash, ...LAUNCH, ...pipeline],
+    mounts: [],
+    timeoutMs: 30_000,
+  });
+  expect(exitCode, stderr).toBe(139);
 });
 
 it("doesn't look at all of GStreamer's plugins for each job", async () => {

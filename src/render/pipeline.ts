@@ -73,6 +73,9 @@ const PUNCH = [
   ...['!', 'audioamplify', 'amplification=0.25', '!'],
 ];
 
+/** By default it catches a segfault, and then waits for a debugger until our time is up. */
+export const LAUNCH = ['gst-launch-1.0', '--no-fault', '-q'] as const;
+
 export function renderArgv(options: PipelineOptions): Argv {
   const { width, height, fps, maxKbps } = options.format;
   // The encoder holds back seconds of video, so the audio needs room to wait.
@@ -81,8 +84,7 @@ export function renderArgv(options: PipelineOptions): Argv {
   const softCut = Math.min(options.transitionSeconds, options.presetSeconds / 3);
 
   return [
-    'gst-launch-1.0',
-    '-q',
+    ...LAUNCH,
     ...`filesrc location=${options.audio} ! wavparse ! tee name=audio`.split(' '),
     ...`audio. ! ${unboundedQueue} ! audioconvert ! avenc_aac bitrate=192000 ! aacparse ! mux.`.split(
       ' ',

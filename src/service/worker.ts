@@ -6,6 +6,7 @@ import type { Log } from '../log.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
 import { removeTree } from '../render/remove.ts';
 import {
+  CrashedError,
   RenderError,
   type RenderInput,
   type RenderProgress,
@@ -29,8 +30,8 @@ import {
 import { replacePresets, resolveSelection } from './selection.ts';
 import { tierFor } from './tiers.ts';
 
-/** How often a video that came out black or frozen is tried with other presets. */
-const PICTURE_TRIES = 3;
+/** How often a video is tried in all, if it came out black or frozen, or once if the renderer crashed. */
+const TRIES = 3;
 /** Time for everything between two sandbox commands, or between two looks at the queue. */
 const SLACK_MS = 2 * 60_000;
 /** An idle worker wouldn't notice that Docker has stopped. */
@@ -376,15 +377,17 @@ export class Worker {
     files: { audioPath: string; outputPath: string },
     job: SandboxJob,
   ): Promise<RenderResult> {
-    const { catalog, queue } = this.#options;
+    const { catalog, queue, log } = this.#options;
     const { spec, selection } = render;
     const { report: onProgress, settled } = this.#reporter(render.id);
     let previous: string[] | null = null;
+    let hasCrashed = false;
+    let keeps = false;
 
     for (let attempt = 1; ; attempt++) {
       const choosePresets = async (durationSeconds: number) => {
         const presets: string[] | null = previous
-          ? replacePresets(catalog, previous, () => false, selection.filter)
+          ? replacePresets(catalog, previous, () => keeps, selection.filter)
           : resolveSelection(catalog, selection, presetCount(durationSeconds, spec.presetSeconds));
         if (!presets) throw new RenderError('render_failed', 'No presets left to use');
         previous = presets;
@@ -413,10 +416,20 @@ export class Worker {
         await settled();
         return result;
       } catch (error) {
-        const badPicture = error instanceof RenderError && error.code === 'bad_picture';
+        if (!(error instanceof RenderError) || attempt >= TRIES) throw error;
+        const { id } = render;
+        const reason = error.message;
+        // The picture wasn't the problem.
+        keeps = error instanceof CrashedError;
+        if (keeps && !hasCrashed) {
+          hasCrashed = true;
+          // Also if it works then, or nobody would see that it happens more and more.
+          log('the renderer crashed, trying again', { level: 'error', id, ...describe(error) });
+          continue;
+        }
         // Someone who asked for exact presets gets those or nothing.
-        if (!badPicture || selection.mode === 'list' || attempt >= PICTURE_TRIES) throw error;
-        this.#options.log('retrying with other presets', { id: render.id, reason: error.message });
+        if (error.code !== 'bad_picture' || selection.mode === 'list') throw error;
+        log('retrying with other presets', { id, reason });
       }
     }
   }
