@@ -116,6 +116,8 @@ describe('loadConfig', () => {
 
   it('refuses a short secret', () => {
     expect(() => loadConfig({ LINK_SECRET: 'short' })).toThrow();
+    const same = { WORKER_TOKEN: 'x'.repeat(32), OPERATOR_TOKEN: 'x'.repeat(32) };
+    expect(() => loadConfig(same)).toThrow('different');
   });
 
   it('needs everything for files in S3 or for the queue, and a worker elsewhere', () => {

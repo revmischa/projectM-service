@@ -6,6 +6,7 @@ import { createApp } from '../../../src/api/app.ts';
 import { type DownloadLimits, Downloads } from '../../../src/api/downloads.ts';
 import { pageRoutes } from '../../../src/api/files.ts';
 import { listen } from '../../../src/api/listen.ts';
+import { operatorRoutes } from '../../../src/api/operator.ts';
 import { HEALTH_CHECKS_PER_MINUTE, REQUESTS_PER_MINUTE } from '../../../src/api/requests.ts';
 import { hasToken, workerRoutes } from '../../../src/api/worker.ts';
 import { healthRoutes } from '../../../src/health.ts';
@@ -17,6 +18,8 @@ import { DAY, harness } from '../service/harness.ts';
 const MB = 1e6;
 const MINUTE = 60_000;
 const token = 'a-token-for-the-worker-of-40-characters!';
+const operatorToken = 'a-token-for-schedules-of-32-or-more';
+const asOperator = { method: 'POST', headers: { authorization: `Bearer ${operatorToken}` } };
 const asWorker = { headers: { authorization: `Bearer ${token}` } };
 let h: Awaited<ReturnType<typeof harness>>;
 let payments: FakePayments;
@@ -37,6 +40,7 @@ function start(limits: Partial<DownloadLimits> = {}) {
     ...{ service, signIn, payments, now, log: () => {} },
     clientIp: (c: Context) => c.req.header('from') ?? 'someone',
     isWorker: hasToken(token),
+    isOperator: hasToken(operatorToken),
     downloads: new Downloads(limits, now),
   });
   const budget = new RenderBudget(store);
@@ -52,6 +56,7 @@ function start(limits: Partial<DownloadLimits> = {}) {
     log: () => {},
   };
   app.route('/', workerRoutes(options));
+  app.route('/', operatorRoutes({ service, now, token: operatorToken, log: () => {} }));
   app.route('/', healthRoutes({ commit: 'c', store, now }));
   app.route('/', pageRoutes());
 }
@@ -154,6 +159,20 @@ describe('at the limit of the day', { timeout: 20_000 }, () => {
   beforeEach(async () => {
     for (const from of ['a', 'b', 'c', 'd', 'e']) await askMany('/app.js', from, 60);
     expect([await get('/', 'someone'), await get('/v1/offer', 'someone')]).toEqual([503, 503]);
+  });
+
+  it('a schedule can still clean up and pause', async () => {
+    const pause = {
+      ...asOperator,
+      body: JSON.stringify({ until: new Date(h.clock.now + MINUTE) }),
+    };
+    expect(await get('/v1/back/pause', 'someone', pause)).toBe(200);
+    await expect(h.service.createAccount('192.0.2.8')).rejects.toMatchObject({ code: 'busy' });
+    expect(await askMany('/v1/back/clean-up', 'someone', 700, asOperator)).toEqual({ 200: 700 });
+
+    const wrong = { method: 'POST', headers: { authorization: `Bearer ${token}` } };
+    expect(await get('/v1/back/clean-up', 'someone', wrong)).toBe(503);
+    expect(await get('/v1/offer', 'someone', { headers: asOperator.headers })).toBe(503);
   });
 
   it('payments and the worker go on, once they have shown that it is them', async () => {

@@ -246,6 +246,8 @@ export class RenderService {
       const most = MAX_UPLOAD_BYTES / 1024 / 1024;
       throw new ServiceError('upload_too_large', `Files can have up to ${most} MB`);
     }
+    // No video could be ordered for it. Without a sale, all credits were given away.
+    if (!this.creditsForSale) await this.#checkPause();
     const now = this.#now();
     const since = now - DAY_MS;
     const id = newId('upl');
@@ -281,7 +283,6 @@ export class RenderService {
       request.selection.mode === 'random'
         ? { ...request.selection, seed: request.selection.seed ?? newSeed() }
         : request.selection;
-    // Without a sale, all credits were given away.
     if (creditCost(request.spec) === 0 || !this.creditsForSale) await this.#checkPause();
     await this.#checkUpload(account, request.uploadId);
     if (!(await this.#storage.exists(uploadKey(request.uploadId)))) {

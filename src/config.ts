@@ -144,6 +144,9 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
       'S3_BUCKET and QUEUE_URL are for a worker on another machine: set WORKER_TOKEN',
     );
   }
+  if (values.OPERATOR_TOKEN && values.OPERATOR_TOKEN === values.WORKER_TOKEN) {
+    throw new Error('OPERATOR_TOKEN and WORKER_TOKEN have to be different');
+  }
   const publicUrl = values.PUBLIC_URL ?? `http://localhost:${values.PORT}`;
   const isPublic = !isLocal(publicUrl);
   if (isPublic && values.PAYMENTS === 'fake') {

@@ -83,7 +83,7 @@ export async function startServer(
           onCheckout: (accountId, checkout) => service.addCheckout(accountId, checkout),
         })
       : undefined;
-  const { workerToken: token } = config;
+  const { workerToken: token, operatorToken } = config;
   const remoteWorker = token ? new RemoteWorker(store, { listens: !!doorbell }) : undefined;
   const service = new RenderService({
     ...{ store, storage, catalog, budget },
@@ -116,6 +116,7 @@ export async function startServer(
     ...(payments ? { payments } : {}),
     ...(bucket ? { fileOrigins: bucket.origins } : {}),
     ...(token ? { isWorker: hasToken(token) } : {}),
+    ...(operatorToken ? { isOperator: hasToken(operatorToken) } : {}),
   });
   if (fake)
     app.route(
@@ -140,7 +141,6 @@ export async function startServer(
       }),
     );
   }
-  const { operatorToken } = config;
   if (operatorToken) app.route('/', operatorRoutes({ service, log, token: operatorToken }));
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));

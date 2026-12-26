@@ -104,8 +104,12 @@ With an `OPERATOR_TOKEN` of 32 characters or more, a schedule outside can call t
 
 - `POST /v1/back/clean-up` does what the service does by itself every ten minutes. It answers 200, or 500 if something is left, and
   does no harm twice.
-- `POST /v1/back/pause` with `{"until": "2027-01-01T00:00:00Z"}` takes no new accounts and free videos until then, for two days at
-  most. If no credits are for sale, that is all videos. Those that wait or are being made go on. A time in the past ends it.
+- `POST /v1/back/pause` with `{"until": "2027-01-01T00:00:00Z"}` takes no new accounts and free videos until then, for two
+  days at most. Without credits for sale, that is all videos and uploads. With a sale, credits still buy videos, also ones
+  that were a gift. What waits or is being made goes on. A time in the past ends it.
+
+Neither counts toward the limits on requests and downloads, so they still work on a day when those are used up. One
+failed clean-up is no reason for an alarm, since the next one does the rest. Several in a row are.
 
 ## Rendering on another machine
 

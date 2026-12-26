@@ -65,11 +65,20 @@ describe('pause', () => {
     for (const spec of [FREE_SPEC, PAID_SPEC]) {
       await expect(order(spec, uploadId)).rejects.toMatchObject(refused);
     }
+    await expect(h.upload()).rejects.toMatchObject(refused);
     await h.worker.runOnce();
     expect((await h.service.getRender(h.account, waiting.id)).status).toBe('done');
     h.clock.now += 60_000;
     await h.service.createAccount('192.0.2.7');
     await order(FREE_SPEC, uploadId);
+  });
+
+  it('still answers an order that was sent before', async () => {
+    const caller = { ...h.caller, idempotencyKey: 'mine' };
+    const request = { uploadId: await h.upload(), spec: FREE_SPEC, selection: random };
+    const { id } = await h.service.createRender(caller, request);
+    await pause(60_000);
+    expect((await h.service.createRender(caller, request)).id).toBe(id);
   });
 
   it('can be ended early', async () => {
@@ -83,6 +92,7 @@ describe('pause', () => {
     await setUp({ startingCredits: 5, creditsForSale: true });
     await pause(60_000);
     await expect(order()).rejects.toMatchObject(refused);
+    // Its song can be sent, too.
     expect((await order(PAID_SPEC)).status).toBe('queued');
   });
 
