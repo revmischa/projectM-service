@@ -29,7 +29,7 @@ const LIMITS = {
   MAX_RENDERS_PER_DAY: '50',
   MAX_RENDERS_PER_MONTH: '500',
   MAX_STORED_GB: '40',
-  MAX_DOWNLOAD_GB_PER_DAY: '50',
+  MAX_DOWNLOAD_GB_PER_DAY: '10',
 };
 
 export interface FunctionsOptions {
