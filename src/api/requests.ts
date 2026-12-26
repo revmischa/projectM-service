@@ -32,20 +32,25 @@ export interface RequestLimitOptions {
   clientIp: (c: Context) => string;
   /** Whether a request has the token of the worker on another machine. */
   isWorker?: ((c: Context) => boolean) | undefined;
+  /** Whether it has the token of `operatorRoutes`. */
+  isOperator?: ((c: Context) => boolean) | undefined;
   now?: (() => number) | undefined;
 }
 
 /** Goes in front of everything else, so that too many requests cost next to nothing. */
 export function limitRequests(options: RequestLimitOptions): MiddlewareHandler<RequestEnv> {
-  const { clientIp, isWorker, now } = options;
+  const { clientIp, isWorker, isOperator, now } = options;
   const countRequest = requestLimit(REQUESTS_PER_MINUTE, now);
   // Apart from the others, so that a monitor isn't cut off because of someone next to it.
   const countHealthCheck = requestLimit(HEALTH_CHECKS_PER_MINUTE, now);
   return async (c, next) => {
     const isHealthCheck = c.req.path === '/v1/back/health';
-    const isOurWorker = /^\/(v1\/back\/worker|files)\//.test(c.req.path) && isWorker?.(c);
-    if (isHealthCheck || isOurWorker) c.set('isExempt', true);
-    if (!isOurWorker) {
+    const isOurs =
+      (/^\/(v1\/back\/worker|files)\//.test(c.req.path) && isWorker?.(c)) ||
+      // A pause has to work above all on a day when everything is at its limit.
+      (/^\/v1\/back\/(clean-up|pause)$/.test(c.req.path) && isOperator?.(c));
+    if (isHealthCheck || isOurs) c.set('isExempt', true);
+    if (!isOurs) {
       try {
         (isHealthCheck ? countHealthCheck : countRequest)(clientIp(c));
       } catch {

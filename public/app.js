@@ -1222,6 +1222,7 @@ const PROBLEMS = {
   sign_in_failed: 'Signing in with Google did not work. Please try again',
   conflict:
     'This Google account belongs to another account here, or yours is connected to another one',
+  busy: 'So many people are here today that we take nothing new. Try again tomorrow',
   rate_limited: 'There were too many new accounts from your address today. Try again tomorrow',
 };
 

@@ -7,6 +7,7 @@ import { clientNetwork } from './api/client.ts';
 import { Downloads } from './api/downloads.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import { listen } from './api/listen.ts';
+import { operatorRoutes } from './api/operator.ts';
 import { RequestLog } from './api/request-log.ts';
 import { hasToken, RemoteWorker, workerRoutes } from './api/worker.ts';
 import { bucketStorage, queueDoorbell } from './aws.ts';
@@ -82,7 +83,7 @@ export async function startServer(
           onCheckout: (accountId, checkout) => service.addCheckout(accountId, checkout),
         })
       : undefined;
-  const { workerToken: token } = config;
+  const { workerToken: token, operatorToken } = config;
   const remoteWorker = token ? new RemoteWorker(store, { listens: !!doorbell }) : undefined;
   const service = new RenderService({
     ...{ store, storage, catalog, budget },
@@ -115,6 +116,7 @@ export async function startServer(
     ...(payments ? { payments } : {}),
     ...(bucket ? { fileOrigins: bucket.origins } : {}),
     ...(token ? { isWorker: hasToken(token) } : {}),
+    ...(operatorToken ? { isOperator: hasToken(operatorToken) } : {}),
   });
   if (fake)
     app.route(
@@ -139,6 +141,7 @@ export async function startServer(
       }),
     );
   }
+  if (operatorToken) app.route('/', operatorRoutes({ service, log, token: operatorToken }));
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 

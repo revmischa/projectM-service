@@ -290,6 +290,19 @@ export class Store {
     return row ? Number(row.seen_at) : null;
   }
 
+  async savePause(until: number): Promise<void> {
+    await this.#run(
+      `INSERT INTO pauses (name, until) VALUES ('new', ?)
+       ON CONFLICT (name) DO UPDATE SET until = excluded.until`,
+      until,
+    );
+  }
+
+  /** 0 if there never was a pause. */
+  async pausedUntil(): Promise<number> {
+    return Number((await this.#get("SELECT until FROM pauses WHERE name = 'new'"))?.until ?? 0);
+  }
+
   async isClosed(id: string): Promise<boolean> {
     return (await this.#count('accounts WHERE id = ? AND key_hash = ?', id, closedKey(id))) > 0;
   }
