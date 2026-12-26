@@ -783,6 +783,18 @@ it('asks for a song first, and fits on a phone', async () => {
   expect(width).toBeLessThanOrEqual(360);
 });
 
+it('links to the terms, which fit on a phone and say where to write', async () => {
+  await page.setViewportSize({ width: 360, height: 700 });
+  await page.getByRole('link', { name: 'Terms, privacy and copyright' }).click();
+  await page.getByRole('heading', { name: 'Copyright complaints' }).waitFor();
+  const contact = page.getByRole('link', { name: 'contact@trackmelt.com' }).first();
+  expect(await contact.getAttribute('href')).toBe('mailto:contact@trackmelt.com');
+  const width = await page.evaluate('document.documentElement.scrollWidth');
+  expect(width).toBeLessThanOrEqual(360);
+  await page.getByRole('link', { name: 'Trackmelt', exact: true }).click();
+  await page.locator('#file').waitFor();
+});
+
 it('breaks a long preset name on a phone', async () => {
   await page.setViewportSize({ width: 360, height: 700 });
   // Page and name in one go, since the next example changes it.

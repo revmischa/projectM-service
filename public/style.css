@@ -197,6 +197,18 @@ footer {
   background: var(--back);
 }
 
+.legal {
+  display: block;
+  max-width: 44rem;
+  margin-inline: auto;
+  padding: 1rem;
+  background: var(--back);
+}
+
+.legal li {
+  margin-block: 0.4rem;
+}
+
 footer p {
   margin: 0 0 0.5rem;
 }
