@@ -191,8 +191,9 @@ at the domain. AWS (SES) takes it in and puts it into a bucket of its own, where
 passes it on.
 
 - **It comes from contact@trackmelt.com**, with the address of the writer as the name, since nobody else may send in the name of
-  their domain. An answer goes to the writer, from the mailbox that it is written in.
-- **Spam is passed on too**, for the mailbox to sort out. Of a mail with a virus, or one that AWS refuses to send, only a note
+  their domain. An answer goes to the writer, from the mailbox that it is written in. The name starts with "Not verified" if the
+  mail surely isn't from the domain that it says, and is "unknown sender" if there is no clear address to answer to.
+- **Spam is passed on too**, for the mailbox to sort out. Of a mail with a virus, with a header over 256 KB, or one that AWS refuses to send, only a note
   arrives, with the name of the file in the bucket.
 - **If the function fails**, Lambda tries twice more. The mail stays in the bucket either way.
 - New accounts at SES may only write to addresses that they have confirmed, and `SITE_CONTACT_EMAIL` has to be one of them:
@@ -200,7 +201,8 @@ passes it on.
 - An account has only one set of rules for mail in use in each region. A deploy puts ours in place of any other.
 
 The first deploy adds three records to the domain that show AWS whose it is. Until AWS has seen them, which takes some minutes,
-mail bounces. It costs $0.10 for each thousand mails in, and the same for each thousand out.
+mail bounces. It costs $0.10 for each thousand mails in, and the same for each thousand out. Large ones cost more: $0.09 for each thousand
+pieces of 256 KB in, and $0.12 for each GB out.
 
 ## Traffic
 

@@ -24,7 +24,7 @@ const eventSchema = z.object({
           messageId: z.string().regex(/^[\w-]+$/),
           commonHeaders: z.object({ from: z.array(z.string()).default([]) }),
         }),
-        receipt: z.object({ spamVerdict: verdict, virusVerdict: verdict }),
+        receipt: z.object({ spamVerdict: verdict, virusVerdict: verdict, dmarcVerdict: verdict }),
       }),
     }),
   ]),
@@ -63,7 +63,7 @@ async function sendNote(id: string, from: string | null, why: string) {
 export default async (event: unknown) => {
   const [{ ses: received }] = eventSchema.parse(event).Records;
   const { messageId: id, commonHeaders } = received.mail;
-  const { spamVerdict, virusVerdict } = received.receipt;
+  const { spamVerdict, virusVerdict, dmarcVerdict } = received.receipt;
   const from = addressIn(commonHeaders.from[0] ?? '');
   if (virusVerdict.status === 'FAIL') {
     await sendNote(id, from, 'it has a virus.');
@@ -73,8 +73,15 @@ export default async (event: unknown) => {
   const { Body } = await s3.send(new GetObjectCommand({ Bucket: env.BUCKET, Key: id }));
   if (!Body) throw new Error(`The mail ${id} is empty`);
   const mail = await Body.transformToByteArray();
+  const isForged = dmarcVerdict.status === 'FAIL';
+  const Data = rewriteMail(mail, { contact: env.CONTACT, to: env.FORWARD_TO, isForged });
+  if (!Data) {
+    await sendNote(id, from, 'its header is too long.');
+    log('held back a mail', { id });
+    return;
+  }
   try {
-    await send({ Raw: { Data: rewriteMail(mail, env.CONTACT) } });
+    await send({ Raw: { Data } });
   } catch (error) {
     // Trying these again gives the same answer.
     if (!(error instanceof BadRequestException || error instanceof MessageRejected)) throw error;
