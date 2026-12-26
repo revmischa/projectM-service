@@ -135,6 +135,7 @@ export class RenderService {
    */
   async createWebAccount(ip: string, keyHash: string | null = null): Promise<Account> {
     const id = newId('acc');
+    await this.#checkPause();
     return this.#store.transaction(async () => {
       await this.#store.lock(networkLocks(ip), this.#now());
       if (await this.#hasMadeAccounts(ip, ACCOUNTS_PER_DAY_PER_IP)) {
@@ -220,6 +221,19 @@ export class RenderService {
     return Math.max(0, FREE_RENDERS_PER_DAY - used);
   }
 
+  /** No new accounts and free videos until then. What waits or is being made goes on. */
+  async pauseNew(until: number): Promise<void> {
+    await this.#store.savePause(until);
+  }
+
+  async #checkPause(): Promise<void> {
+    if ((await this.#store.pausedUntil()) <= this.#now()) return;
+    throw new ServiceError(
+      'busy',
+      'So many people are here today that we take nothing new. Try again tomorrow',
+    );
+  }
+
   /** It may have been closed since the request came in. */
   async #checkOpen(account: Account): Promise<void> {
     if (!(await this.#store.isClosed(account.id))) return;
@@ -267,6 +281,8 @@ export class RenderService {
       request.selection.mode === 'random'
         ? { ...request.selection, seed: request.selection.seed ?? newSeed() }
         : request.selection;
+    // Without a sale, all credits were given away.
+    if (creditCost(request.spec) === 0 || !this.creditsForSale) await this.#checkPause();
     await this.#checkUpload(account, request.uploadId);
     if (!(await this.#storage.exists(uploadKey(request.uploadId)))) {
       throw new ServiceError('upload_missing', 'PUT the file to the upload URL first');
@@ -566,11 +582,13 @@ export class RenderService {
 
   /**
    * Deletes what is past its time. A step that fails is logged and doesn't keep the others from
-   * running. This never throws, since all that a caller could do is to call it again later.
+   * running. This never throws, since all that a caller could do is to call it again later. False if
+   * something is left.
    */
-  async cleanUp(): Promise<void> {
+  async cleanUp(): Promise<boolean> {
+    let ok = true;
     const now = this.#now();
-    const steps: Record<string, () => Promise<void>> = {
+    const steps: Record<string, () => Promise<unknown>> = {
       addresses: () => this.#store.forgetAddresses(now - DAY_MS),
       'closed accounts': () => this.#store.finishClosing(),
       requests: () => this.#store.forgetRequests(Math.floor(now / MINUTE_MS)),
@@ -589,22 +607,24 @@ export class RenderService {
     };
     for (const [step, run] of Object.entries(steps)) {
       try {
-        await run();
+        if ((await run()) === false) ok = false;
       } catch (error) {
+        ok = false;
         this.#log('clean up failed', { level: 'error', step, error: String(error) });
       }
     }
+    return ok;
   }
 
-  async #deleteExpiredVideos(now: number): Promise<void> {
+  async #deleteExpiredVideos(now: number): Promise<boolean> {
     const expired = await this.#store.expiredRenders(now);
-    await this.#each('videos', expired, async ({ id, video }) => {
+    return this.#each('videos', expired, async ({ id, video }) => {
       await this.#storage.delete(videoKey(video));
       await this.#store.markVideoDeleted(id);
     });
   }
 
-  async #deleteStaleUploads(now: number): Promise<void> {
+  async #deleteStaleUploads(now: number): Promise<boolean> {
     const created = {
       usedBefore: now - KEEP_UPLOAD_MS,
       unusedBefore: now - KEEP_UNUSED_UPLOAD_MS,
@@ -612,15 +632,15 @@ export class RenderService {
     // A file that stays belongs to nothing now, so it goes with the leftovers another time.
     const stale = await this.#store.deleteStaleUploads(created, now);
     const uploads = stale.map((id) => ({ id }));
-    await this.#each('uploads', uploads, ({ id }) => this.#storage.delete(uploadKey(id)));
+    return this.#each('uploads', uploads, ({ id }) => this.#storage.delete(uploadKey(id)));
   }
 
-  /** One that can't be deleted is logged, and doesn't keep the others. */
+  /** One that can't be deleted is logged, and doesn't keep the others. False if one is still there. */
   async #each<T extends { id: string }>(
     kind: string,
     files: T[],
     remove: (file: T) => Promise<void>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     let count = 0;
     for (const file of files) {
       try {
@@ -631,6 +651,7 @@ export class RenderService {
       }
     }
     if (count > 0) this.#log('deleted what was past its time', { kind, count });
+    return count === files.length;
   }
 }
 

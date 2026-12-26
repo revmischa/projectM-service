@@ -30,7 +30,7 @@ const DUMP = 'database.jsonl';
 const ROWS_AT_ONCE = 200;
 
 /** These only matter right now. */
-export const NOT_IN_BACKUPS = ['locks', 'progress', 'request_counts', 'workers'];
+export const NOT_IN_BACKUPS = ['locks', 'pauses', 'progress', 'request_counts', 'workers'];
 
 /** Every other table with its key, and after the ones that it refers to. */
 export const TABLES: Record<string, string[]> = {

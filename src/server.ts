@@ -7,6 +7,7 @@ import { clientNetwork } from './api/client.ts';
 import { Downloads } from './api/downloads.ts';
 import { fileRoutes, pageRoutes, presetFileRoutes } from './api/files.ts';
 import { listen } from './api/listen.ts';
+import { operatorRoutes } from './api/operator.ts';
 import { RequestLog } from './api/request-log.ts';
 import { hasToken, RemoteWorker, workerRoutes } from './api/worker.ts';
 import { bucketStorage, queueDoorbell } from './aws.ts';
@@ -139,6 +140,8 @@ export async function startServer(
       }),
     );
   }
+  const { operatorToken } = config;
+  if (operatorToken) app.route('/', operatorRoutes({ service, log, token: operatorToken }));
   const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
   app.route('/', presetFileRoutes(catalog, presetFiles));
 

@@ -22,7 +22,7 @@ const envSchema = z.object({
    * copies of the service can share one.
    */
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }).optional(),
-  /** Shown by /health. Without it, git is asked. */
+  /** Shown by /v1/back/health. Without it, git is asked. */
   COMMIT: z.string().optional(),
   RENDERER_IMAGE: z.string().default('projectm-renderer'),
   RENDERER_CPUS: z.coerce.number().positive().optional(),
@@ -59,6 +59,8 @@ const envSchema = z.object({
    * Without it, this process renders.
    */
   WORKER_TOKEN: tokenSchema.optional(),
+  /** Lets a schedule outside clean up and pause, see `src/api/operator.ts`. */
+  OPERATOR_TOKEN: tokenSchema.optional(),
   /**
    * Keeps songs and videos in this bucket of S3 and not in DATA_DIR. Downloads go through CloudFront, which
    * needs its address, the id of a public key it knows, and the private one in PEM.
@@ -175,6 +177,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
       ...(values.RENDERER_CPUS ? { cpus: values.RENDERER_CPUS } : {}),
     },
     workerToken: values.WORKER_TOKEN,
+    operatorToken: values.OPERATOR_TOKEN,
     bucket,
     queue,
     linkSecret: values.LINK_SECRET ?? randomBytes(32).toString('hex'),

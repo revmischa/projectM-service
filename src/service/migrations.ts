@@ -185,4 +185,9 @@ export const MIGRATIONS = [
      -- A small JPEG in base64.
      frame text
    )`,
+  // Until when we take nothing new that is free.
+  `CREATE TABLE IF NOT EXISTS pauses (
+     name text PRIMARY KEY,
+     until bigint NOT NULL
+   )`,
 ];

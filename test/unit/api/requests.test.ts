@@ -80,7 +80,7 @@ async function payment(): Promise<RequestInit> {
   return { method: 'POST', body, headers: { 'stripe-signature': signature } };
 }
 
-/** Asks for /health so many times, one after the other, until the connection is closed. */
+/** Asks for /v1/back/health so many times, one after the other, until the connection is closed. */
 async function overConnection(server: Server, times: number) {
   const { port } = server.address() as AddressInfo;
   const socket = connect(port, '127.0.0.1');
@@ -173,7 +173,7 @@ describe('at the limit of the day', { timeout: 20_000 }, () => {
     // There are no files here, so it gets as far as a 404.
     expect(await get('/files/uploads/x', 'worker', asWorker)).toBe(404);
     expect(await get('/files/uploads/x', 'someone')).toBe(503);
-    expect(await get('/v1/back/worker/../v1/offer', 'someone', asWorker)).toBe(503);
+    expect(await get('/v1/back/worker/../../offer', 'someone', asWorker)).toBe(503);
   });
 
   it('health checks go on, for ten monitors that share an address', async () => {

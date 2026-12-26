@@ -98,6 +98,15 @@ lost, some lines come twice. Only asking for work and rendering count as a sign 
 Keys, cookies, signed links, addresses, and the names of files and songs are never logged, and a test looks for them. What
 a media tool says about a broken file can still quote a little of it.
 
+## Calls from a schedule
+
+With an `OPERATOR_TOKEN` of 32 characters or more, a schedule outside can call these two with it as the bearer token:
+
+- `POST /v1/back/clean-up` does what the service does by itself every ten minutes. It answers 200, or 500 if something is left, and
+  does no harm twice.
+- `POST /v1/back/pause` with `{"until": "2027-01-01T00:00:00Z"}` takes no new accounts and free videos until then, for two days at
+  most. If no credits are for sale, that is all videos. Those that wait or are being made go on. A time in the past ends it.
+
 ## Rendering on another machine
 
 The website needs very little of a machine, and rendering a lot. With `WORKER_TOKEN` set, the service doesn't
