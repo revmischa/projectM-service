@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs once, as root in the virtual machine, when it starts for the first time.
+# Sets up the virtual machine, as root in there. It can be cut off anywhere, and then starts over.
 set -euxo pipefail
 export HOME=/root DEBIAN_FRONTEND=noninteractive
 # shellcheck source=/dev/null
@@ -8,14 +8,16 @@ node=v24.24.0
 node_sha256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
 app=/opt/worker
 
+dpkg --configure -a
 apt-get update
-apt-get install -y --no-install-recommends docker.io docker-buildx git xz-utils
+apt-get install --fix-broken -y --no-install-recommends docker.io docker-buildx git xz-utils
 
 curl -fsSLo /tmp/node.tar.xz "https://nodejs.org/dist/$node/node-$node-linux-x64.tar.xz"
 echo "$node_sha256  /tmp/node.tar.xz" | sha256sum --check --quiet
 tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
 rm /tmp/node.tar.xz
 
+rm -rf "$app"
 git init -q "$app"
 git -C "$app" fetch -q --depth 1 https://github.com/revmischa/projectM-service.git "$COMMIT"
 git -C "$app" checkout -q FETCH_HEAD
@@ -26,7 +28,8 @@ scripts/fetch-presets.sh
 docker build -t projectm-renderer renderer
 docker builder prune -af
 
-useradd --system --user-group --groups docker --home-dir /var/lib/worker --create-home worker
+id worker > /dev/null 2>&1 ||
+  useradd --system --user-group --groups docker --home-dir /var/lib/worker --create-home worker
 chown worker: /etc/worker/token
 mkdir -p data/work
 chown worker: data data/work
@@ -57,4 +60,7 @@ StandardOutput=journal+console
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now worker
+systemctl enable worker
+sync
+touch /etc/worker/done
+systemctl start worker

@@ -8,13 +8,16 @@
 #   - a log of its own that keeps nothing for longer than 30 days, set in /etc/systemd/journald@trackmelt-worker.conf
 #   - a table in the firewall that only concerns that user
 set -euo pipefail
+# Not the one of the caller, which packages would take over.
+umask 022
 name=trackmelt-worker
 home=/var/lib/$name
 etc=/etc/$name
 unit=/etc/systemd/system/$name.service
 log=/etc/systemd/journald@$name.conf
-release=https://cloud-images.ubuntu.com/releases/noble/release-20261213
 here=$(dirname "$(readlink -f "$0")")
+# shellcheck source=worker-vm/image.env
+. "$here/image.env"
 [[ $EUID == 0 ]] || { echo 'Run it with sudo' >&2; exit 1; }
 
 if [[ ${1:-} == remove ]]; then
@@ -32,18 +35,25 @@ fi
 [[ -e /dev/kvm ]] || { echo 'Virtual machines are off in the BIOS' >&2; exit 1; }
 [[ $(readlink -f /etc/resolv.conf) == /run/systemd/resolve/stub-resolv.conf ]] ||
   { echo 'This needs the DNS of systemd-resolved' >&2; exit 1; }
+apt-get update
 apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils dosfstools mtools nftables curl
 id "$name" > /dev/null 2>&1 ||
   useradd --system --user-group --groups kvm --home-dir "$home" --shell /usr/sbin/nologin "$name"
 
-install -d -m 755 "$etc"
-install -d -m 700 -o "$name" -g "$name" "$home"
+# The machine's user owns nothing here but the finished disks. Root never works in a folder of theirs while
+# a program of theirs runs.
+install -d -m 755 "$etc" "$home"
+install -d -m 700 "$home/build"
 install -m 755 "$here/run.sh" "$here/firewall.nft" "$etc"
-image=$home/ubuntu.img
-[[ -e $image ]] || curl -fLo "$image" "$release/ubuntu-24.04-server-cloudimg-amd64.img"
-rm -rf "$home/new"
-"$here/build.sh" "$image" "$home/new"
-chown -R "$name:$name" "$home/new"
+image=$home/build/ubuntu.img
+if [[ ! -e $image ]]; then
+  curl -fLo "$image.part" "$release/ubuntu-24.04-server-cloudimg-amd64.img"
+  echo "$sha256  $image.part" | sha256sum --check --quiet
+  mv "$image.part" "$image"
+fi
+rm -rf "$home/build/vm"
+"$here/build.sh" "$image" "$home/build/vm"
+chown -R "$name:$name" "$home/build/vm"
 
 printf '[Journal]\nStorage=persistent\nMaxFileSec=1day\nMaxRetentionSec=29day\nSystemMaxUse=1G\n' > "$log"
 cat > "$unit" <<EOF
@@ -61,14 +71,15 @@ ExecStart=$etc/run.sh $home/vm
 Restart=always
 RestartSec=30
 Nice=10
-IPAddressDeny=link-local multicast 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 ::/0
+IPAddressAllow=127.0.0.53
+IPAddressDeny=127.0.0.0/8 link-local multicast 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 ::/0
 MemoryMax=14G
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
-ReadWritePaths=$home
+ReadWritePaths=$home/vm
 ProtectHome=yes
-InaccessiblePaths=-/mnt -/media -/srv -/var/run/docker.sock
+InaccessiblePaths=-/mnt -/media -/srv -/run/docker.sock -/run/tailscale -/run/dbus/system_bus_socket
 PrivateTmp=yes
 PrivateIPC=yes
 ProtectProc=invisible
@@ -92,6 +103,6 @@ EOF
 systemctl daemon-reload
 systemctl stop "$name"
 rm -rf "$home/vm"
-mv "$home/new" "$home/vm"
+mv "$home/build/vm" "$home/vm"
 systemctl enable --now "$name"
 echo "It sets itself up now. Watch it with: journalctl --namespace=$name -f"
