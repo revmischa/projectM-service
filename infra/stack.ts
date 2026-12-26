@@ -15,6 +15,7 @@ import {
 import { nameFunction, requestFunction, responseFunction } from './edge.ts';
 import { firewallRules } from './firewall.ts';
 import { createFunctions, functionBehaviors, functionOrigins } from './functions.ts';
+import { createMail } from './mail.ts';
 import { filesPolicy } from './policy.ts';
 import { releaseSchema } from './release.ts';
 import { serviceSchema } from './service.ts';
@@ -216,6 +217,7 @@ const site = Effect.gen(function* () {
       });
     }
   }
+  if (domain) yield* createMail(stage, domain, settings);
   if (api) yield* createApi({ stage, settings }, { site: distribution, ...api });
   return {
     address: distribution.domainName,

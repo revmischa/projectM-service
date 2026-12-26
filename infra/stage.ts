@@ -68,7 +68,7 @@ export const listenerArn = (stage: Stage, account: string) =>
 export const LOGINS = { public: 'visitors', back: 'back' } as const;
 
 /** What a resource is for. The bucket with the files is `media`, since the page in it is small. */
-export type Part = 'page' | 'media' | 'state' | 'budget' | 'api' | 'videos';
+export type Part = 'page' | 'media' | 'state' | 'budget' | 'api' | 'videos' | 'mail';
 /** On everything that takes tags, so that the bill can be split by them. */
 export const tagsFor = (stage: Stage, part: Part) => ({ app: APP, stage, part });
 

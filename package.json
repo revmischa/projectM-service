@@ -60,6 +60,7 @@
     "@alchemy.run/aws": "2.0.0-beta.88",
     "@aws-sdk/client-cloudwatch": "^3.1197.0",
     "@aws-sdk/client-lambda-web": "^3.1197.0",
+    "@aws-sdk/client-sesv2": "^3.1197.0",
     "@aws-sdk/client-sns": "^3.1197.0",
     "@biomejs/biome": "^2.6.11",
     "@effect/platform-node": "~4.2.2",

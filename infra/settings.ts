@@ -12,6 +12,8 @@ const settingsSchema = z.object({
   /** For `dev`: a folder that stays, for what Alchemy knows about it. */
   SITE_STATE_DIR: z.string().startsWith('/', 'the full path of a folder').optional(),
   SITE_ALERT_EMAIL: z.email('the address for alerts about spending'),
+  /** For `prod`: who gets the mail to contact@ the domain. AWS has to know the address already. */
+  SITE_CONTACT_EMAIL: z.email('the address that gets the mail').optional(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 
