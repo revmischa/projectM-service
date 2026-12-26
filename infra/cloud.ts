@@ -181,7 +181,10 @@ export class AwsSite implements Site {
     try {
       // CloudFront refuses a change to the site if one of its origins changes at that moment, and Alchemy does both at
       // once. The second time, only the site is left to change.
-      await open().catch(open);
+      await open().catch(async (error: unknown) => {
+        process.stderr.write(`Trying once more, since this failed: ${error}\n`);
+        await open();
+      });
       do {
         now = await this.#endpoints();
         problems = await this.#findApiProblems(commit, offIn(now));
