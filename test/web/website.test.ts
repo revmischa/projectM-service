@@ -550,6 +550,39 @@ it('leaves out a quality that is not on offer', async () => {
   expect(await button(/4K/).count()).toBe(0);
 });
 
+it('offers no retry of a quality that is gone', async () => {
+  await start({ startingCredits: 10 });
+  h.clock.now += 365 * 24 * 60 * 60 * 1000;
+  await page.reload();
+  await page.getByLabel('4K, 3 credits').check();
+  await make();
+  await button('Replace all visuals, 3 credits').waitFor();
+  Object.assign(h.service, { qualities: ['720p', '1080p'] });
+  await page.reload();
+  await button('Delete').waitFor();
+  expect(await button(/Replace/).count()).toBe(0);
+  expect(await page.getByText('Untick what').isVisible()).toBe(false);
+  expect(
+    await page
+      .getByLabel(/^Keep /)
+      .first()
+      .isVisible(),
+  ).toBe(false);
+});
+
+it('says that a quality is gone if the page could not know before', async () => {
+  await start({ maxQuality: '1080p' });
+  await page.route('**/v1/offer', (route) => route.abort());
+  await page.reload();
+  await page.locator('[name="quality"][value="4k"]').check();
+  await page.unroute('**/v1/offer');
+  await page.setInputFiles('#file', song);
+  await page.locator('#submit').click();
+  await page.getByText('4k is not on offer at the moment. Choose another quality').waitFor();
+  expect(await page.locator('[name="quality"][value="4k"]').isVisible()).toBe(false);
+  expect(await page.locator('[name="quality"][value="720p"]').isChecked()).toBe(true);
+});
+
 it('offers to choose another file when this one is too big, too long or not a song', async () => {
   await page.getByText('Up to 6 minutes, or 20 with credits').waitFor();
   await page.evaluate(`(() => {

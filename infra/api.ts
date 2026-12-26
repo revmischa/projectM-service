@@ -65,6 +65,20 @@ export const createCustomerOrigin = ({ stage, settings }: Place) =>
     };
   });
 
+/**
+ * What a behavior has to say when it is added to a distribution that is there already, even if it's nothing. AWS
+ * refuses it otherwise. Alchemy only fills these in for origins, and for behaviors that AWS knows.
+ */
+export const BEHAVIOR_DEFAULTS = {
+  smoothStreaming: false,
+  fieldLevelEncryptionId: '',
+  grpcConfig: { enabled: false },
+  trustedKeyGroups: [],
+  trustedSigners: [],
+  functionAssociations: [],
+  lambdaFunctionAssociations: [],
+};
+
 /** Only with a link that the service signed. */
 export const videosBehavior = (
   groupId: AWS.CloudFront.KeyGroup['keyGroupId'],
@@ -72,6 +86,7 @@ export const videosBehavior = (
   /** `infra/edge/name.js` */
   nameFunction: AWS.CloudFront.Function,
 ) => ({
+  ...BEHAVIOR_DEFAULTS,
   pathPattern: '/videos/*',
   targetOriginId: 'customers',
   viewerProtocolPolicy: 'redirect-to-https' as const,

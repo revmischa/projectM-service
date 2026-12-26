@@ -164,10 +164,13 @@ function maxMinutes() {
 /** During an upload, the button shows how far it is. */
 let sending = false;
 
+/** The price of what can't be ordered anymore. */
+const GONE = Number.POSITIVE_INFINITY;
+
 /** Shown only to those who have or can buy the credits for it. */
 function priced(element, credits) {
   element.dataset.credits = credits;
-  element.hidden = !offer.creditsForSale && !canPay(credits);
+  element.hidden = credits === GONE || (!offer.creditsForSale && !canPay(credits));
   return element;
 }
 
@@ -479,6 +482,9 @@ async function submit() {
     offer ??= await call('GET', '/v1/offer');
     checkSize(file);
     const cost = costOf(options.quality, options.fps);
+    if (cost === undefined) {
+      throw new Error(`${options.quality} is not on offer at the moment. Choose another quality`);
+    }
     await checkBudget(cost);
     await checkLength(file, cost > 0);
     sending = true;
@@ -635,6 +641,9 @@ function otherFileButton() {
   return button;
 }
 
+const costAgain = ({ quality, fps, credits }) =>
+  costOf(quality, fps) === undefined ? GONE : credits;
+
 function retryButton(render, textContent, choose) {
   const button = el('button', { type: 'button', textContent });
   button.onclick = () =>
@@ -642,7 +651,7 @@ function retryButton(render, textContent, choose) {
       await checkBudget(render.credits);
       await start(`/v1/renders/${render.id}/retry`, choose());
     });
-  return priced(button, render.credits);
+  return priced(button, costAgain(render));
 }
 
 /** Links work for an hour, and the page can be open for longer. */
@@ -690,7 +699,7 @@ function finished(card, render) {
   const rows = render.presets.map((preset) => {
     const keep = el('input', { type: 'checkbox', checked: true });
     keep.setAttribute('aria-label', `Keep ${preset.name}`);
-    priced(keep, render.credits);
+    priced(keep, costAgain(render));
     keep.onchange = () => {
       // A preset is replaced everywhere it is shown.
       for (const other of rows) {
@@ -758,7 +767,7 @@ function finished(card, render) {
     el('p', {}, download),
     priced(
       el('p', { className: 'hint', textContent: 'Untick what you want replaced:' }),
-      render.credits,
+      costAgain(render),
     ),
     el('ol', { className: 'shown' }, ...rows.map(({ row }) => row)),
     el('div', { className: 'actions' }, retry, ...better, remove),
