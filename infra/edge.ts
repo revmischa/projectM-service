@@ -35,15 +35,17 @@ function withConstants(file: string, constants: Record<string, unknown>): string
 }
 
 export function requestFunction(release: Release): string {
-  const { index: _, loops, sources, ...rest } = release;
+  const { index: _, loops, sources, hasAllPresets, ...rest } = release;
+  // Not even that fits for all visuals. Then it lets any id through, and S3 answers for those that don't exist.
+  const idLength = hasAllPresets ? 0 : SOURCE_ID_LENGTH;
   return withConstants('request.js', {
     // Ids all have the same length, and as one text they take less room than as a list.
     RELEASE: {
       ...rest,
       loops: loops.join(' '),
-      sources: sources.map((id) => id.slice(0, SOURCE_ID_LENGTH)).join(' '),
+      sources: sources.map((id) => id.slice(0, idLength)).join(' '),
     },
-    SOURCE_ID_LENGTH,
+    SOURCE_ID_LENGTH: idLength,
     HEADERS: SECURITY_HEADERS,
     NOT_FOUND,
   });

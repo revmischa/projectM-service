@@ -252,9 +252,6 @@ importers:
       '@aws-sdk/client-sns':
         specifier: ^3.1197.0
         version: 3.1197.0
-      '@aws-sdk/client-ssm':
-        specifier: ^3.1197.0
-        version: 3.1197.0
       '@biomejs/biome':
         specifier: ^2.6.11
         version: 2.6.11

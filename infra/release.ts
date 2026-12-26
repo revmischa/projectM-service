@@ -27,6 +27,8 @@ export const releaseSchema = z.strictObject({
   presets: hash,
   /** The ids of the presets that the samples show, whose source can be looked at. */
   sources: z.array(hash),
+  /** Whether it has the picture and the source of every preset, for a page where one can choose them. */
+  hasAllPresets: z.literal(true).optional(),
   /** By song. `video` is what the names of its streams start with. */
   samples: z.record(
     z.string().regex(fileName),
