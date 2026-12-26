@@ -191,6 +191,12 @@ form {
 }
 
 .videos,
+footer {
+  min-width: 0;
+  padding: 1rem 1.25rem;
+  background: var(--back);
+}
+
 .legal {
   display: block;
   max-width: 44rem;
@@ -201,12 +207,6 @@ form {
 
 .legal li {
   margin-block: 0.4rem;
-}
-
-footer {
-  min-width: 0;
-  padding: 1rem 1.25rem;
-  background: var(--back);
 }
 
 footer p {
