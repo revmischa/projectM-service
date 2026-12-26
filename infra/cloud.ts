@@ -10,6 +10,7 @@ import { packageService } from './package.ts';
 import type { Release } from './release.ts';
 import {
   ensureSecrets,
+  passedName,
   previewPublicKey,
   SECRETS,
   type SecretStore,
@@ -62,6 +63,9 @@ const endpointSchema = z.object({
 });
 type Endpoint = z.output<typeof endpointSchema>;
 type Endpoints = Partial<Record<Role, Endpoint>>;
+/** The version of each function, by the name that AWS gave it. */
+const passedSchema = z.object({ public: z.string(), back: z.string() });
+type Passed = z.output<typeof passedSchema>;
 /** Where Lambda took the code of a version from. */
 const revisionSchema = z.object({
   buildConfig: z.object({
@@ -78,6 +82,14 @@ const parametersSchema = z.object({ Parameters: z.array(z.object({ Value: z.stri
 const taggingSchema = z.object({
   TagSet: z.array(z.object({ Key: z.string(), Value: z.string() })),
 });
+/** One after the other, whatever fails. Returns what did. */
+async function tryAll(steps: Record<string, () => Promise<unknown>>): Promise<string[]> {
+  const failed: string[] = [];
+  for (const [name, step] of Object.entries(steps)) {
+    await step().catch((error: Error) => failed.push(`${name} did not work: ${error.message}`));
+  }
+  return failed;
+}
 const ifMissing = (error: NodeJS.ErrnoException) => {
   if (error.code === 'ENOENT') return null;
   throw error;
@@ -148,23 +160,27 @@ export class AwsSite implements Site {
     await this.#needAssetsBucket();
     const downloadsKey = await ensureSecrets(this.#secrets, this.stage);
     const commit = await this.#package();
-    const service = { downloadsKey, commit };
+    const service = { downloadsKey, commit, deploy: new Date().toISOString() };
     // The first time, there is neither a database nor a role to make a login for. Nobody is sent to it yet.
-    const isFirst = !(await this.#api());
-    if (isFirst) await this.#deployFunctions(release, { ...service, isOpen: false });
+    if (!(await this.#api())) await this.#deployFunctions(release, { ...service, isOpen: false });
     const before = await this.#api();
     if (!before) throw new Error('The deploy has made no functions');
     await this.#updateDatabase(before.api);
     const { address } = before;
-    // As late as possible, since the watcher may turn one off or on at any time.
-    const endpoints = await this.#endpoints();
-    const off = offIn(endpoints);
+    const passed = await this.#passed();
+    // As late as possible, since the watcher may turn one off or on at any time. Before any version has passed, they
+    // are off because of that, and have to be on to pass.
+    const off = passed ? offIn(await this.#endpoints()) : [];
     await this.#deployFunctions(release, { ...service, address, off, isOpen: true });
-    const problems = await this.#findApiProblems(commit);
-    if (problems.length === 0) return;
-    if (!isFirst) await this.#putBack(before.api, endpoints);
-    const what = isFirst ? 'There was no version before' : 'The version before is back';
-    throw new Error([`The new service has problems. ${what}`, ...problems].join('\n'));
+    const now = await this.#endpoints();
+    const problems = await this.#findApiProblems(commit, offIn(now));
+    if (problems.length === 0) return this.#savePassed(now, passed);
+    const failed = passed ? await this.#putBack(before.api, passed) : await this.#turnOff();
+    const done = passed
+      ? 'The version before is back.'
+      : 'No version has passed yet, so both functions are off until one does.';
+    const what = failed.length === 0 ? [done] : ['Undoing it did not work in full:', ...failed];
+    throw new Error(['The new service has problems:', ...problems, ...what].join('\n'));
   }
 
   /** Alchemy only misses it halfway, once it has made other things. */
@@ -191,6 +207,7 @@ export class AwsSite implements Site {
     return this.#serviceEnv({
       downloadsKey: await previewPublicKey(this.#secrets, this.stage),
       commit: await this.#package(),
+      deploy: new Date().toISOString(),
       off: offIn(await this.#endpoints()),
       isOpen: before !== null,
       ...(before && { address: before.address }),
@@ -251,17 +268,49 @@ export class AwsSite implements Site {
 
   /**
    * Newer tables are no problem for the version before, since a change only adds something. But the new version may
-   * have taken rights away that this one still needs.
+   * have taken rights away that this one still needs. Returns what didn't work, and does the rest all the same.
    */
-  async #putBack(api: Api, endpoints: Endpoints) {
-    const revision = endpoints.back?.revisionWeights[0]?.revisionId;
-    if (revision) await this.#prepareTables(api, await this.#fetchPackage(revision));
-    for (const role of ['back', 'public'] as const) {
-      const weights = endpoints[role]?.revisionWeights;
-      if (!weights) continue;
-      const args = ['lambda-web', 'update-web-function-endpoint', ...this.#endpointOf(role)];
-      await this.#aws([...args, '--revision-weights', JSON.stringify(weights)]);
-    }
+  #putBack(api: Api, passed: Passed): Promise<string[]> {
+    const show = (role: Role) =>
+      this.#updateEndpoint(role, [
+        ...['--revision-weights', JSON.stringify([{ revisionId: passed[role], weight: 100 }])],
+      ]);
+    return tryAll({
+      'Its rights to the tables': async () =>
+        this.#prepareTables(api, await this.#fetchPackage(passed.back)),
+      'The back before': () => show('back'),
+      'The function for visitors before': () => show('public'),
+    });
+  }
+
+  /** The watcher takes this for something that somebody did by hand, so only a deploy turns them on again. */
+  #turnOff(): Promise<string[]> {
+    const turnOff = (role: Role) =>
+      this.#updateEndpoint(role, ['--throttle-config', 'rateLimit=0']);
+    return tryAll({
+      'Turning off the function for visitors': () => turnOff('public'),
+      'Turning off the back': () => turnOff('back'),
+    });
+  }
+
+  async #updateEndpoint(role: Role, change: string[]) {
+    const update = ['lambda-web', 'update-web-function-endpoint'];
+    await this.#aws([...update, ...this.#endpointOf(role), ...change]);
+  }
+
+  /** The versions that passed the checks last, or null before any did. */
+  async #passed(): Promise<Passed | null> {
+    const text = await this.#secrets.read(passedName(this.stage));
+    return text === null ? null : passedSchema.parse(JSON.parse(text));
+  }
+
+  /** One that is off can't be checked, so for that the version before stays the one to go back to. */
+  async #savePassed(now: Endpoints, before: Passed | null) {
+    const idOf = (role: Role) =>
+      offIn(now).includes(role) ? before?.[role] : now[role]?.revisionWeights[0]?.revisionId;
+    const passed = passedSchema.parse({ public: idOf('public'), back: idOf('back') });
+    const put = ['ssm', 'put-parameter', '--name', passedName(this.stage), '--type', 'String'];
+    await this.#aws([...put, '--overwrite', '--value', JSON.stringify(passed)]);
   }
 
   /** Gets the code of the back as it was, and says where it is now. */
@@ -278,12 +327,11 @@ export class AwsSite implements Site {
     return dir;
   }
 
-  async #findApiProblems(commit: string): Promise<string[]> {
+  async #findApiProblems(commit: string, off: Role[]): Promise<string[]> {
     const now = await this.#api();
     const token = await this.#secrets.read(secretName(this.stage, 'OPERATOR_TOKEN'));
     if (!now || !token) return ['The deploy is not complete'];
     const url = siteUrl(now.address, STAGES[this.stage].domain);
-    const off = offIn(await this.#endpoints());
     return findApiProblems({ url, urls: now.api.urls, commit, token, off });
   }
 
@@ -333,7 +381,7 @@ export class AwsSite implements Site {
   /** Alchemy doesn't know of these. */
   async #forgetSecrets() {
     const names = SECRETS.map((secret) => secretName(this.stage, secret));
-    const all = [...names, watcherStateName(this.stage)];
+    const all = [...names, watcherStateName(this.stage), passedName(this.stage)];
     await this.#aws(['ssm', 'delete-parameters', '--names', ...all]);
   }
 

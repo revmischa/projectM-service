@@ -233,9 +233,14 @@ trying it out, and too little for a second person. By AWS's docs it has to be 2:
 3. The first time only: makes the database, the roles and everything else, but sends nobody to the functions.
 4. Gives each function a login of its own to the database, linked to its role.
 5. `pnpm tables` updates the tables and gives both logins their rights. This and the step before are the only ones that sign in as `admin`.
-6. The back, and then the function for visitors. One that is turned off stays off.
-7. Asks both through the site, and directly, which has to fail. If an answer is wrong, the deploy fails, and the version before
-   gets all visitors again. It first gives itself its rights to the tables, with its own `pnpm tables` from the package that Lambda has.
+6. The back, and then the function for visitors. Each deploy makes a new version of both, also with the same commit. One that is
+   turned off stays off.
+7. Asks both through the site, and directly, which has to fail, for five minutes at most. If an answer is still wrong, the deploy
+   fails, and the last version that passed gets all visitors again. It first gives itself its rights to the tables, with its own
+   `pnpm tables` from the package that Lambda has. As long as none has ever passed, both functions are turned off instead, and the next
+   deploy turns them on to try again.
+
+`/trackmelt/<stage>/passed` in the Parameter Store has the versions that passed last.
 
 **A change to the tables may only add something.** The version before keeps running on the new tables until step 6, and again after a
 step 7 that failed. What is no longer used goes one release later. The same goes for the rights that `pnpm tables` takes away.
@@ -264,7 +269,7 @@ Each function gets the right to read its own, and no others. `SECRETS_OF` in `in
 | `WORKER_TOKEN`          |          | yes                 | Whoever sets up the worker                     |
 | `OPERATOR_TOKEN`        |          | yes                 | The watcher                                    |
 
-To change one, delete its parameter and deploy another commit. A copy of the service that runs already keeps the old one until it stops. With a new `DOWNLOADS_PRIVATE_KEY`, links to videos from before stop working.
+To change one, delete its parameter and deploy again. With a new `DOWNLOADS_PRIVATE_KEY`, links to videos from before stop working.
 The worker needs the new `WORKER_TOKEN` too. To read it:
 
 ```sh

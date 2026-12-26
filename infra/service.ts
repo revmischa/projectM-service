@@ -8,6 +8,8 @@ export const serviceSchema = z.object({
   /** In PEM, for the links to videos. */
   downloadsKey: z.string(),
   commit: z.string(),
+  /** Another one each time, so that each deploy makes new versions of the functions. */
+  deploy: z.string(),
   address: z.string().optional(),
   off: z.array(z.enum(ROLES)),
 });

@@ -30,6 +30,7 @@ const LIMITS = {
   MAX_RENDERS_PER_MONTH: '500',
   MAX_STORED_GB: '40',
   MAX_DOWNLOAD_GB_PER_DAY: '10',
+  MAX_QUALITY: '1080p',
 };
 
 export interface FunctionsOptions {
@@ -37,6 +38,8 @@ export interface FunctionsOptions {
   settings: Settings;
   /** The commit that is deployed, for the health check. */
   commit: string;
+  /** Names this deploy. */
+  deploy: string;
   /** What CloudFront calls the site. Not known before the first deploy, which nobody can reach yet. */
   address?: string | undefined;
   /** Those that are turned off, and stay off. */
@@ -92,7 +95,8 @@ export function rightsOf(
 /** The same code twice, so that a rush of visitors doesn't stop videos in the making. */
 export const createFunctions = (options: FunctionsOptions) =>
   Effect.gen(function* () {
-    const { stage, settings, commit, address, off, database, queue, downloadsKeyId } = options;
+    const { stage, settings, commit, deploy, address, off, database, queue, downloadsKeyId } =
+      options;
     const { SITE_AWS_ACCOUNT_ID: account, SITE_AWS_REGION: region } = settings;
     const url = siteUrl(address ?? 'not-yet.invalid', STAGES[stage].domain);
     const make = (
@@ -116,6 +120,9 @@ export const createFunctions = (options: FunctionsOptions) =>
             ROLE: role,
             PUBLIC_URL: url,
             COMMIT: commit,
+            // Alchemy only looks at what has changed. Without this, it would leave a function alone that went back to
+            // the version before, when the same commit is deployed again.
+            DEPLOY: deploy,
             DATA_DIR,
             DATABASE_URL: Output.interpolate`postgres://${LOGINS[role]}@${database.endpoint}/postgres`,
             // Only where they are. As settings, everyone who can look at the function could read them.

@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import { findApiProblems } from '../../../infra/check-api.ts';
+import { createApp } from '../../../src/api/app.ts';
+import { harness } from '../service/harness.ts';
 
 const target = {
   url: 'https://site.test',
@@ -10,7 +12,7 @@ type Change = (path: string, status: number, sent: Headers) => number;
 
 /** Both functions behind CloudFront. `change` makes something wrong. */
 const site =
-  (change: Change = (_, status) => status, commit = 'abc') =>
+  (change: Change = (_, status) => status, commit = 'abc', keepsKeys = true) =>
   async (address: string, init: RequestInit = {}) => {
     const { hostname, pathname } = new URL(address);
     const sent = new Headers(init.headers);
@@ -19,21 +21,24 @@ const site =
       '/v1/back/pause': () => (sent.get('authorization') === 'Bearer operator' ? 400 : 401),
       '/v1/offer': () => 200,
       '/mcp': () => 401,
+      '/v1/account': () => 401,
     };
     const right = hostname === 'site.test' ? (answers[pathname]?.() ?? 404) : 403;
-    return Response.json({ commit }, { status: change(pathname, right, sent) });
+    const message = sent.has('authorization') && keepsKeys ? 'Unknown key' : 'Send your key';
+    const status = change(pathname, right, sent);
+    return Response.json({ commit, error: { message } }, { status });
   };
 const find = (fetcher: ReturnType<typeof site>, more = {}) =>
-  findApiProblems({ ...target, ...more }, { fetcher, tries: 3, waitMs: 0 });
+  findApiProblems({ ...target, ...more }, { fetcher, limitMs: 50, waitMs: 10 });
 
 it('is happy when both answer, and only through CloudFront', async () => {
   expect(await find(site())).toEqual([]);
 });
 
 it('waits for an answer to become right', async () => {
-  let count = 0;
-  const slow = site((_, status) => (++count < 3 ? 403 : status));
-  expect(await find(slow)).toEqual([]);
+  const start = Date.now();
+  const slow = site((_, status) => (Date.now() < start + 30 ? 418 : status));
+  expect(await findApiProblems(target, { fetcher: slow, limitMs: 2000, waitMs: 5 })).toEqual([]);
 });
 
 it.each([
@@ -42,11 +47,16 @@ it.each([
     site((path, status) => (path === '/v1/back/pause' ? 401 : status)),
     ['/v1/back/pause with the token answers 401, not 400'],
   ],
+  [
+    'the keys of visitors get lost',
+    site(undefined, 'abc', false),
+    ["Visitors' keys don't get to the service"],
+  ],
   ['the back is another version', site(undefined, 'old'), ['The back is old, not abc']],
   [
     'the public one does not start',
     site((path, status) => (/offer|mcp/.test(path) && status !== 403 ? 502 : status)),
-    ['/v1/offer answers 502, not 200'],
+    ['/v1/offer answers 502, not 200', '/mcp without a key answers 502, not 401'],
   ],
   [
     'anyone can call them directly',
@@ -65,6 +75,15 @@ it.each([
   expect(await find(fetcher)).toEqual(problems);
 });
 
+it('takes one time limit for all of them, however many are wrong', async () => {
+  const start = Date.now();
+  const problems = await findApiProblems(target, {
+    ...{ fetcher: site(() => 502), limitMs: 200, waitMs: 20 },
+  });
+  expect(problems).toHaveLength(9);
+  expect(Date.now() - start).toBeLessThan(1000);
+});
+
 it('says when nothing answers at all', async () => {
   const fetcher = async () => {
     throw new Error('no address');
@@ -75,4 +94,19 @@ it('says when nothing answers at all', async () => {
 it('expects nothing of one that is turned off', async () => {
   const none = site((path, status) => (status === 403 || !/^\/(v1|mcp)/.test(path) ? status : 503));
   expect(await find(none, { off: ['public', 'back'] })).toEqual([]);
+});
+
+it('can tell from the answers of the service whether a key got there', async () => {
+  const { service, signIn, close } = await harness();
+  const app = createApp({ service, signIn, clientIp: () => '', log: () => {} });
+  /** The real answer about accounts, and the ones from above for everything else. */
+  const through =
+    (keepsKeys: boolean): ReturnType<typeof site> =>
+    async (address, init = {}) =>
+      address === 'https://site.test/v1/account'
+        ? app.request('/v1/account', keepsKeys ? init : {})
+        : site()(address, init);
+  expect(await find(through(true))).toEqual([]);
+  expect(await find(through(false))).toEqual(["Visitors' keys don't get to the service"]);
+  await close();
 });

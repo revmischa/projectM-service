@@ -34,7 +34,13 @@ interface Statement {
   Resource: string[];
 }
 
-const SERVICE = { downloadsKey: DOWNLOADS_KEY, commit: 'abc', address: 'x.example', off: [] };
+const SERVICE = {
+  downloadsKey: DOWNLOADS_KEY,
+  commit: 'abc',
+  address: 'x.example',
+  deploy: '1',
+  off: [],
+};
 
 let dir = '';
 /** What a stage is made of, without asking AWS. */
@@ -60,12 +66,15 @@ async function stackOf(stage: Stage, service: Partial<Service> = {}): Promise<St
 let dev: Stack;
 /** As at first, while the database has no tables. */
 let closed: Stack;
+/** The same commit once more, while one function is off. */
+let again: Stack;
 let prod: Stack;
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'stack-'));
   await writeFile(join(dir, 'release.json'), JSON.stringify(smallSite().release));
   dev = await stackOf('dev');
   closed = await stackOf('dev', { isOpen: false, off: ['public'] });
+  again = await stackOf('dev', { deploy: '2', off: ['public'] });
   prod = await stackOf('prod');
   // Loading all of Alchemy takes seconds, and far more on a busy machine.
 }, 120_000);
@@ -274,6 +283,17 @@ describe('the two functions', () => {
   it('stay turned off if they were', () => {
     expect(propsOf(closed, 'Public').rateLimit).toBe(0);
     expect(propsOf(closed, 'Back').rateLimit).toBe(100);
+  });
+
+  it('are new with each deploy, also with the same commit, and one that is off stays off', () => {
+    for (const id of ['Public', 'Back']) {
+      const [first, second] = [propsOf(dev, id).env, propsOf(again, id).env];
+      expect(second.COMMIT).toBe(first.COMMIT);
+      expect(second.DEPLOY).not.toBe(first.DEPLOY);
+    }
+    expect([propsOf(again, 'Public').rateLimit, propsOf(again, 'Back').rateLimit]).toEqual([
+      0, 100,
+    ]);
   });
 
   it('come one after the other', () => {

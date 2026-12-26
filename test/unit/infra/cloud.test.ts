@@ -80,7 +80,14 @@ const asAccount = (): typeof answers => [
       return JSON.stringify({ Parameters: saved ? [{ Value: saved }] : [] });
     },
   ],
-  ['get-web-function-endpoint', () => new Error('(ResourceNotFoundException) There is none')],
+  [
+    'get-web-function-endpoint',
+    () =>
+      JSON.stringify({
+        revisionWeights: [{ revisionId: 'new', weight: 100 }],
+        throttleConfig: { rateLimit: 100 },
+      }),
+  ],
   ['git describe', () => 'abc\n'],
   // A deploy of `dev` makes the service, and says what it made.
   ['alchemy deploy', (env) => (env.SITE_SERVICE ? saveOutputs(SERVICE) : '')],
@@ -203,7 +210,7 @@ describe('the secrets', () => {
   it('are made before the first deploy, and shown to nobody', async () => {
     answers = asAccount();
     await stage().deploy(release);
-    const made = linesWith('put-parameter');
+    const made = linesWith('put-parameter').filter(({ line }) => line.includes('/secrets/'));
     expect(made.map(({ line }) => /--name (\S+)/.exec(line)?.[1])).toEqual([
       '/trackmelt/dev/secrets/LINK_SECRET',
       '/trackmelt/dev/secrets/WORKER_TOKEN',
@@ -242,7 +249,7 @@ describe('the secrets', () => {
     answers = asAccount();
     await stage().destroy();
     const names = /--names (.*?) --output/.exec(linesWith('delete-parameters')[0]?.line ?? '')?.[1];
-    expect(names?.split(' ')).toHaveLength(5);
+    expect(names?.split(' ')).toHaveLength(6);
     expect(names).toContain('/trackmelt/dev/watcher');
     expect(names).not.toContain('prod');
   });
@@ -261,11 +268,21 @@ describe('a deploy with the service', () => {
     ran.flatMap(({ line }) =>
       STEPS.filter(([, part]) => line.includes(part)).map(([step]) => step),
     );
-  const endpoint = (rateLimit: number) =>
+  const endpoint = (rateLimit: number, revisionId = 'new') =>
     JSON.stringify({
-      revisionWeights: [{ revisionId: 'before', weight: 100 }],
+      revisionWeights: [{ revisionId, weight: 100 }],
       throttleConfig: { rateLimit },
     });
+  const PASSED = '/trackmelt/dev/passed';
+  /** As after a deploy that passed its checks. */
+  const passed: (typeof answers)[number] = [
+    `get-parameters --with-decryption --names ${PASSED}`,
+    () => JSON.stringify({ Parameters: [{ Value: '{"public":"public-1","back":"back-1"}' }] }),
+  ];
+  const savedAsPassed = () =>
+    linesWith(`put-parameter --name ${PASSED}`).map(({ line }) =>
+      JSON.parse(/--value (\{.*?\})/.exec(line)?.[1] ?? 'null'),
+    );
 
   it('sends nobody to it the first time before the database is ready', async () => {
     answers = asAccount();
@@ -330,64 +347,110 @@ describe('a deploy with the service', () => {
     expect(serviceIn('alchemy deploy').map(({ isOpen }) => isOpen)).toEqual([true]);
   });
 
-  it('leaves a function off that was turned off', async () => {
+  it('leaves a function off that was turned off, and keeps the version that it can go back to', async () => {
     saveOutputs(SERVICE);
     answers = [
       ['get-web-function-endpoint --function-name trackmelt-dev-public', () => endpoint(0)],
       ['get-web-function-endpoint', () => endpoint(100)],
-      ...asAccount(),
+      ...[passed, ...asAccount()],
     ];
     await stage().deploy(release);
     expect(serviceIn('alchemy deploy')[0]?.off).toEqual(['public']);
     expect(vi.mocked(findApiProblems).mock.lastCall?.[0].off).toEqual(['public']);
+    // Nobody could check the new one for visitors.
+    expect(savedAsPassed()).toEqual([{ public: 'public-1', back: 'new' }]);
   });
 
   it('stops if AWS does not say whether one is off', async () => {
     saveOutputs(SERVICE);
-    answers = [['get-web-function-endpoint', () => new Error('AccessDenied')], ...asAccount()];
+    answers = [
+      ['get-web-function-endpoint', () => new Error('AccessDenied')],
+      ...[passed, ...asAccount()],
+    ];
     await expect(stage().deploy(release)).rejects.toThrow('AccessDenied');
     expect(linesWith('alchemy deploy')).toEqual([]);
   });
 
-  it('puts the last version back if the new one does not answer', async () => {
-    saveOutputs(SERVICE);
-    vi.mocked(findApiProblems).mockResolvedValueOnce(['/v1/offer answers 502, not 200']);
-    const s3Object = { bucket: 'code', key: 'lambda/before.zip' };
-    answers = [
-      ['get-web-function-endpoint', () => endpoint(100)],
-      [
-        'get-web-function-revision --function-name trackmelt-dev-back --revision-id before',
-        () => JSON.stringify({ buildConfig: { codeConfig: { s3Object } } }),
-      ],
-      ...asAccount(),
-    ];
-    await expect(stage().deploy(release)).rejects.toThrow('/v1/offer answers 502');
-    expect(steps()).toEqual([
-      ...['secrets', 'logins', 'tables', 'deploy'],
-      ...['tables', 'back again', 'back again'],
-    ]);
-    // The new version may have taken rights away, so the old one gives itself what it needs, and with its own code.
-    expect(linesWith('s3 cp')[0]?.line).toContain('s3://code/lambda/before.zip');
-    expect(linesWith('scripts/tables.ts').map(({ cwd }) => cwd?.split('/').at(-1))).toEqual([
-      process.cwd().split('/').at(-1),
-      'api-before',
-    ]);
-    const back = linesWith('update-web-function-endpoint').map(({ line }) => line);
-    expect(back[0]).toContain('trackmelt-dev-back');
-    expect(back[1]).toContain('trackmelt-dev-public');
-    for (const line of back) {
-      expect(line).toContain('--revision-weights [{"revisionId":"before","weight":100}]');
-      // It must not turn one on that is off.
-      expect(line).not.toContain('throttle');
-    }
+  it('is another one each time, or the same commit could not come back', async () => {
+    answers = asAccount();
+    await stage().deploy(release);
+    vi.useFakeTimers({ now: Date.now() + 60_000, toFake: ['Date'] });
+    await stage().deploy(release);
+    vi.useRealTimers();
+    const deploys = serviceIn('alchemy deploy');
+    expect(new Set(deploys.map(({ commit }) => commit)).size).toBe(1);
+    expect(deploys.at(-1)?.deploy).not.toBe(deploys.at(-2)?.deploy);
   });
 
-  it('has nothing to put back the first time', async () => {
-    vi.mocked(findApiProblems).mockResolvedValueOnce(['/v1/offer answers 502, not 200']);
-    answers = [['get-web-function-endpoint', () => endpoint(100)], ...asAccount()];
-    const failing = stage().deploy(release);
-    await expect(failing).rejects.toThrow('There was no version before\n/v1/offer answers 502');
-    expect(linesWith('update-web-function-endpoint')).toEqual([]);
+  describe('that has problems', () => {
+    const s3Object = { bucket: 'code', key: 'lambda/before.zip' };
+    const before: typeof answers = [
+      passed,
+      [
+        'get-web-function-revision --function-name trackmelt-dev-back --revision-id back-1',
+        () => JSON.stringify({ buildConfig: { codeConfig: { s3Object } } }),
+      ],
+    ];
+    const updates = () => linesWith('update-web-function-endpoint').map(({ line }) => line);
+    beforeEach(() => {
+      saveOutputs(SERVICE);
+      vi.mocked(findApiProblems).mockResolvedValueOnce(['/v1/offer answers 502, not 200']);
+    });
+
+    it('goes back to the version that passed last, with its rights', async () => {
+      answers = [...before, ...asAccount()];
+      const failing = stage().deploy(release);
+      await expect(failing).rejects.toThrow(
+        '/v1/offer answers 502, not 200\nThe version before is back.',
+      );
+      expect(steps()).toEqual([
+        ...['secrets', 'logins', 'tables', 'deploy'],
+        ...['tables', 'back again', 'back again'],
+      ]);
+      // The new version may have taken rights away, so the old one gives itself what it needs, and with its own code.
+      expect(linesWith('s3 cp')[0]?.line).toContain('s3://code/lambda/before.zip');
+      const folders = linesWith('scripts/tables.ts').map(({ cwd }) => cwd?.split('/').at(-1));
+      expect(folders).toEqual([process.cwd().split('/').at(-1), 'api-before']);
+      const [back, visitors] = updates();
+      expect(back).toContain('trackmelt-dev-back');
+      expect(back).toContain('--revision-weights [{"revisionId":"back-1","weight":100}]');
+      expect(visitors).toContain('trackmelt-dev-public');
+      expect(visitors).toContain('--revision-weights [{"revisionId":"public-1","weight":100}]');
+      // It must not turn one on that is off.
+      expect(updates().join()).not.toContain('throttle');
+      expect(savedAsPassed()).toEqual([]);
+    });
+
+    it('goes back as far as it can if a part of that fails', async () => {
+      answers = [['s3 cp', () => new Error('gone')], ...before, ...asAccount()];
+      const failing = stage().deploy(release);
+      await expect(failing).rejects.toThrow('Undoing it did not work in full:\nIts rights');
+      expect(updates()).toHaveLength(2);
+    });
+
+    it('turns both off if none has ever passed, until one does', async () => {
+      answers = asAccount();
+      await expect(stage().deploy(release)).rejects.toThrow(
+        'both functions are off until one does',
+      );
+      expect(updates()).toHaveLength(2);
+      for (const line of updates()) expect(line).toContain('--throttle-config rateLimit=0');
+      expect(savedAsPassed()).toEqual([]);
+      ran = [];
+      // Turned off, but not by hand.
+      answers = [['get-web-function-endpoint', () => endpoint(0)], ...asAccount()];
+      vi.mocked(findApiProblems).mockResolvedValueOnce(['still wrong']);
+      await expect(stage().deploy(release)).rejects.toThrow(
+        'both functions are off until one does',
+      );
+      expect(serviceIn('alchemy deploy')[0]?.off).toEqual([]);
+      expect(updates()).toHaveLength(2);
+      ran = [];
+      answers = asAccount();
+      await stage().deploy(release);
+      expect(updates()).toEqual([]);
+      expect(savedAsPassed()).toEqual([{ public: 'new', back: 'new' }]);
+    });
   });
 
   it('keeps logs for 30 days', async () => {
