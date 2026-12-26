@@ -52,6 +52,8 @@ export interface AppOptions extends RequestLimitOptions {
   log: Log;
   requestLog?: RequestLog;
   requestsPerMinute?: number;
+  /** Which half of the paths to answer. Without it, all of them. */
+  role?: 'public' | 'back' | undefined;
   /** Counts everything that is sent. By default there is only a limit on copies of a video. */
   downloads?: Downloads;
   /** Where files are, if that isn't here. The page sends songs there and plays videos from there. */
@@ -238,6 +240,17 @@ export function createApp(options: AppOptions) {
       },
     }),
   );
+  const { role } = options;
+  if (role) {
+    // Doesn't rely on what is in front to send each path to the right one.
+    app.use(async (c, next) => {
+      const { path } = c.req;
+      const isBack = path.startsWith('/v1/back/');
+      const isOurs = role === 'back' ? isBack : !isBack && /^\/(v1\/|mcp$)/.test(path);
+      if (!isOurs) throw new ServiceError('not_found', 'No such page');
+      await next();
+    });
+  }
   app.use((options.downloads ?? new Downloads()).middleware(clientIp));
   // Hono answers HEAD with the GET handler and forgets the body, which would leave its file open.
   app.use(async (c, next) => {

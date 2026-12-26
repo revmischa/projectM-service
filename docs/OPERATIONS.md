@@ -111,6 +111,29 @@ With an `OPERATOR_TOKEN` of 32 characters or more, a schedule outside can call t
 Neither counts toward the limits on requests and downloads, so they still work on a day when those are used up. One
 failed clean-up is no reason for an alarm, since the next one does the rest. Several in a row are.
 
+## As two halves
+
+`ROLE` splits the service for a place like Lambda, where nothing runs between requests. Both halves run `node src/main.ts`
+with
+the same settings, except for the tokens:
+
+- `ROLE=public` answers visitors: `/v1/` and `/mcp`. The page, the pictures of presets, `/llms.txt` and `/openapi.json` have to
+  come from somewhere else.
+- `ROLE=back` answers `/v1/back/`: Stripe, the worker, the health check and [the schedule](#calls-from-a-schedule).
+
+Everything else is a 404, whatever is in front of them. Both need `DATABASE_URL`, `LINK_SECRET` and `S3_BUCKET`. Only the
+back gets `WORKER_TOKEN` and `OPERATOR_TOKEN`. They only read `DATA_DIR`, for the list of presets. Neither has a timer, so
+without the schedule nothing is ever deleted.
+
+There can be several copies of each, and this is what they share:
+
+| Limit                                                        | Counted                                                   |
+| ------------------------------------------------------------ | --------------------------------------------------------- |
+| New accounts, uploads, renders, credits, sign-ins, the pause | In the database, for all copies                           |
+| The day's downloads in total                                 | In the database, with each link to a video                |
+| Requests of an address                                       | In each copy, so something in front has to limit them too |
+| Downloads of an account, an address or a video               | In each copy, and from zero in a new one                  |
+
 ## Rendering on another machine
 
 The website needs very little of a machine, and rendering a lot. With `WORKER_TOKEN` set, the service doesn't

@@ -120,6 +120,25 @@ describe('loadConfig', () => {
     expect(() => loadConfig(same)).toThrow('different');
   });
 
+  it('needs what all copies share for a role, and a token for schedules in the back', () => {
+    const env = {
+      ...{ DATABASE_URL: 'postgres://db.example/service', LINK_SECRET: 'x'.repeat(32) },
+      ...{ S3_BUCKET: 'videos', DOWNLOADS_URL: 'https://videos.example' },
+      ...{ DOWNLOADS_KEY_ID: 'K1', DOWNLOADS_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----' },
+    };
+    const tokens = { WORKER_TOKEN: 'x'.repeat(32), OPERATOR_TOKEN: 'y'.repeat(32) };
+    expect(loadConfig({ ...env, ROLE: 'public' }).role).toBe('public');
+    expect(loadConfig({}).role).toBeUndefined();
+    for (const name of ['DATABASE_URL', 'LINK_SECRET']) {
+      expect(() => loadConfig({ ...env, ROLE: 'public', [name]: '' })).toThrow(`needs ${name}`);
+    }
+    expect(() => loadConfig({ ROLE: 'public' })).toThrow('LINK_SECRET, S3_BUCKET');
+    expect(() => loadConfig({ ...env, ROLE: 'back' })).toThrow('WORKER_TOKEN, OPERATOR_TOKEN');
+    expect(loadConfig({ ...env, ...tokens, ROLE: 'back' }).role).toBe('back');
+    expect(() => loadConfig({ ...env, ...tokens, ROLE: 'public' })).toThrow('Only ROLE=back');
+    expect(() => loadConfig({ ...env, ROLE: 'front' })).toThrow('ROLE');
+  });
+
   it('needs everything for files in S3 or for the queue, and a worker elsewhere', () => {
     const WORKER_TOKEN = 'x'.repeat(32);
     const bucket = {

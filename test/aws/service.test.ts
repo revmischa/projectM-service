@@ -7,22 +7,28 @@ import { CreateQueueCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/c
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { bucketStorage } from '../../src/aws.ts';
 import { PresetCatalog } from '../../src/presets/catalog.ts';
+import { connect } from '../../src/service/database.ts';
 import { RemoteQueue } from '../../src/service/remote-queue.ts';
 import { Worker } from '../../src/service/worker.ts';
+import { startPostgres } from '../postgres.ts';
 import { client, killServices, startService } from '../processes/client.ts';
 import { type StandIn, startStandIn } from './stand-in.ts';
 
 const token = 'a-token-for-the-worker-of-40-characters!';
+const operatorToken = 'a-token-for-schedules-of-32-or-more';
 let aws: StandIn;
+let postgres: Awaited<ReturnType<typeof startPostgres>>;
 let dir: string;
+let role: string;
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'aws-'));
-  aws = await startStandIn();
+  [aws, postgres] = await Promise.all([startStandIn(), startPostgres()]);
+  role = await makeRole(aws.config);
 });
 afterAll(async () => {
   await killServices();
-  await aws?.stop();
+  await Promise.all([aws?.stop(), postgres?.stop()]);
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -46,23 +52,33 @@ async function makeRole({ endpoint, region }: StandIn['config']): Promise<string
   return arn;
 }
 
-it('makes a video with its files in a bucket, and calls the worker', async () => {
+it.each([
+  ['one process', false],
+  ['a public and a back one', true],
+])('makes a video with its files in a bucket, and calls the worker, as %s', async (_, isSplit) => {
   const { config } = aws;
+  const Bucket = isSplit ? 'files-split' : 'files';
   const s3 = new S3Client({ ...config, forcePathStyle: true });
   const sqs = new SQSClient({ ...config, useQueueUrlAsEndpoint: false });
-  await s3.send(new CreateBucketCommand({ Bucket: 'files' }));
-  const { QueueUrl = '' } = await sqs.send(new CreateQueueCommand({ QueueName: 'work' }));
-  const role = await makeRole(config);
+  await s3.send(new CreateBucketCommand({ Bucket }));
+  const { QueueUrl = '' } = await sqs.send(
+    new CreateQueueCommand({ QueueName: isSplit ? 'work-split' : 'work' }),
+  );
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 
-  const service = await startService(dir, {
-    ...{ WORKER_TOKEN: token, S3_BUCKET: 'files', QUEUE_URL: QueueUrl },
+  const env = {
+    ...{ S3_BUCKET: Bucket, QUEUE_URL: QueueUrl },
     ...{ DOWNLOADS_URL: 'https://videos.example', DOWNLOADS_KEY_ID: 'K1' },
     DOWNLOADS_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
     QUEUE_LISTENER_ROLE: role,
     ...{ AWS_ENDPOINT_URL: config.endpoint, AWS_REGION: config.region },
     ...{ AWS_ACCESS_KEY_ID: 'test', AWS_SECRET_ACCESS_KEY: 'test' },
-  });
+    LINK_SECRET: 'a-secret-for-links-of-32-or-more',
+    DATABASE_URL: isSplit ? await postgres.createDatabase() : '',
+  };
+  const tokens = { WORKER_TOKEN: token, OPERATOR_TOKEN: operatorToken };
+  const service = await startService(dir, { ...env, ...(isSplit ? { ROLE: 'public' } : tokens) });
+  const back = isSplit ? await startService(dir, { ...env, ...tokens, ROLE: 'back' }) : service;
   // The page may send songs to the bucket, and play videos from CloudFront.
   const policy = (await fetch(service.url)).headers.get('content-security-policy');
   expect(policy).toContain(`connect-src 'self' ${config.endpoint} https://videos.example`);
@@ -72,7 +88,7 @@ it('makes a video with its files in a bucket, and calls the worker', async () =>
   const id = await user.render();
   const { Messages } = await sqs.send(new ReceiveMessageCommand({ QueueUrl, WaitTimeSeconds: 5 }));
   expect(Messages).toHaveLength(1);
-  const asked = await fetch(`${service.url}/v1/back/worker/doorbell`, {
+  const asked = await fetch(`${back.url}/v1/back/worker/doorbell`, {
     ...{ method: 'POST', headers: { authorization: `Bearer ${token}` } },
   });
   const { login } = (await asked.json()) as { login: { url: string; expiresAt: number } };
@@ -81,7 +97,7 @@ it('makes a video with its files in a bucket, and calls the worker', async () =>
 
   const presets = JSON.parse(await readFile(join(dir, 'presets/index.json'), 'utf8'));
   const catalog = new PresetCatalog(presets);
-  const url = service.url;
+  const url = back.url;
   const songs: string[] = [];
   const worker = new Worker({
     queue: new RemoteQueue({
@@ -99,9 +115,7 @@ it('makes a video with its files in a bucket, and calls the worker', async () =>
   expect(songs).toEqual(['song']);
   const video = await user.video(id);
   expect(video.status).toBe('done');
-  const { Contents = [] } = await s3.send(
-    new ListObjectsV2Command({ Bucket: 'files', Prefix: 'videos/' }),
-  );
+  const { Contents = [] } = await s3.send(new ListObjectsV2Command({ Bucket, Prefix: 'videos/' }));
   const [file] = Contents;
   // The service counts it, and then sends whoever opens it on to CloudFront.
   expect(video.videoUrl).toContain(`${service.url}/v1/files/videos/`);
@@ -113,6 +127,19 @@ it('makes a video with its files in a bucket, and calls the worker', async () =>
     `/${file?.Key}`,
   ]);
   expect(file?.Size).toBe(12);
+  const cleaned = await fetch(`${back.url}/v1/back/clean-up`, {
+    ...{ method: 'POST', headers: { authorization: `Bearer ${operatorToken}` } },
+  });
+  expect(cleaned.status).toBe(200);
+  if (isSplit) {
+    expect((await fetch(`${service.url}/v1/back/health`)).status).toBe(404);
+    expect((await fetch(`${back.url}/v1/offer`)).status).toBe(404);
+    // Saved with the link, since a function may never get to do it later.
+    const database = await connect({ url: env.DATABASE_URL, dataDir: dir });
+    const { rows } = await database.query('SELECT bytes FROM sent');
+    await database.close();
+    expect(Number(rows[0]?.bytes)).toBeGreaterThanOrEqual(12);
+  }
   s3.destroy();
   sqs.destroy();
 });

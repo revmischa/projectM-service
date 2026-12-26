@@ -15,6 +15,8 @@ export interface BucketFileOptions {
   size: (key: string) => Promise<number>;
   /** The account that a video belongs to. */
   ownerOf: (key: string) => Promise<string | undefined>;
+  /** Keeps what was counted, for when no timer does. */
+  saveCounted?: () => Promise<void>;
   now?: () => number;
 }
 
@@ -23,7 +25,7 @@ export interface BucketFileOptions {
  * video counts at this point, and the link it leads to only works for a few minutes.
  */
 export function bucketFileRoutes(options: BucketFileOptions) {
-  const { links, downloadUrl, size, ownerOf, now = Date.now } = options;
+  const { links, downloadUrl, size, ownerOf, saveCounted, now = Date.now } = options;
   return new Hono<DownloadEnv>().get(`${BUCKET_FILES}videos/*`, async (c) => {
     const request = links.verify('GET', new URL(c.req.url), now());
     if (!request) {
@@ -40,6 +42,7 @@ export function bucketFileRoutes(options: BucketFileOptions) {
       return new Response(null, { headers: { ...headers, ...about } });
     }
     const expiresAt = c.get('countDownload')({ key, size: bytes, account });
+    await saveCounted?.();
     const location = downloadUrl(key, { filename, expiresAt, isSaved: isSaved(c) });
     return new Response(null, { status: 302, headers: { ...headers, location } });
   });

@@ -54,7 +54,7 @@ export async function startServer(
   await mkdir(config.dataDir, { recursive: true });
   const store = new Store(await openDatabase(config.database));
   const workDir = join(config.dataDir, 'work');
-  const copies = config.workerToken ? 1 : 2;
+  const copies = config.isWorkerElsewhere ? 1 : 2;
   const local: LocalStorage = new LocalStorage({
     dir: join(config.dataDir, 'files'),
     baseUrl: config.publicUrl,
@@ -84,7 +84,9 @@ export async function startServer(
         })
       : undefined;
   const { workerToken: token, operatorToken } = config;
-  const remoteWorker = token ? new RemoteWorker(store, { listens: !!doorbell }) : undefined;
+  const remoteWorker = config.isWorkerElsewhere
+    ? new RemoteWorker(store, { listens: !!doorbell })
+    : undefined;
   const service = new RenderService({
     ...{ store, storage, catalog, budget },
     startingCredits: config.startingCredits,
@@ -103,6 +105,13 @@ export async function startServer(
     });
   const signIn = new SignIn({ store, service, google, publicUrl: config.publicUrl, log });
   const downloads = new Downloads(config.downloadLimits);
+  const saveSent = async () => {
+    try {
+      await downloads.save((day, bytes) => store.addSent(day, bytes));
+    } catch (error) {
+      log('saving what was sent failed', { level: 'error', error: String(error) });
+    }
+  };
   const requestLog = new RequestLog(log);
   const app = createApp({
     ...{
@@ -112,6 +121,7 @@ export async function startServer(
       clientIp: clientNetwork({ proxies: config.proxies, secret: config.linkSecret }),
       downloads,
       requestLog,
+      role: config.role,
     },
     ...(payments ? { payments } : {}),
     ...(bucket ? { fileOrigins: bucket.origins } : {}),
@@ -138,6 +148,7 @@ export async function startServer(
         ...{ links, downloadUrl: bucket.cloudFrontUrl },
         size: (key) => storage.size(key),
         ownerOf: (key) => store.ownerOf(key),
+        ...(config.role ? { saveCounted: saveSent } : {}),
       }),
     );
   }
@@ -174,13 +185,6 @@ export async function startServer(
   );
   app.route('/', pageRoutes({ catalog, dataDir: config.dataDir }));
 
-  const saveSent = async () => {
-    try {
-      await downloads.save((day, bytes) => store.addSent(day, bytes));
-    } catch (error) {
-      log('saving what was sent failed', { level: 'error', error: String(error) });
-    }
-  };
   // Reads what was sent before this start.
   await saveSent();
   const server = await listen(app.fetch, config);
@@ -197,18 +201,21 @@ export async function startServer(
     }
     await service.cleanUp();
   };
-  const cleaning = setInterval(cleanUp, CLEAN_UP_MS);
-  const saving = setInterval(saveSent, SAVE_SENT_MS);
-  const counting = setInterval(() => requestLog.flush(), COUNT_REQUESTS_MS);
+  // With a role, a schedule outside calls `operatorRoutes` instead.
+  const timers = config.role
+    ? []
+    : [
+        setInterval(cleanUp, CLEAN_UP_MS),
+        setInterval(saveSent, SAVE_SENT_MS),
+        setInterval(() => requestLog.flush(), COUNT_REQUESTS_MS),
+      ];
 
   /**
    * Puts the current render back in the queue while the site still answers, then
    * closes that. Whatever is left undone here is found by the next process.
    */
   return async function stop() {
-    clearInterval(cleaning);
-    clearInterval(saving);
-    clearInterval(counting);
+    for (const timer of timers) clearInterval(timer);
     stopping.abort();
     await Promise.race([working, sleep(PUT_BACK_MS)]);
     const closed = new Promise((resolve) => server.close(resolve));

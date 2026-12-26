@@ -267,7 +267,12 @@ describe('download limits', () => {
     const options = { links, size: (of: string) => storage.size(of), now: () => clock };
     const downloadUrl = (_key: string, { expiresAt, isSaved }: DownloadOptions) =>
       `https://videos.example/?for=${(expiresAt - clock) / 60_000}${isSaved ? '&save' : ''}`;
-    app.route('/', bucketFileRoutes({ ...options, downloadUrl, ownerOf: async () => 'ann' }));
+    let saves = 0;
+    const saveCounted = async () => {
+      saves++;
+    };
+    const ownerOf = async () => 'ann';
+    app.route('/', bucketFileRoutes({ ...options, downloadUrl, ownerOf, saveCounted }));
     const open = async (url = link, init: RequestInit = {}) => {
       const response = await app.request(url, init);
       return response.headers.get('location') ?? `${response.status} ${await response.text()}`;
@@ -293,6 +298,7 @@ describe('download limits', () => {
     expect(await open(link, { headers: { from: 'another' } })).toBe(minutes(15));
     expect(await counted()).toBe(20);
 
+    expect(saves).toBe(5);
     // Its size is free, and is all that one gets.
     const head = await app.request(link, { method: 'HEAD' });
     expect([head.status, head.headers.get('location')]).toEqual([200, null]);
