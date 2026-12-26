@@ -139,7 +139,7 @@ describe('a build', () => {
     await expect(make()).rejects.toThrow(`1 visuals have no picture, such as ${id}`);
     await writeFile(join(dir, `presets/thumbnails/${id}.jpg`), 'picture');
     const release = await make();
-    expect(release).toMatchObject({ hasAllPresets: true, sources: [] });
+    expect(release).toMatchObject({ hasAllPresets: true, presetCount: 1, sources: [] });
     expect(releaseSchema.parse(JSON.parse(JSON.stringify(release)))).toEqual(release);
     const read = (name: string) => readFileSync(join(dir, 'out', name), 'utf8');
     expect(read(`presets/${release.presets}/${id}/thumbnail.jpg`)).toBe('picture');

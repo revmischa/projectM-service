@@ -91,10 +91,13 @@ still shows them, they stay for it: deploy `dev` without them first, and then `p
 changes the page, so it never brings them back. If only loops and samples have changed since the last release that passed,
 there is nothing to go back to: fix them and deploy again.
 
+A visual goes the same way, with its id in `presets/removed.json` and not in an `index.json`. Its picture and source are in
+the releases of stages with an API, so here too, deploy `dev` first and then `prod`, or they stay in the bucket.
+
 Browsers keep a loop, or a part of a sample, for up to an hour after they got it. Nothing can take it back from there.
 After that they ask again.
 
-A deploy that would take away a loop or a sample that is live names it and is refused, and so is a first one without any,
+A deploy that would take away a loop or a sample that is live names it and is refused, one with fewer visuals too, and so is a first one without any,
 since a wrong `DATA_DIR` looks the same. Add `--allow-fewer` if it is meant, for example to withdraw a loop. `preview` names
 them too. Without loops in `DATA_DIR`, the few in the repository are used, so look at the number of loops that it prints.
 

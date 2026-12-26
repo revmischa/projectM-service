@@ -35,7 +35,7 @@ function withConstants(file: string, constants: Record<string, unknown>): string
 }
 
 export function requestFunction(release: Release): string {
-  const { index: _, loops, sources, hasAllPresets, ...rest } = release;
+  const { index: _, loops, sources, hasAllPresets, presetCount: __, ...rest } = release;
   // Not even that fits for all visuals. Then it lets any id through, and S3 answers for those that don't exist.
   const idLength = hasAllPresets ? 0 : SOURCE_ID_LENGTH;
   return withConstants('request.js', {

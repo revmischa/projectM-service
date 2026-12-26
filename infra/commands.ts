@@ -184,8 +184,9 @@ async function preview(site: Site, { build, log, allowFewer }: Options) {
   confirm(losses, { log, allowFewer });
 }
 
-const countsOf = ({ id, loops, samples }: Release) =>
-  `Release ${id} with ${loops.length} loops, ${Object.keys(samples).length} samples`;
+const countsOf = ({ id, loops, samples, presetCount }: Release) =>
+  `Release ${id} with ${loops.length} loops, ${Object.keys(samples).length} samples` +
+  (presetCount === undefined ? '' : `, ${presetCount} visuals`);
 
 /** Stops if anything gets lost, unless that is meant. */
 function confirm(losses: string[], { log, allowFewer }: Pick<Options, 'log' | 'allowFewer'>) {
