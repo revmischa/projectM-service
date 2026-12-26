@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto';
-import { expect, it } from 'vitest';
-import { requestFunction, responseFunction } from '../../../infra/edge.ts';
+import { createHash, generateKeyPairSync } from 'node:crypto';
+import { describe, expect, it } from 'vitest';
+import { nameFunction, requestFunction, responseFunction } from '../../../infra/edge.ts';
 import { SECURITY_HEADERS } from '../../../infra/headers.ts';
 import { createRelease } from '../../../infra/release.ts';
+import { cloudFrontLinks } from '../../../src/storage/cloudfront.ts';
 import { findUnsupported, LOOP, load } from './cloudfront.ts';
 
 const release = createRelease({
@@ -22,6 +23,7 @@ const ask = (uri: string, host = 'trackmelt.com') =>
 it('only uses what CloudFront says that its runtime has', () => {
   expect(findUnsupported(requestFunction(release))).toEqual([]);
   expect(findUnsupported(responseFunction())).toEqual([]);
+  expect(findUnsupported(nameFunction())).toEqual([]);
   const others = {
     'function handler({ request }) { return request; }': 'ObjectPattern',
     'function handler(event) { const { a } = event; return a; }': 'ObjectPattern',
@@ -85,6 +87,59 @@ it('answers everything else itself, so that S3 is never asked for it', () => {
 it('sends www to the address without it', () => {
   const { statusCode, headers } = ask('/icon.svg', 'www.trackmelt.com');
   expect([statusCode, headers.location?.value]).toEqual([301, 'https://trackmelt.com/icon.svg']);
+});
+
+describe('the name of a video', () => {
+  const nameFor = (value?: string) => {
+    const querystring = value === undefined ? {} : { 'response-content-disposition': { value } };
+    const event = { request: { querystring }, response: { headers: {} } };
+    return load(nameFunction())(event).headers['content-disposition']?.value;
+  };
+
+  it.each([
+    [true, 'attachment'],
+    [false, 'inline'],
+  ])('is the one in the signed link, with isSaved = %s', (isSaved, how) => {
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const linkTo = cloudFrontLinks({ url: 'https://x.example', keyPairId: 'K1', privateKey });
+    const filename = 'projectm-1a2b 3c4d.mp4';
+    const link = linkTo('videos/a.mp4', { filename, isSaved, expiresAt: Date.now() + 60_000 });
+    const encoded = /[?&]response-content-disposition=([^&]+)/.exec(link)?.[1] ?? '';
+    const wanted = `${how}; filename="${filename}"`;
+    // Nobody has seen yet which of the two the function gets.
+    expect(encoded).toContain('%');
+    expect([nameFor(encoded), nameFor(decodeURIComponent(encoded))]).toEqual([wanted, wanted]);
+  });
+
+  it('is left out if there is none, or it is anything else', () => {
+    expect(nameFor()).toBeUndefined();
+    for (const value of [
+      ...['', 'inline', 'attachment; filename=a.mp4', 'attachment; filename=""'],
+      ...['form-data; filename="a.mp4"', ' inline; filename="a.mp4"', 'INLINE; filename="a.mp4"'],
+      ...[
+        'inline; filename="a"; x="b"',
+        'inline; filename="a\\"b.mp4"',
+        'inline; filename="a.mp4";',
+      ],
+      ...[
+        'inline; filename="a\r\nset-cookie: b"',
+        'inline; filename="a\n"',
+        'inline; filename="\0"',
+      ],
+      ...['inline; filename="a\x7f"', 'inline; filename="ä.mp4"', 'inline; filename="a.mp4"\n'],
+    ]) {
+      expect([value, nameFor(value)]).toEqual([value, undefined]);
+      expect([value, nameFor(encodeURIComponent(value))]).toEqual([value, undefined]);
+    }
+    // Not even with an encoding that isn't one.
+    for (const value of ['%', '%E0%A4%A', '%FF', 'inline; filename="%ZZ"x']) {
+      expect([value, nameFor(value)]).toEqual([value, undefined]);
+    }
+  });
 });
 
 it('says how long a browser can keep a file', () => {

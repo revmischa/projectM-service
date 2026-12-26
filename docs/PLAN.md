@@ -162,7 +162,8 @@ Prices are from AWS on 2026-12-25, for us-west-2. Nothing of this has run yet. W
   on the way. Try that, also in Safari and Firefox.
   Also an alert when the day's total gets close. And before 4K is for sale, compare how much one customer can order in a
   day with what they can download before it is deleted.
-- **No caching for `/videos/*`**: use AWS's `CachingDisabled`, and an origin request policy that passes the query on. The
+- **No caching for `/videos/*`**: use AWS's `CachingDisabled`. The name of the file is in the link, and CloudFront keeps
+  `response-content-disposition` from S3, so a small function puts it into the answer. The
   policy for the page ignores the query, so someone who wants to save a video could get the cached answer for playing
   it. Few people watch the same video, S3 to CloudFront costs nothing, and a deleted video is gone at once.
 - **Downloads** go through CloudFront, never straight from S3, where a GB costs $0.09 after the first 100 GB a

@@ -185,16 +185,16 @@ rules. So the functions in `infra/edge/` set the headers and the caching.
 
 Only on `dev` for now. It is everything except the two functions that the service will run in.
 
-| What                          | How it is set up                                                                                                                           |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Database                      | A cluster of Aurora DSQL. That of `prod` can't be deleted                                                                                  |
-| Songs and videos of customers | A bucket for each stage. The service deletes what its database doesn't know, so with a common one, `dev` would delete the videos of `prod` |
-| `/videos/*`                   | Only shows videos, only from that bucket, and only with a link that the service signed. Nothing is cached                                  |
-| Uploads                       | Go straight to the bucket, with a link that is signed for one name and size. S3 only accepts them from the page of this stage              |
-| Queue                         | Keeps a message for an hour, since what it was about is in the database                                                                    |
-| Listener                      | A role that can receive and delete messages of this one queue. The service will hand it to the worker, for an hour each time               |
-| Alerts                        | A topic that sends emails. **AWS sends one with a link first, and nothing else arrives before somebody opens that**                        |
-| Watcher                       | Turns the service off before it costs too much, see [below](#the-limit-on-cost)                                                            |
+| What                          | How it is set up                                                                                                                                                                                     |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Database                      | A cluster of Aurora DSQL. That of `prod` can't be deleted                                                                                                                                            |
+| Songs and videos of customers | A bucket for each stage. The service deletes what its database doesn't know, so with a common one, `dev` would delete the videos of `prod`                                                           |
+| `/videos/*`                   | Only shows videos, only from that bucket, and only with a link that the service signed. Nothing is cached. The link has the name for saving a video, which `infra/edge/name.js` puts into the answer |
+| Uploads                       | Go straight to the bucket, with a link that is signed for one name and size. S3 only accepts them from the page of this stage                                                                        |
+| Queue                         | Keeps a message for an hour, since what it was about is in the database                                                                                                                              |
+| Listener                      | A role that can receive and delete messages of this one queue. The service will hand it to the worker, for an hour each time                                                                         |
+| Alerts                        | A topic that sends emails. **AWS sends one with a link first, and nothing else arrives before somebody opens that**                                                                                  |
+| Watcher                       | Turns the service off before it costs too much, see [below](#the-limit-on-cost)                                                                                                                      |
 
 The page may also send songs to that bucket: its content security policy names the address. Videos come from the site's own.
 

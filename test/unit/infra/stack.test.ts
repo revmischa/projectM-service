@@ -100,7 +100,8 @@ describe('dev', () => {
   it('has tags on all that can have them, so that its cost can be seen', () => {
     const without = Object.entries(dev.resources).filter(([, { Props }]) => !Props.tags);
     expect(without.map(([, { Type }]) => Type.replace('AWS.', '')).sort()).toEqual([
-      ...['CloudFront.Function', 'CloudFront.Function', 'CloudFront.KeyGroup'],
+      ...['CloudFront.Function', 'CloudFront.Function', 'CloudFront.Function'],
+      'CloudFront.KeyGroup',
       ...['CloudFront.OriginAccessControl', 'CloudFront.OriginAccessControl'],
       ...['CloudFront.PublicKey', 'IAM.Role'],
       ...['Lambda.Function', 'SNS.Subscription', 'Scheduler.Schedule'],
@@ -113,6 +114,10 @@ describe('dev', () => {
     const [videos] = orderedCacheBehaviors;
     expect(videos).toMatchObject({ pathPattern: '/videos/*', targetOriginId: 'customers' });
     expect(videos.trustedKeyGroups).toHaveLength(1);
+    // S3 gets nothing of the visitor's, and the function puts the name of the file into the answer.
+    expect(videos.originRequestPolicyId).toBeUndefined();
+    expect(videos.functionAssociations).toMatchObject([{ eventType: 'viewer-response' }]);
+    expect(propsOf(dev, 'VideoName').code).toContain('content-disposition');
     const { bucketName, policy, cors, publicAccessBlock } = propsOf(dev, 'Customers');
     expect(Object.values(publicAccessBlock)).toEqual([true, true, true, true]);
     expect(origins[1].domainName).toBe(`${bucketName}.s3.us-west-2.amazonaws.com`);

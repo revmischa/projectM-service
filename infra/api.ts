@@ -22,8 +22,6 @@ import {
 
 /** AWS's own rule that never caches. Few people watch the same video, and a deleted one is gone at once. */
 const NEVER_CACHE = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
-/** AWS's own rule that passes on the query, which has the name that a video is saved with. */
-const PASS_QUERY = 'b689b0a8-53d0-40ab-baf2-68738e2966ac';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** The service deletes files when their time is up. This is for those that it forgot. */
@@ -69,6 +67,8 @@ export const createCustomerOrigin = ({ stage, settings }: Place) =>
 export const videosBehavior = (
   groupId: AWS.CloudFront.KeyGroup['keyGroupId'],
   responseHeadersPolicyId: string,
+  /** `infra/edge/name.js` */
+  nameFunction: AWS.CloudFront.Function,
 ) => ({
   pathPattern: '/videos/*',
   targetOriginId: 'customers',
@@ -77,8 +77,11 @@ export const videosBehavior = (
   cachedMethods: ['GET' as const, 'HEAD' as const],
   compress: false,
   cachePolicyId: NEVER_CACHE,
-  originRequestPolicyId: PASS_QUERY,
+  // No policy for what goes on to S3, so that is nothing of the visitor's: no cookies, and not the query either.
   responseHeadersPolicyId,
+  functionAssociations: [
+    { eventType: 'viewer-response' as const, functionArn: nameFunction.functionArn },
+  ],
   trustedKeyGroups: [groupId],
 });
 
