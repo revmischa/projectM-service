@@ -6,8 +6,10 @@ import {
   SECRETS,
   SECRETS_OF,
   secretName,
+  secretsPath,
 } from '../../../infra/secrets.ts';
 import { loadConfig } from '../../../src/config.ts';
+import { withSecrets } from '../../../src/secrets.ts';
 
 const storeOf = (values = new Map<string, string>()) => ({
   values,
@@ -48,6 +50,16 @@ it('makes them as the service wants them', async () => {
   expect(publicKey).toBe(pem);
   // More would cost something.
   for (const value of store.values.values()) expect(value.length).toBeLessThan(4096);
+});
+
+it.each(['public', 'back'] as const)('are the ones that the %s half asks for', async (role) => {
+  const asked: string[] = [];
+  await withSecrets({ ROLE: role, SECRETS_PATH: secretsPath('dev') }, async (name) => {
+    asked.push(name);
+    return 'x';
+  });
+  const allowed = SECRETS_OF[role].map((secret) => secretName('dev', secret));
+  expect(asked.sort()).toEqual(allowed.sort());
 });
 
 it('makes nothing for a preview', async () => {

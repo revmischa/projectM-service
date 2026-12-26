@@ -1,7 +1,7 @@
 # Hosting the page
 
 `infra/` puts the page, its loops and the samples on trackmelt.com, without the API. `dev` also has
-[what the API needs](#what-the-api-needs), and `prod` gets it once `hasApi` is set for it in `infra/stage.ts`. The page gets `data-soon` on its
+[the API](#the-api), and `prod` gets it once `hasApi` is set for it in `infra/stage.ts`. The page gets `data-soon` on its
 `<html>`, and says that it opens soon. [Alchemy](https://alchemy.run) sets it up in AWS. The [plan](PLAN.md) has what
 comes after.
 
@@ -54,7 +54,7 @@ deleted: Alchemy refuses any plan that would delete or replace a part of it.
 
 The songs of the samples are large, so both stages read the page, the presets, the loops and the samples from one bucket, and
 each file is stored and sent once. It belongs to `prod`. Songs and videos of customers are never in it. They have
-[a bucket for each stage](#what-the-api-needs).
+[a bucket for each stage](#the-api).
 
 Folders are named by a hash of their files, so releases of both can be in it side by side.
 
@@ -66,6 +66,10 @@ Folders are named by a hash of their files, so releases of both can be in it sid
 - **With two accounts**, set `SITE_DEV_ACCOUNT_ID` for `prod` and `SITE_PROD_ACCOUNT_ID` for `dev`. The policy of the bucket
   then lets the other account read, and add files under names that aren't taken. S3 refuses it everything else, except to
   change its own notes. In one account the policy only has CloudFront, and what `dev` may do is up to these commands.
+
+**Once `dev` has a release with all visuals, deploy `prod` only from code that knows those**, which is any that has `hasAllPresets` in
+`infra/release.ts`. Older code can't read what `dev` shows, and only finds out at the clean-up, when the new release is live already. Newer
+code looks first, and stops before it changes anything.
 
 Don't deploy both at the same moment. If `prod` cleans up just as `dev` begins to send, the check of `dev` can find files
 missing. Deploy `dev` again then.
@@ -101,18 +105,24 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
 
 1. Set the variables above. The hosted zone of the domain has to be in the same account. An account on AWS's Free Tier can't
    have the free plan.
-2. `pnpm site preview prod`, then `pnpm site deploy prod`. The certificate and CloudFront take some minutes. The files are
+2. Before the first deploy of a stage with `hasApi` in `infra/stage.ts`, make Alchemy's bucket for code. There is one for the whole
+   account, so this is only needed once. Without it, the deploy stops before it makes anything.
+
+   ```sh
+   pnpm exec alchemy provider aws bootstrap --aws-profile "$AWS_PROFILE" --region "$SITE_AWS_REGION"
+   ```
+3. `pnpm site preview prod`, then `pnpm site deploy prod`. The certificate and CloudFront take some minutes. The files are
    there before the site is.
    Don't open the domain before that. A computer that looks it up too early remembers for about 15 minutes that it has no
    address, and the check at the end of the deploy then fails.
-3. Put the site on CloudFront's free plan, with the addresses that the deploy printed and the hosted zone. An account can
+4. Put the site on CloudFront's free plan, with the addresses that the deploy printed and the hosted zone. An account can
    have three free plans.
 
    ```sh
    aws pricing-plan-manager create-subscription --region us-east-1 --plan-family CloudFront --plan-tier FREE \
      --resource-arns "$DISTRIBUTION" "$FIREWALL" "arn:aws:route53:::hostedzone/$ZONE"
    ```
-4. Switch on the tags, see [Spending](#spending).
+5. Switch on the tags, see [Spending](#spending).
 
 ## Costs
 
@@ -184,20 +194,23 @@ our functions and the spending by part. Who asked for what is not recorded: acce
 Cache and header policies of our own, access logs, a store for the functions, and more than 5 behaviors or 5 firewall
 rules. So the functions in `infra/edge/` set the headers and the caching.
 
-## What the API needs
+## The API
 
-Only on `dev` for now. It is everything except the two functions that the service will run in.
+Only on `dev` for now. The service runs twice, with the same code: one function for visitors, and one for the worker, payments and
+the watcher. So a rush on the first doesn't stop videos in the making.
 
-| What                          | How it is set up                                                                                                                                                                                     |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Database                      | A cluster of Aurora DSQL. That of `prod` can't be deleted                                                                                                                                            |
-| Songs and videos of customers | A bucket for each stage. The service deletes what its database doesn't know, so with a common one, `dev` would delete the videos of `prod`                                                           |
-| `/videos/*`                   | Only shows videos, only from that bucket, and only with a link that the service signed. Nothing is cached. The link has the name for saving a video, which `infra/edge/name.js` puts into the answer |
-| Uploads                       | Go straight to the bucket, with a link that is signed for one name and size. S3 only accepts them from the page of this stage                                                                        |
-| Queue                         | Keeps a message for an hour, since what it was about is in the database                                                                                                                              |
-| Listener                      | A role that can receive and delete messages of this one queue. The service will hand it to the worker, for an hour each time                                                                         |
-| Alerts                        | A topic that sends emails. **AWS sends one with a link first, and nothing else arrives before somebody opens that**                                                                                  |
-| Watcher                       | Turns the service off before it costs too much, see [below](#the-limit-on-cost)                                                                                                                      |
+| What                          | How it is set up                                                                                                                                                                                                                         |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Functions                     | Two Lambda Web Functions, each with two copies at most and a [role of its own](#rights-of-the-two-functions). Only CloudFront can call them                                                                                              |
+| `/v1/back/*`                  | Goes to the back, and `/v1/*` and `/mcp` go to the one for visitors. With `/videos/*` and the default, those are the five rules that the plan has. Nothing is cached                                                                     |
+| Database                      | A cluster of Aurora DSQL. That of `prod` can't be deleted                                                                                                                                                                                |
+| Songs and videos of customers | A bucket for each stage. The service deletes what its database doesn't know, so with a common one, `dev` would delete the videos of `prod`                                                                                               |
+| `/videos/*`                   | Only shows videos, only from that bucket, and only with a link that the service signed. Nothing is cached. The link also has the name for saving a video. CloudFront keeps that from S3, so `infra/edge/name.js` puts it into the answer |
+| Uploads                       | Go straight to the bucket, with a link that is signed for one name and size. S3 only accepts them from the page of this stage                                                                                                            |
+| Queue                         | Keeps a message for an hour, since what it was about is in the database                                                                                                                                                                  |
+| Listener                      | A role that can receive and delete messages of this one queue. Only the back can take it, and hands it to the worker for an hour each time                                                                                               |
+| Alerts                        | A topic that sends emails. **AWS sends one with a link first, and nothing else arrives before somebody opens that**                                                                                                                      |
+| Watcher                       | Turns the service off before it costs too much, see [below](#the-limit-on-cost)                                                                                                                                                          |
 
 The page may also send songs to that bucket: its content security policy names the address. Videos come from the site's own.
 
@@ -206,14 +219,42 @@ With a domain, the firewall blocks an address after 900 requests in a minute to 
 itself. `dev` has no firewall. One would be $5 a month and $1 for the rule, by the hour, and $0.60 per million requests, so
 trying the rule there for an afternoon costs cents.
 
-A deploy prints what the service gets as its settings, under `api`:
+`infra/functions.ts` has the settings of the service, and the limits for everyone together. `PROXIES` isn't set yet. Until it is,
+the service takes everyone for the same address, so all the limits per address are for all visitors together. That is fine for
+trying it out, and too little for a second person. By AWS's docs it has to be 2: CloudFront adds the visitor to
+`X-Forwarded-For`, and Lambda adds CloudFront. A real request on `dev` has to show that first.
 
-| Setting of the service                                                   | Where it comes from                                      |
-| ------------------------------------------------------------------------ | -------------------------------------------------------- |
-| `DATABASE_URL`                                                           | `postgres://<role>@<database>/postgres`                  |
-| `S3_BUCKET`, `QUEUE_URL`, `QUEUE_LISTENER_ROLE`                          | `bucket`, `queue`, `listenerRole`                        |
-| `DOWNLOADS_URL`, `DOWNLOADS_KEY_ID`                                      | The address of the site, and `downloadsKey`              |
-| `LINK_SECRET`, `WORKER_TOKEN`, `OPERATOR_TOKEN`, `DOWNLOADS_PRIVATE_KEY` | [The Parameter Store](#secrets), when the service starts |
+### A deploy
+
+`pnpm site deploy` does this, one after the other. It stops at the first that fails, and can be repeated.
+
+1. Makes the [secrets](#secrets) that are missing.
+2. Puts the service into `dist/api`, as it is in this checkout, with its packages and the list of presets from `DATA_DIR`.
+3. The first time only: makes the database, the roles and everything else, but sends nobody to the functions.
+4. Gives each function a login of its own to the database, linked to its role.
+5. `pnpm tables` updates the tables and gives both logins their rights. This and the step before are the only ones that sign in as `admin`.
+6. The back, and then the function for visitors. Each deploy makes a new version of both, also with the same commit. One that is
+   turned off stays off.
+7. Asks both through the site, and directly, which has to fail, for five minutes at most. If an answer is still wrong, the deploy
+   fails, and the last version that passed gets all visitors again. It first gives itself its rights to the tables, with its own
+   `pnpm tables` from the package that Lambda has. As long as none has ever passed, both functions are turned off instead, and the next
+   deploy turns them on to try again.
+
+`/trackmelt/<stage>/passed` in the Parameter Store has the versions that passed last.
+
+**If a function is off during a deploy, deploy again once it is on.** Nobody could check its new version, and the watcher turns it on at
+midnight in UTC all the same. The deploy says so when that happens.
+
+**A change to the tables may only add something.** The version before keeps running on the new tables until step 6, and again after a
+step 7 that failed. What is no longer used goes one release later. The same goes for the rights that `pnpm tables` takes away.
+
+In step 7, the watcher's token has to arrive in `Authorization`. AWS's docs differ on that: the policy that is used here passes
+on [every header but `Host`](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html), while the page about
+[Web Functions](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda-web.html) asks for a cache policy, and the free
+plan has none of ours. If it doesn't arrive, a function at CloudFront has to copy it to another name.
+
+`pnpm site rollback` goes back to the page before, but takes the service from this checkout. To go back with the service, check out its
+commit and deploy that. The order is the same, and `pnpm tables` of an older version leaves newer tables as they are.
 
 ### Secrets
 
@@ -242,7 +283,7 @@ aws ssm get-parameter --with-decryption --name /trackmelt/dev/secrets/WORKER_TOK
 
 `infra/watcher/` is a small function that runs every five minutes. It asks CloudWatch what the two functions of the service have
 used since midnight in UTC, and multiplies that with [Lambda's prices](https://aws.amazon.com/lambda/pricing/). It goes by the names `trackmelt-<stage>-public` and
-`trackmelt-<stage>-back`, and does nothing as long as there are none.
+`trackmelt-<stage>-back`. If it can't find one of them, it has nothing to limit, so that sets off the alarm.
 
 | When                                | Visitors, $1 a day                                 | Videos and payments, $3 a day |
 | ----------------------------------- | -------------------------------------------------- | ----------------------------- |
@@ -254,8 +295,10 @@ used since midnight in UTC, and multiplies that with [Lambda's prices](https://a
   before everything else.
 - **The numbers are some minutes old**, so a day can cost more than the limit.
 - **Memory counts at its peak** of the day. AWS bills what is used at each moment, so the bill is a bit lower.
-- **After a deploy** that turned a function on, the next run turns it off again. When the functions are added here, a deploy has to
-  leave a `rateLimit` of 0 as it is. Without one in the settings, Alchemy removes it.
+- **A deploy** leaves a function off that is turned off. If one is turned on by hand on a day that is used up, the next run turns it
+  off again.
+- **Don't deploy around midnight in UTC** on a day when one is off. If the watcher turns it on in the middle of the deploy, that turns it
+  off again, and it stays off like one that was turned off by hand.
 - **By hand**: a function that you turn off stays off, until you turn it on.
 - **Its notes** are in the parameter `/trackmelt/<stage>/watcher`, which a deploy never touches.
 - **Once an hour** it also asks the service to clean up, and sends an email if that hasn't worked for three hours.
@@ -273,17 +316,21 @@ Each sends an email when it starts and when it is over. Ten alarms are free in a
 
 ### What it costs
 
-| A month                                                         | About                                   |
-| --------------------------------------------------------------- | --------------------------------------- |
-| DSQL, the first 100,000 units and 1 GB of all accounts together | $0.00, then $8 a million and $0.33 a GB |
-| SQS, with one worker                                            | $0.00, about 130,000 of a million free  |
-| The watcher, its schedule, its emails and four alarms           | $0.00, within what is free              |
-| Parameters, key for links, roles                                | $0.00                                   |
-| Videos and songs                                                | $0.023 per GB                           |
+| A month                                                           | About                                                        |
+| ----------------------------------------------------------------- | ------------------------------------------------------------ |
+| DSQL, the first 100,000 units and 1 GB of all accounts together   | $0.00, then $8 a million and $0.33 a GB                      |
+| SQS, with one worker                                              | $0.00, about 130,000 of a million free                       |
+| The watcher, its schedule, its emails and four alarms             | $0.00, within what is free                                   |
+| Two functions, without visitors                                   | $0.00 if they sleep, up to $11.60 if AWS keeps all copies up |
+| The code of the functions, 33 MB for each commit that is deployed | less than $0.01                                              |
+| Logs of the functions, kept for 30 days                           | cents                                                        |
+| Parameters, key for links, roles                                  | $0.00                                                        |
+| Videos and songs                                                  | $0.023 per GB                                                |
 
 ## Rights of the two functions
 
-They come with the functions, and each gets only its own. The bucket is the one for customers.
+Neither has more than this, besides writing its log. The bucket is the one for customers. Both may only read their own secrets, and
+the key that decrypts those is AWS's own, which works for whoever may read the parameter and for nothing else.
 
 | What                                | Visitors                         | Videos and payments                         |
 | ----------------------------------- | -------------------------------- | ------------------------------------------- |
@@ -297,12 +344,7 @@ They come with the functions, and each gets only its own. The bucket is the one 
 
 The service notes in `database-name` whose files these are. No rule deletes it, and CloudFront can't read it.
 
-## Where the API will go
-
-| Part                                                                                  | Where                                                           | A month            |
-| ------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------ |
-| Behaviors `/v1/*` and `/mcp` to the public Web Function, `/v1/back/*` to a second one | `orderedCacheBehaviors` and a second origin in `infra/stack.ts` | $0 to $11.60, idle |
-| Logs, kept for 30 days                                                                | `AWS.Logs.LogGroup`, with the tags above                        | cents              |
+## What the functions can cost
 
 An environment with 2 vCPUs and 2 GB that is busy all day costs $5.42 **a day**, from
 [Lambda's prices](https://aws.amazon.com/lambda/pricing/): $0.0000276944 per vCPU-second and $0.0000036667 per GB-second. The
@@ -312,15 +354,10 @@ That is a maximum, and not how many always run. Without any traffic, each enviro
 month. If AWS keeps two up for each of the two functions, that is $11.60. It is next to nothing if they can sleep. This has
 to be measured on `dev`, see the [plan](PLAN.md#hosting) for what follows from it.
 
-**Conditions before the API goes live:**
+**Before `prod` gets the API:**
 
-- the lowest `rateLimit`, which is 100 a second, and the lowest `maxEnvironments`, which is 2, from its first deploy on,
-- the [rights below](#rights-of-the-two-functions), and none to the shared bucket,
-- a login to the database for visitors that can read and write rows, and can't change tables. A deploy then goes in this order:
-  the back function, which updates the tables, the rights to new ones, and the function for visitors,
-- and [the shut-off](#the-limit-on-cost) has really turned a function off once, on `dev`.
+- [the shut-off](#the-limit-on-cost) has really turned a function off once, on `dev`,
+- `PROXIES` is set, from what a real request brings along,
+- and both have started in less than the 10 seconds that Lambda gives them, which takes one or two on a desktop.
 
-The page, loops and samples keep coming from S3 in that step, so they stay up while the function is off.
-
-CloudFront passes on `Authorization` only if the cache policy has it, and the free plan has no policy of ours, so a function
-has to copy that header under another name.
+The page, loops and samples come from S3, so they stay up while the functions are off.

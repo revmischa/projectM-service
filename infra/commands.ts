@@ -50,8 +50,8 @@ export interface Site {
   files(): Promise<Files | null>;
   /** Whether Alchemy knows of this stage, here. Without that it would make everything anew. */
   hasState(): Promise<boolean>;
-  /** Without a release, only makes the bucket for the files. */
-  deploy(release: Release | null): Promise<void>;
+  /** Without a release, only makes the bucket for the files. Returns what there is left to do. */
+  deploy(release: Release | null): Promise<string[]>;
   /** Waits until the release shows up, and returns everything that is wrong with it. */
   inspect(release: Release): Promise<{ url: string; problems: string[] }>;
   report(): Promise<string>;
@@ -75,7 +75,9 @@ async function needFiles(site: Site): Promise<Files> {
 async function readRelease(files: Files, stage: Stage, id: string): Promise<Release> {
   const text = await files.read(notesOf(stage).release(id));
   if (!text) throw new Error(`The bucket has no release ${id} of ${stage}`);
-  return releaseSchema.parse(JSON.parse(text));
+  const { data } = releaseSchema.safeParse(JSON.parse(text));
+  if (data) return data;
+  throw new Error(`This code is too old for release ${id} of ${stage}. Deploy from newer code`);
 }
 
 const readIds = async (files: Files, key: string) =>
@@ -158,7 +160,7 @@ async function show(
   const notes = notesOf(site.stage);
   await noteTried(files, site.stage, release);
   await files.write(notes.live, JSON.stringify(release.id));
-  await site.deploy(release);
+  for (const text of await site.deploy(release)) log(text);
   await inspect(site, release, log);
   await files.write(notes.history, JSON.stringify(withRelease(history, release.id)));
   await files.write(notes.tried, '[]');
@@ -204,6 +206,8 @@ async function deploy(site: Site, { build, log, allowFewer }: Options) {
     throw new Error(`${site.stage} is up, but its state is not here. A deploy would make another`);
   }
   if (!files && !site.ownsFiles) throw new Error('Deploy prod first, which has the files');
+  // The clean-up needs this in the end. Then it would be too late to stop.
+  if (files && site.ownsFiles) await neededByOther(files, site.stage);
   // The files go first, so the site never shows up without them.
   if (!files) await site.deploy(null);
   files ??= await needFiles(site);

@@ -15,12 +15,13 @@ export interface Output {
 /** Runs a program. What it says is shown, or returned with `quiet`. */
 export function run(
   [command = '', ...args]: string[],
-  options: { env?: NodeJS.ProcessEnv; quiet?: boolean; input?: string } = {},
+  options: { env?: NodeJS.ProcessEnv; quiet?: boolean; input?: string; cwd?: string } = {},
 ): Promise<Output> {
   const output = options.quiet ? 'pipe' : 'inherit';
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       env: options.env ?? process.env,
+      ...(options.cwd ? { cwd: options.cwd } : {}),
       stdio: ['pipe', output, output],
     });
     const texts = { stdout: '', stderr: '' };

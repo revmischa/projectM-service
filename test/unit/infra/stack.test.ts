@@ -4,10 +4,13 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { evalStack } from 'alchemy/EvalStack';
+import * as Output from 'alchemy/Output';
 import * as Effect from 'effect/Effect';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { firewallRules } from '../../../infra/firewall.ts';
-import type { Stage } from '../../../infra/stage.ts';
+import { SECRETS, type Secret } from '../../../infra/secrets.ts';
+import type { Service } from '../../../infra/service.ts';
+import { functionNames, type Stage } from '../../../infra/stage.ts';
 import { smallSite } from './cloudfront.ts';
 
 const ACCOUNT = '111122223333';
@@ -31,9 +34,17 @@ interface Statement {
   Resource: string[];
 }
 
+const SERVICE = {
+  downloadsKey: DOWNLOADS_KEY,
+  commit: 'abc',
+  address: 'x.example',
+  deploy: '1',
+  off: [],
+};
+
 let dir = '';
 /** What a stage is made of, without asking AWS. */
-async function stackOf(stage: Stage): Promise<Stack> {
+async function stackOf(stage: Stage, service: Partial<Service> = {}): Promise<Stack> {
   vi.resetModules();
   const env = {
     ALCHEMY_STAGE: stage,
@@ -43,7 +54,8 @@ async function stackOf(stage: Stage): Promise<Stack> {
     SITE_AWS_REGION: 'us-west-2',
     SITE_ALERT_EMAIL: 'alerts@example.com',
     // As in a deploy: `prod` gets none.
-    SITE_DOWNLOADS_KEY: stage === 'dev' ? DOWNLOADS_KEY : undefined,
+    SITE_SERVICE:
+      stage === 'dev' ? JSON.stringify({ ...SERVICE, isOpen: true, ...service }) : undefined,
   };
   for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
   const { default: stack } = await import('../../../infra/stack.ts');
@@ -52,11 +64,17 @@ async function stackOf(stage: Stage): Promise<Stack> {
 }
 
 let dev: Stack;
+/** As at first, while the database has no tables. */
+let closed: Stack;
+/** The same commit once more, while one function is off. */
+let again: Stack;
 let prod: Stack;
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), 'stack-'));
   await writeFile(join(dir, 'release.json'), JSON.stringify(smallSite().release));
   dev = await stackOf('dev');
+  closed = await stackOf('dev', { isOpen: false, off: ['public'] });
+  again = await stackOf('dev', { deploy: '2', off: ['public'] });
   prod = await stackOf('prod');
   // Loading all of Alchemy takes seconds, and far more on a busy machine.
 }, 120_000);
@@ -100,11 +118,12 @@ describe('dev', () => {
   it('has tags on all that can have them, so that its cost can be seen', () => {
     const without = Object.entries(dev.resources).filter(([, { Props }]) => !Props.tags);
     expect(without.map(([, { Type }]) => Type.replace('AWS.', '')).sort()).toEqual([
-      ...['CloudFront.Function', 'CloudFront.Function', 'CloudFront.Function'],
+      ...Array(3).fill('CloudFront.Function'),
       'CloudFront.KeyGroup',
-      ...['CloudFront.OriginAccessControl', 'CloudFront.OriginAccessControl'],
-      ...['CloudFront.PublicKey', 'IAM.Role'],
-      ...['Lambda.Function', 'SNS.Subscription', 'Scheduler.Schedule'],
+      ...Array(4).fill('CloudFront.OriginAccessControl'),
+      ...['CloudFront.PublicKey', 'IAM.Role', 'Lambda.Function'],
+      ...['Lambda.WebFunctionPermission', 'Lambda.WebFunctionPermission'],
+      ...['SNS.Subscription', 'Scheduler.Schedule'],
     ]);
   });
 
@@ -129,8 +148,7 @@ describe('dev', () => {
 
   it('shows videos of its own bucket, and only with a signed link', () => {
     const { orderedCacheBehaviors, origins } = propsOf(dev, 'Site');
-    expect(orderedCacheBehaviors).toHaveLength(1);
-    const [videos] = orderedCacheBehaviors;
+    const videos = orderedCacheBehaviors.at(-1);
     expect(videos).toMatchObject({ pathPattern: '/videos/*', targetOriginId: 'customers' });
     expect(videos.trustedKeyGroups).toHaveLength(1);
     // S3 gets nothing of the visitor's, and the function puts the name of the file into the answer.
@@ -191,6 +209,157 @@ describe('dev', () => {
   });
 });
 
+describe('the two functions', () => {
+  const rightsOf = (id: string) =>
+    (dev.bindings[id] ?? []).flatMap(({ data }) => data.policyStatements);
+  /** Each right with what it is for, without the ones on things that only AWS can name. */
+  const listOf = (id: string) =>
+    rightsOf(id)
+      .flatMap(({ Action, Resource }) =>
+        Action.flatMap((action) =>
+          Resource.map((on) =>
+            typeof on === 'string' ? `${action} ${on.split(':').at(-1)}` : action,
+          ),
+        ),
+      )
+      .sort();
+  const bucket = `trackmelt-customers-dev-${ACCOUNT}-us-west-2`;
+  const secrets = 'parameter/trackmelt/dev/secrets';
+
+  it('of visitors can do no more than it has to', () => {
+    expect(listOf('Public')).toEqual([
+      'dsql:DbConnect',
+      `s3:DeleteObject ${bucket}/uploads/*`,
+      `s3:DeleteObject ${bucket}/videos/*`,
+      `s3:GetObject ${bucket}/uploads/*`,
+      `s3:GetObject ${bucket}/videos/*`,
+      `s3:ListBucket ${bucket}`,
+      `s3:PutObject ${bucket}/uploads/*`,
+      'sqs:SendMessage trackmelt-dev-work',
+      `ssm:GetParameter ${secrets}/DOWNLOADS_PRIVATE_KEY`,
+      `ssm:GetParameter ${secrets}/LINK_SECRET`,
+    ]);
+  });
+
+  it('of videos and payments can also save those, and let the worker listen', () => {
+    expect(listOf('Back')).toEqual([
+      'dsql:DbConnect',
+      `s3:DeleteObject ${bucket}/uploads/*`,
+      `s3:DeleteObject ${bucket}/videos/*`,
+      `s3:GetObject ${bucket}/database-name`,
+      `s3:GetObject ${bucket}/uploads/*`,
+      `s3:GetObject ${bucket}/videos/*`,
+      `s3:ListBucket ${bucket}`,
+      `s3:PutObject ${bucket}/database-name`,
+      `s3:PutObject ${bucket}/uploads/*`,
+      `s3:PutObject ${bucket}/videos/*`,
+      'sqs:SendMessage trackmelt-dev-work',
+      `ssm:GetParameter ${secrets}/DOWNLOADS_PRIVATE_KEY`,
+      `ssm:GetParameter ${secrets}/LINK_SECRET`,
+      `ssm:GetParameter ${secrets}/OPERATOR_TOKEN`,
+      `ssm:GetParameter ${secrets}/WORKER_TOKEN`,
+      'sts:AssumeRole role/trackmelt-dev-listener',
+    ]);
+  });
+
+  it('never sign in to the database as someone who can change its tables', () => {
+    const everything = JSON.stringify([dev.resources, dev.bindings]);
+    expect(everything).toContain('dsql:DbConnect');
+    expect(everything).not.toContain('DbConnectAdmin');
+    expect(everything).not.toMatch(/postgres:\/\/(?!visitors@|back@)/);
+    expect(everything).not.toMatch(/"(dsql|s3|sqs|ssm|sts|lambda|kms):\*"/);
+  });
+
+  it('only let CloudFront in, and cost no more than two environments', () => {
+    for (const [id, role] of [
+      ['Public', 'public'],
+      ['Back', 'back'],
+    ] as const) {
+      expect(propsOf(dev, id)).toMatchObject({
+        functionName: functionNames('dev')[role],
+        ...{ authType: 'IamAuth', maxEnvironments: 2, rateLimit: 100 },
+      });
+      expect(propsOf(dev, id).env).toMatchObject({
+        MAX_QUALITY: '1080p',
+        ROLE: role,
+        SECRETS_PATH: `/${secrets.slice(10)}`,
+      });
+    }
+    const grants = Object.values(dev.resources).filter(({ Type }) => Type.endsWith('Permission'));
+    expect(grants.map(({ Props }) => Props.principal)).toEqual(
+      Array(2).fill('cloudfront.amazonaws.com'),
+    );
+  });
+
+  it('have no secret in their settings', () => {
+    for (const id of ['Public', 'Back']) {
+      const names = Object.keys(propsOf(dev, id).env);
+      expect(names.filter((name) => SECRETS.includes(name as Secret))).toEqual([]);
+      // Until somebody has seen what a real request brings along.
+      expect(names).not.toContain('PROXIES');
+    }
+  });
+
+  it('stay turned off if they were', () => {
+    expect(propsOf(closed, 'Public').rateLimit).toBe(0);
+    expect(propsOf(closed, 'Back').rateLimit).toBe(100);
+  });
+
+  it('are new with each deploy, also with the same commit, and one that is off stays off', () => {
+    for (const id of ['Public', 'Back']) {
+      const [first, second] = [propsOf(dev, id).env, propsOf(again, id).env];
+      expect(second.COMMIT).toBe(first.COMMIT);
+      expect(second.DEPLOY).not.toBe(first.DEPLOY);
+    }
+    expect([propsOf(again, 'Public').rateLimit, propsOf(again, 'Back').rateLimit]).toEqual([
+      0, 100,
+    ]);
+  });
+
+  it('come one after the other', () => {
+    // An output of the back, which Alchemy has to wait for.
+    expect(typeof propsOf(dev, 'Back').description).toBe('undefined');
+    expect(Output.isOutput(propsOf(dev, 'Public').description)).toBe(true);
+  });
+
+  it('are the only ones who the worker gets its login from', () => {
+    const [trust] = propsOf(dev, 'Listener').assumeRolePolicyDocument.Statement;
+    expect(Output.isOutput(trust.Principal.AWS)).toBe(true);
+    expect(trust.Condition).toBeUndefined();
+  });
+});
+
+describe('the rules of CloudFront', () => {
+  type Rule = Record<string, unknown>;
+  const rulesOf = (stack: Stack): Rule[] => propsOf(stack, 'Site').orderedCacheBehaviors;
+
+  it('are five with the default, which is all that the plan has', () => {
+    expect(rulesOf(dev).map((rule) => [rule.pathPattern, rule.targetOriginId])).toEqual([
+      ['/v1/back/*', 'back'],
+      ['/v1/*', 'public'],
+      ['/mcp', 'public'],
+      ['/videos/*', 'customers'],
+    ]);
+  });
+
+  it('keep nothing of what the functions answer, and pass everything on but the host', () => {
+    for (const rule of rulesOf(dev).slice(0, 3)) {
+      expect(rule).toMatchObject({
+        cachePolicyId: '4135ea2d-6df8-44a3-9df3-4b5a84be39ad',
+        originRequestPolicyId: 'b689b0a8-53d0-40ab-baf2-68738e2966ac',
+      });
+      expect(rule.allowedMethods).toContain('POST');
+    }
+  });
+
+  it('send nobody to the functions before the database is ready', () => {
+    expect(rulesOf(closed).map(({ pathPattern }) => pathPattern)).toEqual(['/videos/*']);
+    const { origins } = propsOf(closed, 'Site');
+    expect(origins.map(({ id }: { id: string }) => id)).toEqual(['files', 'customers']);
+    expect(Object.keys(closed.resources)).toEqual(expect.arrayContaining(['Public', 'Back']));
+  });
+});
+
 it('limits the requests of an address, but never those of the worker', () => {
   const [rule, ...others] = JSON.parse(
     JSON.stringify(firewallRules, (key, value) =>
@@ -234,12 +403,20 @@ describe('the watcher', () => {
     expect(propsOf(dev, 'Watcher').build.install.toSorted()).toEqual(used.sort());
   });
 
+  it('expects both functions once visitors get to them', () => {
+    expect(propsOf(dev, 'Watcher').env.HAS_FUNCTIONS).toBe('true');
+    expect(propsOf(closed, 'Watcher').env.HAS_FUNCTIONS).toBe('false');
+    const { PUBLIC_FUNCTION, BACK_FUNCTION } = propsOf(dev, 'Watcher').env;
+    expect(propsOf(dev, 'Public').functionName).toBe(PUBLIC_FUNCTION);
+    expect(propsOf(dev, 'Back').functionName).toBe(BACK_FUNCTION);
+  });
+
   it('only knows the name of the token, which it asks for when it needs it', () => {
     const { env } = propsOf(dev, 'Watcher');
     expect(env.TOKEN_PARAMETER).toBe('/trackmelt/dev/secrets/OPERATOR_TOKEN');
     expect(Object.keys(env).sort()).toEqual([
-      ...['ALERTS_TOPIC', 'BACK_FUNCTION', 'PUBLIC_FUNCTION', 'SITE_URL', 'STAGE'],
-      ...['STATE_PARAMETER', 'TOKEN_PARAMETER'],
+      ...['ALERTS_TOPIC', 'BACK_FUNCTION', 'HAS_FUNCTIONS', 'PUBLIC_FUNCTION', 'SITE_URL'],
+      ...['STAGE', 'STATE_PARAMETER', 'TOKEN_PARAMETER'],
     ]);
   });
 });

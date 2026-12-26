@@ -20,7 +20,10 @@ export const SECRETS_OF: Record<Role, readonly Secret[]> = {
  * Where they are in the Parameter Store of AWS, encrypted. Alchemy only gets to know these names, so they are
  * neither in what it prints nor in what it notes about a stage.
  */
-export const secretName = (stage: Stage, secret: Secret) => `/${APP}/${stage}/secrets/${secret}`;
+export const secretsPath = (stage: Stage) => `/${APP}/${stage}/secrets`;
+export const secretName = (stage: Stage, secret: Secret) => `${secretsPath(stage)}/${secret}`;
+/** The versions of the functions that passed the checks after a deploy. None before the first did. */
+export const passedName = (stage: Stage) => `/${APP}/${stage}/passed`;
 /** What the watcher has to know at its next run. It makes this itself, so a deploy never resets it. */
 export const watcherStateName = (stage: Stage) => `/${APP}/${stage}/watcher`;
 

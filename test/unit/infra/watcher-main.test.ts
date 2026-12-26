@@ -30,6 +30,7 @@ beforeEach(() => {
     TOKEN_PARAMETER: '/token',
     ALERTS_TOPIC: 'arn:aws:sns:us-west-2:111122223333:alerts',
     SITE_URL: 'https://site.example',
+    HAS_FUNCTIONS: 'false',
   };
   for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
   vi.useFakeTimers({ now: new Date('2026-12-25T10:00:00Z'), toFake: ['Date'] });
@@ -62,6 +63,17 @@ it('does nothing where there is nothing yet', async () => {
   await run();
   const names = new Set(asked.map(({ name }) => name));
   expect([...names].sort()).toEqual(['GetParameterCommand', 'GetWebFunctionEndpointCommand']);
+});
+
+it('fails where there have to be functions', async () => {
+  vi.stubEnv('HAS_FUNCTIONS', 'true');
+  answers = {
+    // What AWS says for a function that isn't there, and for one without this endpoint.
+    GetWebFunctionEndpoint: () => {
+      throw new ResourceNotFoundException(missing);
+    },
+  };
+  await expect(run()).rejects.toThrow('There is no function for public');
 });
 
 it('adds up the day in UTC, and turns off the function that cost too much', async () => {
