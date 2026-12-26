@@ -818,7 +818,7 @@ it('saves the video for YouTube, and has a title and a description for it', asyn
   expect(await card.getByLabel('Title', { exact: true }).inputValue()).toBe('my bsong/b');
   const description = await card.getByLabel('Description', { exact: true }).inputValue();
   for (const name of await shown(0)) expect(description).toContain(name);
-  expect(description).toContain(`projectM on ${url}`);
+  expect(description).toContain(`projectM on ${url} (${await card.getAttribute('id')})`);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await button('Copy the title').click();
   await card.getByText('Copied').waitFor();

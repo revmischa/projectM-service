@@ -1292,12 +1292,12 @@ export class Store {
   }
 
   /** Returns false if it isn't waiting anymore. */
-  async cancelRender(render: Render, now: number): Promise<boolean> {
+  async cancelRender(render: Render, now: number, message = 'You canceled this'): Promise<boolean> {
     return this.transaction(async () => {
       const canceled = await this.#run(
         `UPDATE renders SET status = 'failed', error = ?, finished_at = ?
          WHERE id = ? AND status = 'queued'`,
-        ...[JSON.stringify({ code: 'canceled', message: 'You canceled this' }), now, render.id],
+        ...[JSON.stringify({ code: 'canceled', message }), now, render.id],
       );
       if (canceled === 0) return false;
       await this.#refundRender(render.id, now);
