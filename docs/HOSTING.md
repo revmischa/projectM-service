@@ -105,24 +105,24 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
 
 1. Set the variables above. The hosted zone of the domain has to be in the same account. An account on AWS's Free Tier can't
    have the free plan.
-2. `pnpm site preview prod`, then `pnpm site deploy prod`. The certificate and CloudFront take some minutes. The files are
+2. Before the first deploy of a stage with `hasApi` in `infra/stage.ts`, make Alchemy's bucket for code. There is one for the whole
+   account, so this is only needed once. Without it, the deploy stops before it makes anything.
+
+   ```sh
+   pnpm exec alchemy provider aws bootstrap --aws-profile "$AWS_PROFILE" --region "$SITE_AWS_REGION"
+   ```
+3. `pnpm site preview prod`, then `pnpm site deploy prod`. The certificate and CloudFront take some minutes. The files are
    there before the site is.
    Don't open the domain before that. A computer that looks it up too early remembers for about 15 minutes that it has no
    address, and the check at the end of the deploy then fails.
-3. Put the site on CloudFront's free plan, with the addresses that the deploy printed and the hosted zone. An account can
+4. Put the site on CloudFront's free plan, with the addresses that the deploy printed and the hosted zone. An account can
    have three free plans.
 
    ```sh
    aws pricing-plan-manager create-subscription --region us-east-1 --plan-family CloudFront --plan-tier FREE \
      --resource-arns "$DISTRIBUTION" "$FIREWALL" "arn:aws:route53:::hostedzone/$ZONE"
    ```
-4. Switch on the tags, see [Spending](#spending).
-
-A stage with the API needs a bucket for its code first, which Alchemy uses for the whole account. This makes it, once and for all:
-
-```sh
-pnpm exec alchemy provider aws bootstrap --aws-profile "$AWS_PROFILE" --region "$SITE_AWS_REGION"
-```
+5. Switch on the tags, see [Spending](#spending).
 
 ## Costs
 
