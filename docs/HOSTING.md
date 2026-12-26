@@ -10,16 +10,17 @@ comes after.
 They come from the environment, and nothing in the repository says where the site is. Everything except `build` stops before
 it does anything if one is missing, or if the AWS CLI is set up for another account or region.
 
-| Variable               | What it is                                                   |
-| ---------------------- | ------------------------------------------------------------ |
-| `SITE_AWS_ACCOUNT_ID`  | The account that the site belongs in, 12 digits              |
-| `SITE_AWS_REGION`      | The region of the buckets, for example `us-west-2`           |
-| `SITE_PROD_ACCOUNT_ID` | For `dev`, if `prod` is in another account                   |
-| `SITE_DEV_ACCOUNT_ID`  | For `prod`, if `dev` is in another account                   |
-| `SITE_STATE_DIR`       | For `dev`, a folder to keep [its state](#what-alchemy-knows) |
-| `SITE_ALERT_EMAIL`     | Who gets the emails about spending and alarms                |
-| `AWS_PROFILE`          | What the AWS CLI uses, or any other way of signing it in     |
-| `DATA_DIR`             | The presets, loops and samples, as for the service           |
+| Variable               | What it is                                                      |
+| ---------------------- | --------------------------------------------------------------- |
+| `SITE_AWS_ACCOUNT_ID`  | The account that the site belongs in, 12 digits                 |
+| `SITE_AWS_REGION`      | The region of the buckets, for example `us-west-2`              |
+| `SITE_PROD_ACCOUNT_ID` | For `dev`, if `prod` is in another account                      |
+| `SITE_DEV_ACCOUNT_ID`  | For `prod`, if `dev` is in another account                      |
+| `SITE_STATE_DIR`       | For `dev`, a folder to keep [its state](#what-alchemy-knows)    |
+| `SITE_ALERT_EMAIL`     | Who gets the emails about spending and alarms                   |
+| `SITE_CONTACT_EMAIL`   | For `prod`, who gets [the mail](#mail) to contact@trackmelt.com |
+| `AWS_PROFILE`          | What the AWS CLI uses, or any other way of signing it in        |
+| `DATA_DIR`             | The presets, loops and samples, as for the service              |
 
 ## Commands
 
@@ -165,6 +166,7 @@ Everything that can have tags has `app` (`trackmelt`), `stage`, and `part`:
 | `budget` | The budget                                              |
 | `api`    | The database, the queue and the alarms                  |
 | `videos` | The bucket with songs and videos of customers           |
+| `mail`   | The mail to contact@trackmelt.com                       |
 
 CloudFront's functions, access controls and keys can't have tags, and the hosted zone isn't made here. Alchemy can't give
 any to the function that watches the cost, which is free, nor to its schedule and the role of that.
@@ -181,6 +183,24 @@ Each stage has a budget. It sends an email when everything with `app` = `trackme
 than $10, $20, $30, $40 and $50 in a month, before credits. With both stages up, each email comes twice. **Until the tags are
 switched on, it counts nothing and sends nothing.** AWS adds up spending with a delay of up to a day, and a budget only
 tells. It stops nothing.
+
+## Mail
+
+Only on `prod`, since `dev` has no domain. Mail to contact@trackmelt.com goes to `SITE_CONTACT_EMAIL`, and to no other address
+at the domain. AWS (SES) takes it in and puts it into a bucket of its own, where it is deleted after 30 days. A function then
+passes it on.
+
+- **It comes from contact@trackmelt.com**, with the address of the writer as the name, since nobody else may send in the name of
+  their domain. An answer goes to the writer, from the mailbox that it is written in.
+- **Spam is passed on too**, for the mailbox to sort out. Of a mail with a virus, or one that AWS refuses to send, only a note
+  arrives, with the name of the file in the bucket.
+- **If the function fails**, Lambda tries twice more. The mail stays in the bucket either way.
+- New accounts at SES may only write to addresses that they have confirmed, and `SITE_CONTACT_EMAIL` has to be one of them:
+  `aws sesv2 create-email-identity --email-identity <address>` sends a mail with a link.
+- An account has only one set of rules for mail in use in each region. A deploy puts ours in place of any other.
+
+The first deploy adds three records to the domain that show AWS whose it is. Until AWS has seen them, which takes some minutes,
+mail bounces. It costs $0.10 for each thousand mails in, and the same for each thousand out.
 
 ## Traffic
 

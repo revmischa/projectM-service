@@ -53,6 +53,7 @@ async function stackOf(stage: Stage, service: Partial<Service> = {}): Promise<St
     SITE_AWS_ACCOUNT_ID: ACCOUNT,
     SITE_AWS_REGION: 'us-west-2',
     SITE_ALERT_EMAIL: 'alerts@example.com',
+    SITE_CONTACT_EMAIL: 'owner@inbox.example',
     // As in a deploy: `prod` gets none.
     SITE_SERVICE:
       stage === 'dev' ? JSON.stringify({ ...SERVICE, isOpen: true, ...service }) : undefined,
@@ -90,10 +91,14 @@ const propsOf = ({ resources }: Stack, name: string) => {
 };
 
 describe('prod', () => {
-  it('only has the page until the API is switched on', () => {
+  it('only has the page and its mail until the API is switched on', () => {
     const site = ['Files', 'Budget', 'FilesAccess', 'Request', 'Response', 'Site'];
     const domain = ['Firewall', 'Certificate', 'SiteA', 'SiteAAAA', 'WwwA', 'WwwAAAA'];
-    expect(Object.keys(prod.resources).sort()).toEqual([...site, ...domain].sort());
+    const mail = [
+      ...['Mail', 'MailCalls', 'MailDomain', 'MailForwarder', 'MailKey0', 'MailKey1', 'MailKey2'],
+      ...['MailRule', 'MailRules', 'MailRulesInUse', 'MailServer'],
+    ];
+    expect(Object.keys(prod.resources).sort()).toEqual([...site, ...domain, ...mail].sort());
     const { origins, orderedCacheBehaviors } = propsOf(prod, 'Site');
     expect(origins.map(({ id }: { id: string }) => id)).toEqual(['files']);
     expect(orderedCacheBehaviors).toBeUndefined();
@@ -101,6 +106,63 @@ describe('prod', () => {
     expect(propsOf(prod, 'Firewall').rules).toEqual([]);
     expect(propsOf(prod, 'Response').code).not.toContain('connect-src');
     expect(propsOf(dev, 'Response').code).toContain(propsOf(dev, 'Customers').bucketName);
+  });
+});
+
+describe('mail to the contact address', () => {
+  const rule = `arn:aws:ses:us-west-2:${ACCOUNT}:receipt-rule-set/trackmelt-prod:receipt-rule/contact`;
+
+  it('is taken in for that address only', () => {
+    expect(propsOf(prod, 'MailRule')).toMatchObject({
+      ruleName: 'contact',
+      recipients: ['contact@trackmelt.com'],
+    });
+    expect(propsOf(prod, 'MailServer')).toMatchObject({
+      ...{ name: 'trackmelt.com', type: 'MX' },
+      records: ['10 inbound-smtp.us-west-2.amazonaws.com'],
+    });
+  });
+
+  it('is in a bucket of its own, which only that rule writes to, for a month', () => {
+    const { bucketName, policy, publicAccessBlock, lifecycleRules } = propsOf(prod, 'Mail');
+    expect(Object.values(publicAccessBlock)).toEqual([true, true, true, true]);
+    expect(policy).toEqual([
+      {
+        ...{ Sid: 'MailArrives', Effect: 'Allow', Principal: { Service: 'ses.amazonaws.com' } },
+        ...{ Action: ['s3:PutObject'], Resource: [`arn:aws:s3:::${bucketName}/*`] },
+        Condition: { StringEquals: { 'aws:SourceAccount': ACCOUNT, 'aws:SourceArn': rule } },
+      },
+    ]);
+    expect(lifecycleRules).toMatchObject([{ Filter: { Prefix: '' }, Expiration: { Days: 30 } }]);
+  });
+
+  it('is passed on by a function that can write to nobody else', () => {
+    expect(propsOf(prod, 'MailForwarder').functionUrl).toBe(false);
+    expect(propsOf(prod, 'MailCalls')).toMatchObject({
+      ...{ principal: 'ses.amazonaws.com', sourceAccount: ACCOUNT, sourceArn: rule },
+    });
+    const rights = prod.bindings.MailForwarder?.flatMap(({ data }) => data.policyStatements);
+    const identity = `arn:aws:ses:us-west-2:${ACCOUNT}:identity`;
+    expect(rights).toEqual([
+      {
+        ...{ Effect: 'Allow', Action: ['s3:GetObject'] },
+        Resource: [`arn:aws:s3:::${propsOf(prod, 'Mail').bucketName}/*`],
+      },
+      {
+        ...{ Effect: 'Allow', Action: ['ses:SendEmail', 'ses:SendRawEmail'] },
+        Resource: [`${identity}/trackmelt.com`, `${identity}/owner@inbox.example`],
+        Condition: {
+          StringEquals: { 'ses:FromAddress': 'contact@trackmelt.com' },
+          'ForAllValues:StringEquals': { 'ses:Recipients': ['owner@inbox.example'] },
+        },
+      },
+    ]);
+  });
+
+  it('takes along each package of AWS that the function uses', () => {
+    const code = readFileSync('infra/mail/main.ts', 'utf8');
+    const used = [...code.matchAll(/from '(@aws-sdk\/[\w-]+)'/g)].map(([, name]) => name);
+    expect(propsOf(prod, 'MailForwarder').build.install.toSorted()).toEqual(used.sort());
   });
 });
 
