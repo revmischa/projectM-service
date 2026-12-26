@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { THUMBNAIL_BYTES } from '../../../src/render/pipeline.ts';
-import { type RenderInput, renderTimeoutMs, renderVideo } from '../../../src/render/render.ts';
+import {
+  CrashedError,
+  type RenderInput,
+  renderTimeoutMs,
+  renderVideo,
+} from '../../../src/render/render.ts';
 import {
   type Sandbox,
   type SandboxCommand,
@@ -180,6 +185,29 @@ describe('renderVideo', () => {
     arrange();
     await expect(renderVideo(sandbox, input)).rejects.toMatchObject({ code });
     expect((await readdir(dir)).sort()).toEqual(['a.milk', 'b.milk']);
+  });
+
+  it.each([
+    { exitCode: 139, gpu: true, isCrash: true },
+    { exitCode: 134, gpu: true, isCrash: true },
+    // Also what the kernel does when memory runs out.
+    { exitCode: 137, gpu: true, isCrash: false },
+    { exitCode: 1, gpu: true, isCrash: false },
+    { exitCode: 139, gpu: false, isCrash: false },
+  ])('tells a crash of the GPU from other failures: %o', async ({ exitCode, gpu, isCrash }) => {
+    sandbox.gpu = gpu;
+    sandbox.render = () => ({ ...failed, exitCode });
+    const error = await renderVideo(sandbox, input).catch((error: unknown) => error);
+    expect(error).toMatchObject({ code: 'render_failed' });
+    expect(error instanceof CrashedError).toBe(isCrash);
+  });
+
+  it('takes no crash over an upload for one of the GPU', async () => {
+    sandbox.gpu = true;
+    sandbox.normalize = () => ({ ...failed, exitCode: 139 });
+    const error = await renderVideo(sandbox, input).catch((error: unknown) => error);
+    expect(error).toMatchObject({ code: 'bad_audio' });
+    expect(error).not.toBeInstanceOf(CrashedError);
   });
 
   it.each([

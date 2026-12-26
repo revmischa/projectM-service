@@ -146,6 +146,9 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 - **Whether AWS keeps a second environment up** gets measured as well. Its docs name no minimum. With two for each function that never
   sleep, the functions cost $11.60 a month and everything about $16, which is too much. Then there is one function for both
   until videos sell, and a rush can turn that off.
+- **Encoding on the GPU** before customers' videos use it: NVIDIA's library has crashed now and then in ffmpeg, while it made
+  the samples in three sizes at once. Videos are made by GStreamer, one size at a time, and that hasn't crashed so far.
+  Both get run in a loop, to know how often it happens. Trying again hides it, so its log line needs an alarm.
 - **On a real cluster** before anyone uses it: backing up and restoring. The tests of races have run there, see above. What it costs to
   save a picture of each video every five seconds also gets measured. If it's too much, the pictures go to S3.
 - **What the stand-in for S3 can't show**: that a file of another size is refused, that a page may send one from the browser,
@@ -174,18 +177,18 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
 What has to happen by the time credits are for sale. Retries, credits back for a video that failed, and restoring from a
 copy are there already. The rest is to be built.
 
-| What fails                         | What people notice                                 | What happens                                                                                                                                                                                                      |
-| ---------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The desktop, its power or its line | Videos wait. The page says so before anyone orders | An email after 15 minutes. After a day without a video, credits come back by themselves                                                                                                                           |
-| The graphics card or its driver    | Videos take longer                                 | The worker makes a short test video when it starts and each day, and goes on with the CPU                                                                                                                         |
-| A render                           | Nothing, or a short wait                           | It is tried again with other presets. After that, the credits come back                                                                                                                                           |
-| A worker, in the middle of a video | A longer wait                                      | Its claim runs out, and the video is made again. What the old one still sends has another name and is never shown                                                                                                 |
-| A message from SQS                 | Up to ten minutes more                             | The worker looks by itself                                                                                                                                                                                        |
-| The back function                  | Videos take longer to show up                      | The worker keeps finished videos, also when it restarts, and delivers them before it takes new work. Nothing is taken from it in the first 15 minutes after a break. Stripe repeats webhooks for up to three days |
-| A bad release                      | Little                                             | A new release has to pass a test before it gets any visitors. Going back takes one command                                                                                                                        |
-| The database                       | The page works, ordering doesn't                   | It is in three data centers. If it has to be restored, that makes a new one, and the functions get its address                                                                                                    |
-| Stripe                             | Buying doesn't work, the rest does                 | Every hour, the service goes through Stripe's own list of events of the last days, with refunds and disputes, and adds what it missed                                                                             |
-| Too much traffic                   | See above, in what order it gives way              | An email at each step                                                                                                                                                                                             |
+| What fails                         | What people notice                              | What happens                                                                                                                                                                                                      |
+| ---------------------------------- | ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The desktop, its power or its line | Videos wait. The page says so after two minutes | An email after 15 minutes. After a day without a video, credits come back by themselves                                                                                                                           |
+| The graphics card or its driver    | Videos take longer                              | The worker makes a short test video when it starts and each day, and goes on with the CPU                                                                                                                         |
+| A render                           | Nothing, or a short wait                        | It is tried again with other presets. After that, the credits come back                                                                                                                                           |
+| A worker, in the middle of a video | A longer wait                                   | Its claim runs out, and the video is made again. What the old one still sends has another name and is never shown                                                                                                 |
+| A message from SQS                 | Up to ten minutes more                          | The worker looks by itself                                                                                                                                                                                        |
+| The back function                  | Videos take longer to show up                   | The worker keeps finished videos, also when it restarts, and delivers them before it takes new work. Nothing is taken from it in the first 15 minutes after a break. Stripe repeats webhooks for up to three days |
+| A bad release                      | Little                                          | A new release has to pass a test before it gets any visitors. Going back takes one command                                                                                                                        |
+| The database                       | The page works, ordering doesn't                | It is in three data centers. If it has to be restored, that makes a new one, and the functions get its address                                                                                                    |
+| Stripe                             | Buying doesn't work, the rest does              | Every hour, the service goes through Stripe's own list of events of the last days, with refunds and disputes, and adds what it missed                                                                             |
+| Too much traffic                   | See above, in what order it gives way           | An email at each step                                                                                                                                                                                             |
 
 - **Each claim has a file of its own**, with a new name that is saved with the claim. Links go by the saved name. So a worker
   that lost the render can't replace the video of the next one, not even with a signed URL that is still good, and nothing has to be
@@ -387,6 +390,7 @@ What people get is hard to predict, so the design makes trying cheap:
 - **Same again, better** renders a stored sequence at a higher quality. The intended path is to try
   things for free at 720p, then pay for the one that worked.
 - A render that comes out black, white or frozen is retried automatically with other presets.
+- If the renderer crashes on the GPU, it is tried once more with the same presets, and logged as an error each time.
 - A finished video has a cover: its keyframe with the boldest shapes, since every video starts black. It is kept in the database next to how far a video is, and goes when the video goes.
 - Presets that never look right are screened out ahead of time, see the README.
 

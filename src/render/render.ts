@@ -32,6 +32,14 @@ export class RenderError extends Error {
   }
 }
 
+/** A driver of the GPU sometimes takes the renderer down. The same again usually works. */
+export class CrashedError extends RenderError {
+  override name = 'CrashedError';
+}
+
+/** With a segfault or abort. Not with 137, which is also what too little memory or taking too long looks like. */
+const CRASHED = [134, 139];
+
 export interface RenderInput {
   audioPath: string;
   /**
@@ -180,7 +188,9 @@ async function render(sandbox: Sandbox, spec: RenderSpec, files: Prepared) {
   const stopWatching = watchFrames(frames, files);
   const result = await sandbox.run({ argv, mounts, timeoutMs, gpu: true }).finally(stopWatching);
   if (result.exitCode !== 0) {
-    throw new RenderError('render_failed', `Renderer exited with ${result.exitCode}`, {
+    const isCrash = sandbox.gpu && CRASHED.includes(result.exitCode);
+    const Kind = isCrash ? CrashedError : RenderError;
+    throw new Kind('render_failed', `Renderer exited with ${result.exitCode}`, {
       cause: result.stderr,
     });
   }

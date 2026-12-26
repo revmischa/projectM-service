@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { mkdir, readdir, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RenderError } from '../../../src/render/render.ts';
+import { CrashedError, RenderError } from '../../../src/render/render.ts';
 import { SandboxBrokenError } from '../../../src/render/sandbox.ts';
 import { maxVideoBytes } from '../../../src/render/spec.ts';
 import type { RenderLimits } from '../../../src/service/budget.ts';
@@ -287,6 +287,47 @@ describe('Worker', () => {
     const [first, second] = h.rendered.map(({ presets }) => presets);
     expect(second?.some((path) => first?.includes(path))).toBe(false);
     expect(h.rendered.flatMap((r) => r.presets).every((path) => path.startsWith('B/'))).toBe(true);
+  });
+
+  describe('when the renderer crashes', () => {
+    const crash = () => {
+      throw new CrashedError('render_failed', 'Renderer exited with 139');
+    };
+    const black = () => {
+      throw new RenderError('bad_picture', 'mostly black');
+    };
+    const list: PresetSelection = { mode: 'list', ids: [id(1), id(2)], filter: {} };
+
+    it.each([inB, list])('tries once more with the same presets', async (selection) => {
+      const { worker, logged } = other({
+        render: async (input) => {
+          const result = await h.render(input);
+          if (h.rendered.length === 1) crash();
+          return result;
+        },
+      });
+      const renderId = await start(FREE_SPEC, selection);
+      await worker.runOnce();
+      expect((await fresh(renderId)).status).toBe('done');
+      const [first, second] = h.rendered.map(({ presets }) => presets);
+      expect(second).toEqual(first);
+      expect(logged).toEqual(['the renderer crashed, trying again', 'render done']);
+      // Each counts for what we allow a day.
+      expect(await h.store.triesSince(0)).toBe(2);
+    });
+
+    it.each([
+      { name: 'twice', steps: [crash, crash], code: 'render_failed' },
+      { name: 'after bad pictures', steps: [black, black, crash], code: 'render_failed' },
+      { name: 'between bad pictures', steps: [black, crash, black], code: 'bad_picture' },
+    ])('gives up in the end: $name', async ({ steps, code }) => {
+      h.renderer.before = (attempt) => steps[attempt - 1]?.();
+      const renderId = await start(PAID_SPEC);
+      await h.worker.runOnce();
+      expect(h.rendered).toHaveLength(steps.length);
+      expect(await fresh(renderId)).toMatchObject({ status: 'failed', error: { code } });
+      expect(await credits()).toBe(5);
+    });
   });
 
   it("doesn't swap presets someone chose, and returns the credits", async () => {
