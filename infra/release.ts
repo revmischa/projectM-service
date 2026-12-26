@@ -29,6 +29,8 @@ export const releaseSchema = z.strictObject({
   sources: z.array(hash),
   /** Whether it has the picture and the source of every preset, for a page where one can choose them. */
   hasAllPresets: z.literal(true).optional(),
+  /** How many that are, to notice if a folder has only some of them. */
+  presetCount: z.number().int().optional(),
   /** By song. `video` is what the names of its streams start with. */
   samples: z.record(
     z.string().regex(fileName),
@@ -114,15 +116,18 @@ export function outdatedFolders(keys: string[], releases: Release[]): string[] {
 }
 
 /**
- * What speaks against replacing one release with another: loops or samples that would go, or none
- * at all in the first. A folder without the files, or with others, looks just like that.
+ * What speaks against replacing one release with another: loops, samples or visuals that would go, or no loops or
+ * samples at all in the first. A folder without the files, or with others, looks just like that.
  */
 export function findLosses(next: Release, live: Release | null): string[] {
   const idsOf = ({ loops, samples }: Release) => ({ loops, samples: Object.keys(samples) });
   const [now, before] = [idsOf(next), live && idsOf(live)];
-  return (['loops', 'samples'] as const).flatMap((what) => {
+  const fewer = (live?.presetCount ?? 0) - (next.presetCount ?? 0);
+  const visuals = fewer > 0 ? [`${fewer} of ${live?.presetCount} visuals would go`] : [];
+  const others = (['loops', 'samples'] as const).flatMap((what) => {
     if (!before) return now[what].length === 0 ? `This release has no ${what}` : [];
     const gone = before[what].filter((id) => !now[what].includes(id));
     return gone.length > 0 ? `These ${what} would go: ${gone.join(', ')}` : [];
   });
+  return [...others, ...visuals];
 }

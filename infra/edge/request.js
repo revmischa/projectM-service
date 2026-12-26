@@ -25,7 +25,7 @@ function fileFor(uri) {
   }
   if (RELEASE.files.includes(path)) return `/page/${RELEASE.page}${path}`;
   // With /v1 in front, for pages that were opened before the address changed.
-  const preset = /^(?:\/v1)?\/presets\/([0-9a-f]{12})\/(source.milk|thumbnail.jpg)$/.exec(path);
+  const preset = /^(?:\/v1)?\/presets\/([0-9a-f]{12})\/(source\.milk|thumbnail\.jpg)$/.exec(path);
   if (preset && RELEASE.sources.includes(preset[1].slice(0, SOURCE_ID_LENGTH))) {
     return `/presets/${RELEASE.presets}/${preset[1]}/${preset[2]}`;
   }

@@ -239,7 +239,7 @@ export async function build(
     loops: backdrop.loops.map(({ id }) => id),
     presets: await hashSet(presets),
     sources: [...samples.sources.keys()].map((name) => dirname(name)),
-    ...(hasApi ? { hasAllPresets: true as const } : {}),
+    ...(hasApi ? { hasAllPresets: true as const, presetCount: catalog.size } : {}),
     samples: songs,
     streams: [...streams].sort(),
   });

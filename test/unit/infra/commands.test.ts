@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { commands, type Files, type Site } from '../../../infra/commands.ts';
-import { foldersOf, type Release } from '../../../infra/release.ts';
+import { createRelease, findLosses, foldersOf, type Release } from '../../../infra/release.ts';
 import type { Stage } from '../../../infra/stage.ts';
 import { LOOP, serve, smallSite } from './cloudfront.ts';
 
@@ -478,4 +478,15 @@ describe('two stages with one bucket', () => {
     expect(dev.live?.page).toBe(built.release.page);
     expect([isWhole(prod), isWhole(dev)]).toEqual([true, true]);
   });
+});
+
+it('notices when some of the visuals are missing', () => {
+  const { release } = smallSite();
+  const { id: _, ...parts } = release;
+  const withVisuals = (presetCount: number) =>
+    createRelease({ ...parts, hasAllPresets: true, presetCount });
+  expect(findLosses(withVisuals(8), withVisuals(9))).toEqual(['1 of 9 visuals would go']);
+  expect(findLosses(release, withVisuals(9))).toEqual(['9 of 9 visuals would go']);
+  expect(findLosses(withVisuals(9), withVisuals(9))).toEqual([]);
+  expect(findLosses(withVisuals(9), release)).toEqual([]);
 });
