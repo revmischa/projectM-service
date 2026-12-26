@@ -592,6 +592,27 @@ export class RenderService {
   }
 
   /**
+   * For complaints: deletes a song with all its videos, whoever they belong to, and closes the account if
+   * asked to. Can be repeated, also when a part of it is done.
+   */
+  async takeDown(name: string, { closeAccount = false } = {}) {
+    const renders = await this.#store.rendersOfSameSong(name);
+    const [first] = renders;
+    const account = first && (await this.#store.account(first.accountId));
+    if (!account) throw new ServiceError('not_found', 'No such video');
+    for (const { id } of renders) await this.deleteVideo(account, id);
+    if (await this.#store.upload(first.uploadId, account.id)) {
+      await this.deleteUpload(account, first.uploadId);
+    }
+    if (closeAccount && !(await this.#store.isClosed(account.id))) {
+      await this.deleteAccount(account, { confirmed: true });
+    }
+    const done = { accountId: account.id, uploadId: first.uploadId, videos: renders.length };
+    this.#log('taken down', { ...done, closeAccount });
+    return done;
+  }
+
+  /**
    * Deletes what is past its time. A step that fails is logged and doesn't keep the others from
    * running. This never throws, since all that a caller could do is to call it again later. False if
    * something is left.

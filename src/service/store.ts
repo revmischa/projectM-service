@@ -842,6 +842,13 @@ export class Store {
     return row && String(row.account_id);
   }
 
+  /** All videos from the song of this one, for a complaint about it. By its id, or by the name of its file. */
+  async rendersOfSameSong(name: string): Promise<Render[]> {
+    const sql = `SELECT * FROM renders WHERE upload_id = (SELECT upload_id FROM renders WHERE id = ?)
+       ORDER BY created_at, id`;
+    return (await this.#all(sql, renderOfVideo(name) || name)).map(toRender);
+  }
+
   /** See `SharedCounts`. Two at the same time happen one after the other. */
   async changeDownloads<T>(
     { names, day, now }: { names: string[]; day: number; now: number },
