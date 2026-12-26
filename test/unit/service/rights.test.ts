@@ -4,14 +4,20 @@ import { checkRights, grantsFor } from '../../../src/service/rights.ts';
 import { testDatabase } from './database.ts';
 
 it('has a grant for every table, and lets nobody write to the versions', async () => {
-  const grants = grantsFor('visitors');
+  const grants = grantsFor('visitors', 'public');
   const made = MIGRATIONS.flatMap(
     (sql) => /^CREATE TABLE IF NOT EXISTS (\w+)/.exec(sql)?.[1] ?? [],
   );
+  expect(grants.shift()).toBe('GRANT USAGE ON SCHEMA public TO visitors');
   const granted = grants.map((sql) => / ON (\w+) TO visitors$/.exec(sql)?.[1]);
   expect(granted.sort()).toEqual([...made, 'migrations'].sort());
   expect(grants).toContain('GRANT SELECT ON migrations TO visitors');
-  expect(() => grantsFor('a; DROP TABLE accounts')).toThrow('Not a name');
+  expect(grants).toContain('GRANT SELECT ON pauses TO visitors');
+  const back = grantsFor('worker', 'back');
+  expect(back.filter((sql) => sql.startsWith('GRANT SELECT ON'))).toEqual([
+    'GRANT SELECT ON migrations TO worker',
+  ]);
+  expect(() => grantsFor('a; DROP TABLE accounts', 'back')).toThrow('Not a name');
 });
 
 it('asks for tables that exist', async () => {

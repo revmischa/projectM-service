@@ -13,6 +13,11 @@ const envSchema = z.object({
   /** Which address to listen on. 0.0.0.0 is all of them, for when a proxy reaches it from outside. */
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().default(8080),
+  /** Lambda says this way where it wants the server to listen, as `host:port`. */
+  AWS_LAMBDA_HTTP_ENDPOINT: z
+    .string()
+    .regex(/^.+:\d+$/)
+    .optional(),
   /**
    * On Lambda, one function is for visitors, and one for Stripe, the worker and schedules, under /v1/back/. Neither
    * renders, and nothing runs in them between requests. Without it, this process does everything.
@@ -113,6 +118,20 @@ export function databaseOf(env: NodeJS.ProcessEnv): { url: string | undefined; d
   return { url, dataDir: dataDirOf(env) };
 }
 
+function listenOn({
+  AWS_LAMBDA_HTTP_ENDPOINT: endpoint,
+  HOST: host,
+  PORT: port,
+}: z.output<typeof envSchema>) {
+  if (!endpoint) return { host, port };
+  const at = endpoint.lastIndexOf(':');
+  // An IPv6 address has brackets there.
+  return {
+    host: endpoint.slice(0, at).replace(/^\[|\]$/g, ''),
+    port: Number(endpoint.slice(at + 1)),
+  };
+}
+
 export type Config = ReturnType<typeof loadConfig>;
 
 export function loadConfig(env: NodeJS.ProcessEnv) {
@@ -165,7 +184,8 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
       throw new Error(`Only ROLE=back takes ${tokens.join(' and ')}`);
     }
   }
-  const publicUrl = values.PUBLIC_URL ?? `http://localhost:${values.PORT}`;
+  const { host, port } = listenOn(values);
+  const publicUrl = values.PUBLIC_URL ?? `http://localhost:${port}`;
   const isPublic = !isLocal(publicUrl);
   if (isPublic && values.PAYMENTS === 'fake') {
     throw new Error('PAYMENTS=fake gives credits away, so it needs a PUBLIC_URL on localhost');
@@ -173,7 +193,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   if (isPublic && !values.LINK_SECRET) {
     throw new Error('A public PUBLIC_URL needs a LINK_SECRET of at least 32 characters');
   }
-  const isReachable = isPublic || !LISTEN_LOCAL.includes(values.HOST);
+  const isReachable = isPublic || !LISTEN_LOCAL.includes(host);
   const missing = COST_LIMITS.filter((name) => values[name] === undefined);
   if (isReachable && missing.length > 0) {
     const why = 'A service that other machines can reach, by its PUBLIC_URL or HOST,';
@@ -186,8 +206,8 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     payments: values.PAYMENTS,
     stripe: secretKey && webhookSecret ? { secretKey, webhookSecret } : undefined,
     google: clientId && clientSecret ? { clientId, clientSecret } : undefined,
-    host: values.HOST,
-    port: values.PORT,
+    host,
+    port,
     publicUrl,
     dataDir: dataDirOf(env),
     database: databaseOf(env),

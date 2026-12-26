@@ -6,7 +6,7 @@ import { grantsFor } from '../../../src/service/rights.ts';
 export async function forVisitors(database: Database): Promise<Database> {
   const { rows } = await database.query("SELECT 1 FROM pg_roles WHERE rolname = 'visitors'");
   if (rows.length === 0) await database.define('CREATE ROLE visitors');
-  for (const sql of grantsFor('visitors')) await database.define(sql);
+  for (const sql of grantsFor('visitors', 'public')) await database.define(sql);
   const transaction: Database['transaction'] = (work) =>
     database.transaction(async (queries) => {
       await queries.query('SET LOCAL ROLE visitors');

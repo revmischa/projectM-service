@@ -120,6 +120,17 @@ describe('loadConfig', () => {
     expect(() => loadConfig(same)).toThrow('different');
   });
 
+  it('listens where Lambda says', () => {
+    const at = (AWS_LAMBDA_HTTP_ENDPOINT: string) => {
+      const { host, port } = loadConfig({ ...LIMITS, PORT: '1', AWS_LAMBDA_HTTP_ENDPOINT });
+      return [host, port];
+    };
+    expect(at('127.0.0.1:9001')).toEqual(['127.0.0.1', 9001]);
+    expect(at('[::1]:9001')).toEqual(['::1', 9001]);
+    expect(at('')).toEqual(['127.0.0.1', 1]);
+    expect(() => at('9001')).toThrow('AWS_LAMBDA_HTTP_ENDPOINT');
+  });
+
   it('needs what all copies share for a role, and a token for schedules in the back', () => {
     const env = {
       ...{ DATABASE_URL: 'postgres://db.example/service', LINK_SECRET: 'x'.repeat(32) },
