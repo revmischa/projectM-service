@@ -142,7 +142,8 @@ SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the ot
   video goes to the next worker that asks for work, and is started over. SIGTERM puts it back at once.
 - It uses 4 CPU threads unless `RENDERER_CPUS` says otherwise. `RENDERER_GPU=true` uses the GPU.
 - `/health` of the service has `workerSilentSeconds`, the time since a worker last called. A worker that is off
-  isn't a failure of the website, so set an alert on it, or on `waitingSeconds`.
+  isn't a failure of the website, so set an alert on it, or on `waitingSeconds`. With `QUEUE_URL`, an idle worker only
+  calls every ten minutes.
 
 ## Files in S3
 

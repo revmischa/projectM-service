@@ -83,7 +83,7 @@ export async function startServer(
         })
       : undefined;
   const { workerToken: token } = config;
-  const remoteWorker = token ? new RemoteWorker(store) : undefined;
+  const remoteWorker = token ? new RemoteWorker(store, { listens: !!doorbell }) : undefined;
   const service = new RenderService({
     ...{ store, storage, catalog, budget },
     startingCredits: config.startingCredits,

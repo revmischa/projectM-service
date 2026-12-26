@@ -131,15 +131,14 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   without one. That is about 130,000 requests a month, of a million that are free. The message only says "look now". The
   worker then takes work from the database as before, so messages that come twice, late or never do no harm. In case one is
   lost, it also looks by itself every ten minutes. It gets a login from the back function that lasts an hour and is good for this
-  one queue. The code for both ends is there. Without a queue, the worker asks every five seconds as before. Still to do:
-  the page has to go by the alarm, since a worker that listens now calls the service rarely.
+  one queue. The code for both ends is there. Without a queue, the worker asks every five seconds as before. The page
+  says that we take a break when a video has waited for two minutes and the worker hasn't called.
 - **Its sign of life** is that open request, also while it renders. It doesn't listen while it can't render, such as when
   Docker has stopped or the disk is full. An idle worker checks that whenever it looks for work. SQS counts the requests,
   and an alarm goes off when there are none for 15 minutes. If Docker stops while there is nothing to do, that takes about
   25 minutes. It works without the functions, for as long as its login lasts. No data counts as bad, and the
   all-clear can come 15 minutes late. If Docker answers but every render breaks, the worker still listens for moments, so
-  several broken renders in a row need an alarm of their own, from the log. The alarm also tells the database, which the page goes by. Each worker has a
-  sign of life of its own.
+  several broken renders in a row need an alarm of their own, from the log. Each worker has a sign of life of its own.
 - **What has to be measured** on the first stage: how long the function stays up after the last request, since its memory is
   paid for until then, and how long the first request after that waits. AWS gives no number for either. If ten minutes aren't
   enough for it to stop, looking every ten minutes saves nothing and has to become rarer.
