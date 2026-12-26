@@ -291,12 +291,14 @@ describe('the two functions', () => {
     );
   });
 
+  it('take the visitor that CloudFront has seen for the caller, and not what the visitor sends', () => {
+    for (const id of ['Public', 'Back']) expect(propsOf(dev, id).env.PROXIES).toBe('2');
+  });
+
   it('have no secret in their settings', () => {
     for (const id of ['Public', 'Back']) {
       const names = Object.keys(propsOf(dev, id).env);
       expect(names.filter((name) => SECRETS.includes(name as Secret))).toEqual([]);
-      // Until somebody has seen what a real request brings along.
-      expect(names).not.toContain('PROXIES');
     }
   });
 

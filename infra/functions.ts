@@ -120,6 +120,8 @@ export const createFunctions = (options: FunctionsOptions) =>
             ...LIMITS,
             ROLE: role,
             PUBLIC_URL: url,
+            // CloudFront adds the visitor to `X-Forwarded-For`, and Lambda adds CloudFront.
+            PROXIES: '2',
             COMMIT: commit,
             // Alchemy only looks at what has changed. Without this, it would leave a function alone that went back to
             // the version before, when the same commit is deployed again.

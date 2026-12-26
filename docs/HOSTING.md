@@ -219,10 +219,9 @@ With a domain, the firewall blocks an address after 900 requests in a minute to 
 itself. `dev` has no firewall. One would be $5 a month and $1 for the rule, by the hour, and $0.60 per million requests, so
 trying the rule there for an afternoon costs cents.
 
-`infra/functions.ts` has the settings of the service, and the limits for everyone together. `PROXIES` isn't set yet. Until it is,
-the service takes everyone for the same address, so all the limits per address are for all visitors together. That is fine for
-trying it out, and too little for a second person. By AWS's docs it has to be 2: CloudFront adds the visitor to
-`X-Forwarded-For`, and Lambda adds CloudFront. A real request on `dev` has to show that first.
+`infra/functions.ts` has the settings of the service, and the limits for everyone together. `PROXIES` is 2: CloudFront adds the
+visitor to `X-Forwarded-For`, and Lambda adds CloudFront. What a visitor puts there itself comes before both and doesn't count.
+Before a second person uses a stage, look whether a request with a made-up address still counts for the real one.
 
 ### A deploy
 
@@ -357,7 +356,7 @@ to be measured on `dev`, see the [plan](PLAN.md#hosting) for what follows from i
 **Before `prod` gets the API:**
 
 - [the shut-off](#the-limit-on-cost) has really turned a function off once, on `dev`,
-- `PROXIES` is set, from what a real request brings along,
+- a request with a made-up `X-Forwarded-For` has counted for the real address there,
 - and both have started in less than the 10 seconds that Lambda gives them, which takes one or two on a desktop.
 
 The page, loops and samples come from S3, so they stay up while the functions are off.
