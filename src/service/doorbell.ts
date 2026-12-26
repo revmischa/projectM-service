@@ -11,8 +11,10 @@ import type { Log } from '../log.ts';
 
 /** The longest that SQS keeps a request open. */
 const OPEN_SECONDS = 20;
-/** In case a message gets lost. */
-export const LOOK_ANYWAY_MS = 10 * 60_000;
+/** In case a message gets lost. A new login, about once an hour, makes it look as well. Each look wakes the service. */
+export const LOOK_ANYWAY_MS = 60 * 60_000;
+/** For a service without a doorbell, which may get one. */
+const ASK_FOR_DOORBELL_MS = 10 * 60_000;
 /** When it can't listen, or the service has no doorbell, it asks as often as without one. */
 export const ASK_MS = 5000;
 const TRY_AGAIN_MS = 10_000;
@@ -113,7 +115,7 @@ export class Listener {
           });
           continue;
         }
-        pauseMs = LOOK_ANYWAY_MS;
+        pauseMs = ASK_FOR_DOORBELL_MS;
       } catch (error) {
         if (stopping.aborted) return;
         // Once, not every ten seconds for as long as it lasts.

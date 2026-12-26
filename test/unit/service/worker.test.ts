@@ -673,6 +673,39 @@ it('notices that Docker has stopped while there is nothing to do', {
   await running;
 });
 
+it.each(['Docker', 'the disk'])(
+  'looks at %s during a long wait, without asking for work',
+  async (what) => {
+    const now = () => h.clock.now;
+    const queue = new LocalQueue({ store: h.store, storage: h.storage, copies: 1, now });
+    const claim = vi.spyOn(queue, 'claim');
+    let works = true;
+    const { worker } = other({
+      queue,
+      checkSandbox: async () => {
+        if (!works && what === 'Docker') throw new Error('no Docker');
+      },
+      freeBytes: async () => (!works && what === 'the disk' ? 0 : Number.POSITIVE_INFINITY),
+    });
+
+    const stop = new AbortController();
+    const untilOver = (over: AbortSignal) =>
+      new Promise<void>((done) => over.addEventListener('abort', () => done(), { once: true }));
+    const running = worker.run(stop.signal, 1, untilOver, 5);
+    await expect.poll(() => worker.canWork()).toBe(true);
+    const asked = claim.mock.calls.length;
+    await new Promise((done) => setTimeout(done, 50));
+    expect(claim).toHaveBeenCalledTimes(asked);
+    works = false;
+    await expect.poll(() => worker.canWork()).toBe(false);
+    expect(claim).toHaveBeenCalledTimes(asked);
+    works = true;
+    await expect.poll(() => worker.canWork()).toBe(true);
+    stop.abort();
+    await running;
+  },
+);
+
 it('can still work while the service does not answer, unless Docker has stopped too', {
   timeout: 20_000,
 }, async () => {

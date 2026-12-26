@@ -194,7 +194,7 @@ SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the ot
 - It uses 4 CPU threads unless `RENDERER_CPUS` says otherwise. `RENDERER_GPU=true` uses the GPU.
 - `/v1/back/health` of the service has `workerSilentSeconds`, the time since a worker last called. A worker that is off
   isn't a failure of the website, so set an alert on it, or on `waitingSeconds`. With `QUEUE_URL`, an idle worker only
-  calls every ten minutes.
+  calls about once an hour.
 
 ## Files in S3
 

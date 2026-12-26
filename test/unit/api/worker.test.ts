@@ -194,7 +194,7 @@ describe('a worker on another machine', () => {
     const minutes = 60_000;
     expect(await listening.isGone(h.clock.now)).toBe(true);
     await worker.runOnce();
-    h.clock.now += 9 * minutes;
+    h.clock.now += 59 * minutes;
     await ask();
     expect(await remote.isGone(h.clock.now)).toBe(true);
     expect(await listening.isGone(h.clock.now)).toBe(false);
