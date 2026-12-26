@@ -122,10 +122,6 @@ const areaOf = (ip: string) => ip.slice(0, ip.indexOf('/') + 1);
 
 const marks = (values: unknown[]) => values.map(() => '?').join(', ');
 
-/**
- * Queries are here and nowhere else. What reads something and then changes it because of that has to
- * be in a transaction, or something else may get in between.
- */
 export interface CountsChange<T> {
   result: T;
   changed: { name: string; amount: number; until: number }[];
@@ -133,6 +129,10 @@ export interface CountsChange<T> {
   bytes: number;
 }
 
+/**
+ * Queries are here and nowhere else. What reads something and then changes it because of that has to
+ * be in a transaction, or something else may get in between.
+ */
 export class Store {
   readonly #database: Database;
   readonly #transaction = new AsyncLocalStorage<{ queries: Queries; isOver: boolean }>();
@@ -842,7 +842,6 @@ export class Store {
     return row && String(row.account_id);
   }
 
-  /** Returns the day's total with these. */
   /** See `SharedCounts`. Two at the same time happen one after the other. */
   async changeDownloads<T>(
     { names, day, now }: { names: string[]; day: number; now: number },
@@ -877,6 +876,7 @@ export class Store {
     await this.#inParts('DELETE FROM download_counts', 'name', 'until <= ?', now);
   }
 
+  /** Returns the day's total with these. */
   async addSent(day: number, bytes: number): Promise<number> {
     const sql = `INSERT INTO sent (day, bytes) VALUES (?, ?)
       ON CONFLICT (day) DO UPDATE SET bytes = sent.bytes + excluded.bytes RETURNING bytes`;
