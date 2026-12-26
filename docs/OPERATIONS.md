@@ -129,9 +129,12 @@ There can be several copies of each, and this is what they share:
 | Limit                                                        | Counted                                                   |
 | ------------------------------------------------------------ | --------------------------------------------------------- |
 | New accounts, uploads, renders, credits, sign-ins, the pause | In the database, for all copies                           |
-| The day's downloads in total                                 | In the database, with each link to a video                |
+| The day's downloads in total                                 | In the database, with each link to a video. See below     |
 | Requests of an address                                       | In each copy, so something in front has to limit them too |
 | Downloads of an account, an address or a video               | In each copy, and from zero in a new one                  |
+
+Links that are opened at the very same moment can go over the day's total together, by about one video for each copy. So
+limit how many copies there can be.
 
 ## Rendering on another machine
 

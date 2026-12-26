@@ -238,10 +238,13 @@ describe('API', () => {
 
   it('says so when nothing is for sale', async () => {
     app = createApp({ service: h.service, signIn: h.signIn, clientIp: () => '', log: () => {} });
-    expect(await call('POST', '/v1/checkout')).toMatchObject({
-      status: 503,
-      body: { error: { code: 'payments_unavailable' } },
-    });
+    // Stripe sends a webhook again after that.
+    for (const path of ['/v1/checkout', '/v1/back/webhooks/payments']) {
+      expect(await call('POST', path, {})).toMatchObject({
+        status: 503,
+        body: { error: { code: 'payments_unavailable' } },
+      });
+    }
   });
 
   it('serves parts of a video', async () => {

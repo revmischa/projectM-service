@@ -415,9 +415,11 @@ export function createApp(options: AppOptions) {
   });
   app.post('/v1/back/webhooks/payments', async (c) => {
     const signature = c.req.header('stripe-signature') ?? '';
-    const event = payments?.readWebhook(await c.req.text(), signature);
+    // So that Stripe tries again and shows it, should this half miss the settings that the other one has.
+    if (!payments) throw new ServiceError('payments_unavailable', 'Nothing is for sale here');
+    const event = payments.readWebhook(await c.req.text(), signature);
     // It throws if the signature is wrong.
-    if (payments) c.set('isExempt', true);
+    c.set('isExempt', true);
     if (event) log('payment', { ...event, applied: await service.handlePayment(event) });
     return c.body(null, 204);
   });
