@@ -143,9 +143,11 @@ export class AwsSite implements Site {
   }
 
   async deploy(release: Release | null) {
-    if (release && STAGES[this.stage].hasApi) await this.#deployService(release);
-    else await this.#deployStack(release);
+    const hasService = release && STAGES[this.stage].hasApi;
+    const left = hasService ? await this.#deployService(release) : [];
+    if (!hasService) await this.#deployStack(release);
     if (!this.#localState) await this.#tagState();
+    return left;
   }
 
   async #deployStack(release: Release | null, more = {}) {
@@ -156,7 +158,7 @@ export class AwsSite implements Site {
    * The database comes before the code that needs it, so visitors have the old version until its tables are ready.
    * Whatever fails, nothing after it is done, and all of it can be repeated.
    */
-  async #deployService(release: Release) {
+  async #deployService(release: Release): Promise<string[]> {
     await this.#needAssetsBucket();
     const downloadsKey = await ensureSecrets(this.#secrets, this.stage);
     const commit = await this.#package();
@@ -172,8 +174,13 @@ export class AwsSite implements Site {
     // are off because of that, and have to be on to pass.
     const off = passed ? offIn(await this.#endpoints()) : [];
     await this.#deployFunctions(release, { ...service, address, off, isOpen: true });
-    const now = await this.#endpoints();
-    const problems = await this.#findApiProblems(commit, offIn(now));
+    let now: Endpoints;
+    let problems: string[];
+    do {
+      now = await this.#endpoints();
+      problems = await this.#findApiProblems(commit, offIn(now));
+      // The watcher may have turned one off in the meantime, and then that is all that was wrong.
+    } while (problems.length > 0 && `${offIn(await this.#endpoints())}` !== `${offIn(now)}`);
     if (problems.length === 0) return this.#savePassed(now, passed);
     const failed = passed ? await this.#putBack(before.api, passed) : await this.#turnOff();
     const done = passed
@@ -304,13 +311,27 @@ export class AwsSite implements Site {
     return text === null ? null : passedSchema.parse(JSON.parse(text));
   }
 
-  /** One that is off can't be checked, so for that the version before stays the one to go back to. */
-  async #savePassed(now: Endpoints, before: Passed | null) {
+  /**
+   * One that is off can't be checked, so for that the version before stays the one to go back to. Returns what there is
+   * left to do.
+   */
+  async #savePassed(now: Endpoints, before: Passed | null): Promise<string[]> {
+    const off = offIn(now);
     const idOf = (role: Role) =>
-      offIn(now).includes(role) ? before?.[role] : now[role]?.revisionWeights[0]?.revisionId;
-    const passed = passedSchema.parse({ public: idOf('public'), back: idOf('back') });
-    const put = ['ssm', 'put-parameter', '--name', passedName(this.stage), '--type', 'String'];
-    await this.#aws([...put, '--overwrite', '--value', JSON.stringify(passed)]);
+      off.includes(role) ? before?.[role] : now[role]?.revisionWeights[0]?.revisionId;
+    const { data: passed } = passedSchema.safeParse({ public: idOf('public'), back: idOf('back') });
+    if (passed) {
+      const put = ['ssm', 'put-parameter', '--name', passedName(this.stage), '--type', 'String'];
+      await this.#aws([...put, '--overwrite', '--value', JSON.stringify(passed)]);
+    }
+    const what = passed
+      ? 'Its new version is there, but nobody has checked it.'
+      : 'So no version of the service has passed all checks yet, and there is none to go back to.';
+    return off.map(
+      (role) =>
+        `${functionNames(this.stage)[role]} is turned off. ${what} Deploy again once it is on. ` +
+        'If its limit for the day is used up, that is after midnight in UTC.',
+    );
   }
 
   /** Gets the code of the back as it was, and says where it is now. */

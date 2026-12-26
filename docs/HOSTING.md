@@ -242,6 +242,9 @@ trying it out, and too little for a second person. By AWS's docs it has to be 2:
 
 `/trackmelt/<stage>/passed` in the Parameter Store has the versions that passed last.
 
+**If a function is off during a deploy, deploy again once it is on.** Nobody could check its new version, and the watcher turns it on at
+midnight in UTC all the same. The deploy says so when that happens.
+
 **A change to the tables may only add something.** The version before keeps running on the new tables until step 6, and again after a
 step 7 that failed. What is no longer used goes one release later. The same goes for the rights that `pnpm tables` takes away.
 

@@ -354,11 +354,45 @@ describe('a deploy with the service', () => {
       ['get-web-function-endpoint', () => endpoint(100)],
       ...[passed, ...asAccount()],
     ];
-    await stage().deploy(release);
+    const left = await stage().deploy(release);
+    expect(left).toEqual([
+      expect.stringMatching(
+        /^trackmelt-dev-public is turned off.*nobody has checked it. Deploy again/,
+      ),
+    ]);
     expect(serviceIn('alchemy deploy')[0]?.off).toEqual(['public']);
     expect(vi.mocked(findApiProblems).mock.lastCall?.[0].off).toEqual(['public']);
     // Nobody could check the new one for visitors.
     expect(savedAsPassed()).toEqual([{ public: 'public-1', back: 'new' }]);
+  });
+
+  it('says what to do if one is turned off before any version has passed', async () => {
+    let isOff = false;
+    answers = [
+      // The watcher does that while the first checks run.
+      [
+        'get-web-function-endpoint --function-name trackmelt-dev-public',
+        () => endpoint(isOff ? 0 : 100),
+      ],
+      ...asAccount(),
+    ];
+    vi.mocked(findApiProblems).mockImplementationOnce(async () => {
+      isOff = true;
+      return ['/v1/offer answers 503, not 200'];
+    });
+    const left = await stage().deploy(release);
+    expect(left).toEqual([
+      expect.stringMatching(
+        /^trackmelt-dev-public is turned off. So no version.*after midnight in UTC/,
+      ),
+    ]);
+    expect(vi.mocked(findApiProblems).mock.calls.map(([{ off }]) => off)).toEqual([[], ['public']]);
+    expect(savedAsPassed()).toEqual([]);
+    expect(steps()).not.toContain('back again');
+    // Later, with both on, all is well.
+    isOff = false;
+    expect(await stage().deploy(release)).toEqual([]);
+    expect(savedAsPassed()).toEqual([{ public: 'new', back: 'new' }]);
   });
 
   it('stops if AWS does not say whether one is off', async () => {

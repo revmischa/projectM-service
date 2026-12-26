@@ -17,6 +17,8 @@ class FakeSite implements Site {
   isStateLost = false;
   domainProblem = '';
   checkProblem = '';
+  /** What a deploy says that there is left to do. */
+  left: string[] = [];
   /** Stops at this step, as if the program had been interrupted there. */
   stopAt = '';
   steps: string[] = [];
@@ -85,6 +87,7 @@ class FakeSite implements Site {
     this.bucket ??= new Map();
     // Alchemy would delete what the stack no longer has.
     this.live = release;
+    return this.left;
   }
 
   async inspect(release: Release) {
@@ -339,6 +342,12 @@ describe('two stages with one bucket', () => {
     prod.bucket = null;
     await expect(runOn(dev, 'deploy')).rejects.toThrow('Deploy prod first');
     expect([dev.steps, prod.bucket]).toEqual([[], null]);
+  });
+
+  it('say what a deploy has left to do', async () => {
+    dev.left = ['Deploy again tomorrow'];
+    await runOn(dev, 'deploy');
+    expect(said).toContain('Deploy again tomorrow');
   });
 
   it('send what both show only once', async () => {

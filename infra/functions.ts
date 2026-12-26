@@ -2,6 +2,7 @@ import * as AWS from '@alchemy.run/aws';
 import * as Output from 'alchemy/Output';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
+import { BEHAVIOR_DEFAULTS } from './api.ts';
 import { SECRETS_OF, secretName, secretsPath } from './secrets.ts';
 import type { Settings } from './settings.ts';
 import {
@@ -167,6 +168,7 @@ export const functionBehaviors = (
     ['/mcp', 'public'],
   ] as const
 ).map(([pathPattern, targetOriginId]) => ({
+  ...BEHAVIOR_DEFAULTS,
   pathPattern,
   targetOriginId,
   viewerProtocolPolicy: 'https-only' as const,
@@ -180,6 +182,8 @@ export const functionBehaviors = (
     | 'DELETE'
   )[],
   cachedMethods: ['GET' as const, 'HEAD' as const],
+  // CloudFront can't, for what it doesn't keep.
+  compress: false,
   cachePolicyId: AWS.CloudFront.MANAGED_CACHING_DISABLED_POLICY_ID,
   // Everything except `Host`, by which Lambda finds the function. With `Authorization`: a deploy checks that.
   originRequestPolicyId: AWS.CloudFront.MANAGED_ALL_VIEWER_EXCEPT_HOST_HEADER_POLICY_ID,

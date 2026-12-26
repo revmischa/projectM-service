@@ -50,8 +50,8 @@ export interface Site {
   files(): Promise<Files | null>;
   /** Whether Alchemy knows of this stage, here. Without that it would make everything anew. */
   hasState(): Promise<boolean>;
-  /** Without a release, only makes the bucket for the files. */
-  deploy(release: Release | null): Promise<void>;
+  /** Without a release, only makes the bucket for the files. Returns what there is left to do. */
+  deploy(release: Release | null): Promise<string[]>;
   /** Waits until the release shows up, and returns everything that is wrong with it. */
   inspect(release: Release): Promise<{ url: string; problems: string[] }>;
   report(): Promise<string>;
@@ -160,7 +160,7 @@ async function show(
   const notes = notesOf(site.stage);
   await noteTried(files, site.stage, release);
   await files.write(notes.live, JSON.stringify(release.id));
-  await site.deploy(release);
+  for (const text of await site.deploy(release)) log(text);
   await inspect(site, release, log);
   await files.write(notes.history, JSON.stringify(withRelease(history, release.id)));
   await files.write(notes.tried, '[]');
