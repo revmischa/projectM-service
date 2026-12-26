@@ -18,7 +18,7 @@ type Answer = string | Error;
 
 const ACCOUNT = '111122223333';
 let dir = '';
-let ran: { line: string; env: Env }[] = [];
+let ran: { line: string; env: Env; input: string | null }[] = [];
 /** By what the command contains. The first that fits counts, and all others say nothing. */
 let answers: [part: string, answer: (env: Env) => Answer][] = [];
 const linesWith = (part: string) => ran.filter(({ line }) => line.includes(part));
@@ -29,9 +29,15 @@ beforeEach(async () => {
   answers = [];
   vi.mocked(spawn).mockImplementation(((command: string, args: string[], { env }: { env: Env }) => {
     const line = [command, ...args].join(' ');
-    ran.push({ line, env });
+    const call = { line, env, input: null as string | null };
+    ran.push(call);
     const answer = answers.find(([part]) => line.includes(part))?.[1](env) ?? '';
-    const child = { stdout: new EventEmitter(), stderr: new EventEmitter(), stdin: null };
+    const stdin = {
+      end: (text: string) => {
+        call.input = text;
+      },
+    };
+    const child = { stdout: new EventEmitter(), stderr: new EventEmitter(), stdin };
     const events = Object.assign(new EventEmitter(), child);
     setImmediate(() => {
       const isFailure = answer instanceof Error;
@@ -55,6 +61,7 @@ const asAccount = (): typeof answers => [
   ['get-caller-identity', () => ACCOUNT],
   ['export-credentials', () => credentials('ID')],
   ['describe-key', () => key],
+  ['get-parameters', () => JSON.stringify({ Parameters: [] })],
 ];
 const stage = (env: Env = {}, name: Stage = 'dev') =>
   new AwsSite(
@@ -146,6 +153,58 @@ describe('the state', () => {
     expect(linesWith('head-bucket')[0]?.line).toContain(`alchemy-state-trackmelt-prod-${ACCOUNT}`);
     await expect(stage({}, 'prod').destroy()).rejects.toThrow('not on this computer');
     expect(linesWith('alchemy destroy')).toEqual([]);
+  });
+});
+
+describe('the secrets', () => {
+  const release = smallSite().release;
+
+  it('are made before the first deploy, and shown to nobody', async () => {
+    answers = asAccount();
+    await stage().deploy(release);
+    const made = linesWith('put-parameter');
+    expect(made.map(({ line }) => /--name (\S+)/.exec(line)?.[1])).toEqual([
+      '/trackmelt/dev/secrets/LINK_SECRET',
+      '/trackmelt/dev/secrets/WORKER_TOKEN',
+      '/trackmelt/dev/secrets/OPERATOR_TOKEN',
+      '/trackmelt/dev/secrets/DOWNLOADS_PRIVATE_KEY',
+    ]);
+    const values = made.map(({ input }) => input ?? '');
+    for (const value of values) {
+      expect(value.length).toBeGreaterThan(32);
+      // Of a key in PEM, the first line is the same in all.
+      const part = value.split('\n')[1] ?? value;
+      const seen = ran.flatMap(({ line, env }) => [line, ...Object.values(env)]).join('\n');
+      expect(seen).not.toContain(part);
+    }
+    for (const { line } of made) expect(line).toContain('--type SecureString');
+    const [deploy] = linesWith('alchemy deploy');
+    expect(deploy?.env.SITE_DOWNLOADS_KEY).toContain('BEGIN PUBLIC KEY');
+  });
+
+  it('are neither made by a preview nor for a stage without the API', async () => {
+    answers = asAccount();
+    await stage().preview(release);
+    expect(linesWith('alchemy plan')[0]?.env.SITE_DOWNLOADS_KEY).toContain('BEGIN PUBLIC KEY');
+    await stage({ SITE_DOWNLOADS_KEY: 'left over' }, 'prod').deploy(release);
+    expect(linesWith('alchemy deploy')[0]?.env.SITE_DOWNLOADS_KEY).toBeUndefined();
+    expect(linesWith('put-parameter')).toEqual([]);
+  });
+
+  it('stop a deploy if AWS does not say whether they are there', async () => {
+    answers = [['get-parameters', () => new Error('AccessDenied')], ...asAccount()];
+    await expect(stage().deploy(release)).rejects.toThrow('AccessDenied');
+    expect(linesWith('alchemy deploy')).toEqual([]);
+  });
+
+  it('go with the stage', async () => {
+    await writeState({});
+    answers = asAccount();
+    await stage().destroy();
+    const names = /--names (.*?) --output/.exec(linesWith('delete-parameters')[0]?.line ?? '')?.[1];
+    expect(names?.split(' ')).toHaveLength(5);
+    expect(names).toContain('/trackmelt/dev/watcher');
+    expect(names).not.toContain('prod');
   });
 });
 

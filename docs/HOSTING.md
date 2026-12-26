@@ -1,6 +1,7 @@
 # Hosting the page
 
-`infra/` puts the page, its loops and the samples on trackmelt.com, without the API. The page gets `data-soon` on its
+`infra/` puts the page, its loops and the samples on trackmelt.com, without the API. `dev` also has
+[what the API needs](#what-the-api-needs), and `prod` gets it once `hasApi` is set for it in `infra/stage.ts`. The page gets `data-soon` on its
 `<html>`, and says that it opens soon. [Alchemy](https://alchemy.run) sets it up in AWS. The [plan](PLAN.md) has what
 comes after.
 
@@ -16,7 +17,7 @@ it does anything if one is missing, or if the AWS CLI is set up for another acco
 | `SITE_PROD_ACCOUNT_ID` | For `dev`, if `prod` is in another account                   |
 | `SITE_DEV_ACCOUNT_ID`  | For `prod`, if `dev` is in another account                   |
 | `SITE_STATE_DIR`       | For `dev`, a folder to keep [its state](#what-alchemy-knows) |
-| `SITE_ALERT_EMAIL`     | Who gets the emails about spending                           |
+| `SITE_ALERT_EMAIL`     | Who gets the emails about spending and alarms                |
 | `AWS_PROFILE`          | What the AWS CLI uses, or any other way of signing it in     |
 | `DATA_DIR`             | The presets, loops and samples, as for the service           |
 
@@ -51,7 +52,10 @@ deleted: Alchemy refuses any plan that would delete or replace a part of it.
 
 ## One bucket for both
 
-The songs are large, so both stages read them from one bucket, and each file is stored and sent once. It belongs to `prod`.
+The songs of the samples are large, so both stages read the page, the presets, the loops and the samples from one bucket, and
+each file is stored and sent once. It belongs to `prod`. Songs and videos of customers are never in it. They have
+[a bucket for each stage](#what-the-api-needs).
+
 Folders are named by a hash of their files, so releases of both can be in it side by side.
 
 - **`dev` only adds.** It never replaces or deletes a file, and `pnpm site destroy dev` leaves them all. Bringing `dev` back
@@ -69,11 +73,11 @@ missing. Deploy `dev` again then.
 ## What Alchemy knows
 
 Alchemy notes what it has made, and changes or deletes only that. For `prod` this is in a bucket of its own, encrypted with a
-key for $1 a month, since the API will bring secrets.
+key for $1 a month.
 
-For `dev` it is in `SITE_STATE_DIR`, on the computer that deploys it. It has no secrets now, so there is no key. Keep the
+For `dev` it is in `SITE_STATE_DIR`, on the computer that deploys it. It has [no secrets](#secrets), so there is no key. Keep the
 folder, and out of the repository. Without it, `pnpm site deploy dev` stops instead of making a second site, and the first
-one has to be deleted by hand in the AWS console. Before `dev` gets secrets, it needs an encrypted state again.
+one has to be deleted by hand in the AWS console.
 
 ## Withdrawing a loop or a sample
 
@@ -129,7 +133,7 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
   million requests and $0.10 per million runs, and **nothing stops it**. So the address of `dev` isn't for the public.
 - **Requests to S3** come from CloudFront, once for each file and place that asks, and never for an address that the release
   doesn't have.
-- **After `pnpm site destroy dev`** nothing of `dev` costs anything. What only `dev` showed goes with the next
+- **After `pnpm site destroy dev`** nothing of `dev` costs anything, and its database, videos and secrets are gone. What only `dev` showed goes with the next
   deploy of `prod`.
 
 The plan has 100 GB and a million requests a month. AWS sends an email at 50, 80 and 100 GB. More never costs anything.
@@ -146,8 +150,11 @@ Everything that can have tags has `app` (`trackmelt`), `stage`, and `part`:
 | `media`  | The bucket with the files, for both stages under `prod` |
 | `state`  | Alchemy's bucket and its key, only for `prod`           |
 | `budget` | The budget                                              |
+| `api`    | The database, the queue and the alarms                  |
+| `videos` | The bucket with songs and videos of customers           |
 
-CloudFront's functions and access controls can't have tags, and the hosted zone isn't made here.
+CloudFront's functions, access controls and keys can't have tags, and the hosted zone isn't made here. Alchemy can't give
+any to the function that watches the cost, which is free, nor to its schedule and the role of that.
 
 **Tags have to be switched on once**, by someone who can open Billing in the account that pays. In an organization that is
 its management account.
@@ -174,14 +181,124 @@ our functions and the spending by part. Who asked for what is not recorded: acce
 Cache and header policies of our own, access logs, a store for the functions, and more than 5 behaviors or 5 firewall
 rules. So the functions in `infra/edge/` set the headers and the caching.
 
+## What the API needs
+
+Only on `dev` for now. It is everything except the two functions that the service will run in.
+
+| What                          | How it is set up                                                                                                                                                                                     |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Database                      | A cluster of Aurora DSQL. That of `prod` can't be deleted                                                                                                                                            |
+| Songs and videos of customers | A bucket for each stage. The service deletes what its database doesn't know, so with a common one, `dev` would delete the videos of `prod`                                                           |
+| `/videos/*`                   | Only shows videos, only from that bucket, and only with a link that the service signed. Nothing is cached. The link has the name for saving a video, which `infra/edge/name.js` puts into the answer |
+| Uploads                       | Go straight to the bucket, with a link that is signed for one name and size. S3 only accepts them from the page of this stage                                                                        |
+| Queue                         | Keeps a message for an hour, since what it was about is in the database                                                                                                                              |
+| Listener                      | A role that can receive and delete messages of this one queue. The service will hand it to the worker, for an hour each time                                                                         |
+| Alerts                        | A topic that sends emails. **AWS sends one with a link first, and nothing else arrives before somebody opens that**                                                                                  |
+| Watcher                       | Turns the service off before it costs too much, see [below](#the-limit-on-cost)                                                                                                                      |
+
+The page may also send songs to that bucket: its content security policy names the address. Videos come from the site's own.
+
+With a domain, the firewall blocks an address after 900 requests in a minute to `/v1/*` and `/mcp`, with a plain 403. That leaves out
+`/v1/back/*`, where the worker and Stripe call. The service has a limit of its own of 600, and says why, but each copy of it counts by
+itself. `dev` has no firewall. One would be $5 a month and $1 for the rule, by the hour, and $0.60 per million requests, so
+trying the rule there for an afternoon costs cents.
+
+A deploy prints what the service gets as its settings, under `api`:
+
+| Setting of the service                                                   | Where it comes from                                      |
+| ------------------------------------------------------------------------ | -------------------------------------------------------- |
+| `DATABASE_URL`                                                           | `postgres://<role>@<database>/postgres`                  |
+| `S3_BUCKET`, `QUEUE_URL`, `QUEUE_LISTENER_ROLE`                          | `bucket`, `queue`, `listenerRole`                        |
+| `DOWNLOADS_URL`, `DOWNLOADS_KEY_ID`                                      | The address of the site, and `downloadsKey`              |
+| `LINK_SECRET`, `WORKER_TOKEN`, `OPERATOR_TOKEN`, `DOWNLOADS_PRIVATE_KEY` | [The Parameter Store](#secrets), when the service starts |
+
+### Secrets
+
+The first deploy makes them and puts them into AWS's Parameter Store, encrypted, as `/trackmelt/<stage>/secrets/<name>`. Later ones
+leave them as they are. Alchemy only knows their names, so they are neither in what a deploy prints nor in its state. The
+service has to read them there when it starts: as settings of a function, anyone who can look at the function could read
+them, and Alchemy would note them. Standard parameters are free.
+
+Each function gets the right to read its own, and no others. `SECRETS_OF` in `infra/secrets.ts` has the list:
+
+| Secret                  | Visitors | Videos and payments | What else reads it                             |
+| ----------------------- | -------- | ------------------- | ---------------------------------------------- |
+| `LINK_SECRET`           | yes      | yes                 |                                                |
+| `DOWNLOADS_PRIVATE_KEY` | yes      | yes                 | A deploy, for the public key that goes with it |
+| `WORKER_TOKEN`          |          | yes                 | Whoever sets up the worker                     |
+| `OPERATOR_TOKEN`        |          | yes                 | The watcher                                    |
+
+To change one, delete its parameter and deploy again. With a new `DOWNLOADS_PRIVATE_KEY`, links to videos from before stop working.
+The worker needs the new `WORKER_TOKEN` too. To read it:
+
+```sh
+aws ssm get-parameter --with-decryption --name /trackmelt/dev/secrets/WORKER_TOKEN --query Parameter.Value --output text
+```
+
+### The limit on cost
+
+`infra/watcher/` is a small function that runs every five minutes. It asks CloudWatch what the two functions of the service have
+used since midnight in UTC, and multiplies that with [Lambda's prices](https://aws.amazon.com/lambda/pricing/). It goes by the names `trackmelt-<stage>-public` and
+`trackmelt-<stage>-back`, and does nothing as long as there are none.
+
+| When                                | Visitors, $1 a day                                 | Videos and payments, $3 a day |
+| ----------------------------------- | -------------------------------------------------- | ----------------------------- |
+| Half of it is used                  | An email, and the service stops giving free videos | An email                      |
+| All of it is used                   | Off, with an email                                 | Off, with an email            |
+| The first run after midnight in UTC | On again                                           | On again                      |
+
+- **Off** is a `rateLimit` of 0, and the function then answers 503. It needs nothing of the service for that, and does it
+  before everything else.
+- **The numbers are some minutes old**, so a day can cost more than the limit.
+- **Memory counts at its peak** of the day. AWS bills what is used at each moment, so the bill is a bit lower.
+- **After a deploy** that turned a function on, the next run turns it off again. When the functions are added here, a deploy has to
+  leave a `rateLimit` of 0 as it is. Without one in the settings, Alchemy removes it.
+- **By hand**: a function that you turn off stays off, until you turn it on.
+- **Its notes** are in the parameter `/trackmelt/<stage>/watcher`, which a deploy never touches.
+- **Once an hour** it also asks the service to clean up, and sends an email if that hasn't worked for three hours.
+
+### Alarms
+
+| Alarm            | When                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------ |
+| `WatcherFails`   | It failed in two of three runs. Until it works, nothing limits the cost              |
+| `WatcherStopped` | It hasn't run for 15 minutes                                                         |
+| `NoWorker`       | No worker has listened to the queue for 15 minutes. On `dev`, that is so without one |
+| `WorkWaits`      | A message is 15 minutes old. A worker listens, but doesn't take it                   |
+
+Each sends an email when it starts and when it is over. Ten alarms are free in an account, and both stages together have eight.
+
+### What it costs
+
+| A month                                                         | About                                   |
+| --------------------------------------------------------------- | --------------------------------------- |
+| DSQL, the first 100,000 units and 1 GB of all accounts together | $0.00, then $8 a million and $0.33 a GB |
+| SQS, with one worker                                            | $0.00, about 130,000 of a million free  |
+| The watcher, its schedule, its emails and four alarms           | $0.00, within what is free              |
+| Parameters, key for links, roles                                | $0.00                                   |
+| Videos and songs                                                | $0.023 per GB                           |
+
+## Rights of the two functions
+
+They come with the functions, and each gets only its own. The bucket is the one for customers.
+
+| What                                | Visitors                         | Videos and payments                         |
+| ----------------------------------- | -------------------------------- | ------------------------------------------- |
+| `uploads/*`                         | read, write, delete              | read, write, delete                         |
+| `videos/*`                          | read, delete                     | read, write, delete                         |
+| `database-name`                     | nothing                          | read, write                                 |
+| The list of the bucket              | yes                              | yes                                         |
+| The database, by a login of its own | `dsql:DbConnect` to this cluster | the same                                    |
+| The queue                           | send                             | send, and `sts:AssumeRole` for the listener |
+| [Secrets](#secrets)                 | its two                          | all four                                    |
+
+The service notes in `database-name` whose files these are. No rule deletes it, and CloudFront can't read it.
+
 ## Where the API will go
 
 | Part                                                                                  | Where                                                           | A month            |
 | ------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ------------------ |
 | Behaviors `/v1/*` and `/mcp` to the public Web Function, `/v1/back/*` to a second one | `orderedCacheBehaviors` and a second origin in `infra/stack.ts` | $0 to $11.60, idle |
-| A behavior for `/videos/*` to S3, with a key group that signs the links               | one more in `orderedCacheBehaviors`                             | $0.00              |
-| A limit on requests per address                                                       | a rate-based rule in `Firewall`                                 | in the plan        |
-| What turns the public function off                                                    | A small function on a schedule, which looks at its use          | $0.10              |
 | Logs, kept for 30 days                                                                | `AWS.Logs.LogGroup`, with the tags above                        | cents              |
 
 An environment with 2 vCPUs and 2 GB that is busy all day costs $5.42 **a day**, from
@@ -194,8 +311,11 @@ to be measured on `dev`, see the [plan](PLAN.md#hosting) for what follows from i
 
 **Conditions before the API goes live:**
 
-- the lowest `rateLimit`, which is 100 a second, from its first deploy on,
-- and a shut-off that has really turned the function off once, on `dev`. `rateLimit: 0` does that, and it then answers 503.
+- the lowest `rateLimit`, which is 100 a second, and the lowest `maxEnvironments`, which is 2, from its first deploy on,
+- the [rights below](#rights-of-the-two-functions), and none to the shared bucket,
+- a login to the database for visitors that can read and write rows, and can't change tables. A deploy then goes in this order:
+  the back function, which updates the tables, the rights to new ones, and the function for visitors,
+- and [the shut-off](#the-limit-on-cost) has really turned a function off once, on `dev`.
 
 The page, loops and samples keep coming from S3 in that step, so they stay up while the function is off.
 

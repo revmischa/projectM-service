@@ -10,8 +10,8 @@ export interface CloudFrontOptions {
 }
 
 /**
- * Links to files in a bucket behind CloudFront. It has to pass `response-content-disposition` on to S3,
- * which then sends the name of the file.
+ * Links to files in a bucket behind CloudFront. The signature covers `response-content-disposition`, but CloudFront
+ * doesn't pass that on to S3. A function there puts it into the answer, see `infra/edge/name.js`.
  */
 export function cloudFrontLinks(settings: CloudFrontOptions): Storage['downloadUrl'] {
   const { url: base, keyPairId, privateKey } = settings;
