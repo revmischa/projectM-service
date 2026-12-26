@@ -48,7 +48,7 @@ export function limitRequests(options: RequestLimitOptions): MiddlewareHandler<R
     const isOurs =
       (/^\/(v1\/back\/worker|files)\//.test(c.req.path) && isWorker?.(c)) ||
       // A pause has to work above all on a day when everything is at its limit.
-      (/^\/v1\/back\/(clean-up|pause)$/.test(c.req.path) && isOperator?.(c));
+      (/^\/v1\/back\/(clean-up|pause|take-down)$/.test(c.req.path) && isOperator?.(c));
     if (isHealthCheck || isOurs) c.set('isExempt', true);
     if (!isOurs) {
       try {

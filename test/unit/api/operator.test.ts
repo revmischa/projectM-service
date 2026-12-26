@@ -29,7 +29,7 @@ const order = async (spec = FREE_SPEC, uploadId?: string) =>
     ...{ uploadId: uploadId ?? (await h.upload()), spec, selection: random },
   });
 
-it.each(['clean-up', 'pause'])('lets nobody else call %s', async (path) => {
+it.each(['clean-up', 'pause', 'take-down'])('lets nobody else call %s', async (path) => {
   expect((await post(path, {}, 'wrong')).status).toBe(401);
 });
 
@@ -103,5 +103,53 @@ describe('pause', () => {
       Array(4).fill(400),
     );
     await h.service.createAccount('192.0.2.7');
+  });
+});
+
+describe('take-down', () => {
+  const FILE = { status: 200 };
+
+  it('deletes a song and all its videos by a link to one of them, and nothing else', async () => {
+    const uploadId = await h.upload();
+    const [first, second, other] = await inOrder([uploadId, uploadId, undefined], async (song) => {
+      const { id } = await order(FREE_SPEC, song);
+      await h.worker.runOnce();
+      return { id, key: await h.videoOf(id) };
+    });
+    if (!first || !second || !other) throw new Error('Not made');
+    const link = h.service.videoUrl(await h.service.getRender(h.account, first.id));
+    h.clock.now += 60 * 60 * 1000;
+    // Twice, as if the answer got lost.
+    for (const _ of [1, 2]) {
+      const response = await post('take-down', { video: link });
+      expect(response).toMatchObject(FILE);
+      expect(await response.json()).toEqual({ accountId: h.account.id, uploadId, videos: 2 });
+    }
+    const keys = [first.key, second.key, other.key, `uploads/${uploadId}`];
+    const left = await inOrder(keys, (key) => h.storage.exists(key));
+    expect(left).toEqual([false, false, true, false]);
+    expect(h.service.videoUrl(await h.service.getRender(h.account, second.id))).toBeNull();
+    // The rest of the account goes on.
+    expect((await order(PAID_SPEC)).status).toBe('queued');
+  });
+
+  it('closes the account as well, also one that is closed already', async () => {
+    const { id } = await order();
+    await h.worker.runOnce();
+    const video = await h.videoOf(id);
+    const waiting = await order();
+    for (const _ of [1, 2]) {
+      expect(await post('take-down', { video: id, closeAccount: true })).toMatchObject(FILE);
+    }
+    expect(await h.storage.exists(video)).toBe(false);
+    expect((await h.store.render(waiting.id, h.account.id))?.error?.code).toBe('canceled');
+    await expect(order()).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('says when there is no such video, or no name of one', async () => {
+    expect((await post('take-down', { video: 'ren_nothing' })).status).toBe(404);
+    for (const body of [undefined, {}, { video: '' }, { video: 'https://example.com/?a=1' }]) {
+      expect((await post('take-down', body)).status).toBe(400);
+    }
   });
 });
