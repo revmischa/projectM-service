@@ -170,17 +170,27 @@ export class AwsSite implements Site {
     await this.#updateDatabase(before.api);
     const { address } = before;
     const passed = await this.#passed();
-    // As late as possible, since the watcher may turn one off or on at any time. Before any version has passed, they
-    // are off because of that, and have to be on to pass.
-    const off = passed ? offIn(await this.#endpoints()) : [];
-    await this.#deployFunctions(release, { ...service, address, off, isOpen: true });
-    let now: Endpoints;
+    const open = async () => {
+      // As late as possible, since the watcher may turn one off or on at any time. Before any version has passed, they
+      // are off because of that, and have to be on to pass.
+      const off = passed ? offIn(await this.#endpoints()) : [];
+      await this.#deployFunctions(release, { ...service, address, off, isOpen: true });
+    };
+    let now: Endpoints = {};
     let problems: string[];
-    do {
-      now = await this.#endpoints();
-      problems = await this.#findApiProblems(commit, offIn(now));
-      // The watcher may have turned one off in the meantime, and then that is all that was wrong.
-    } while (problems.length > 0 && `${offIn(await this.#endpoints())}` !== `${offIn(now)}`);
+    try {
+      // CloudFront refuses a change to the site if one of its origins changes at that moment, and Alchemy does both at
+      // once. The second time, only the site is left to change.
+      await open().catch(open);
+      do {
+        now = await this.#endpoints();
+        problems = await this.#findApiProblems(commit, offIn(now));
+        // The watcher may have turned one off in the meantime, and then that is all that was wrong.
+      } while (problems.length > 0 && `${offIn(await this.#endpoints())}` !== `${offIn(now)}`);
+    } catch (error) {
+      // By then, the functions may have a new version that nobody has checked.
+      problems = [String(error)];
+    }
     if (problems.length === 0) return this.#savePassed(now, passed);
     const failed = passed ? await this.#putBack(before.api, passed) : await this.#turnOff();
     const done = passed
