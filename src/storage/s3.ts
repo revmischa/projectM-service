@@ -20,8 +20,8 @@ import { KEY, type KnownFiles, type Storage, type Transfer } from './storage.ts'
 /** A request can have 5 GB at most, and a video 10,000 parts. After a break, one part is sent again. */
 const PART_BYTES = 64 * 1024 ** 2;
 
-/** Not a `KEY`, so nothing else takes it for a song. */
-const ORIGIN_KEY = 'uploads/.database';
+/** Not next to songs or videos, where a rule of the bucket may delete what is old. */
+const ORIGIN_KEY = 'database-name';
 
 /** Without this, the links would ask for the checksum of an empty file, and S3 would refuse every other. */
 export const s3Client = (config: S3ClientConfig) =>

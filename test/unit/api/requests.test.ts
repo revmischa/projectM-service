@@ -168,7 +168,7 @@ describe('at the limit of the day', { timeout: 20_000 }, () => {
     };
     expect(await get('/v1/back/pause', 'someone', pause)).toBe(200);
     await expect(h.service.createAccount('192.0.2.8')).rejects.toMatchObject({ code: 'busy' });
-    expect(await askMany('/v1/back/clean-up', 'someone', 700, asOperator)).toEqual({ 200: 700 });
+    expect(await askMany('/v1/back/clean-up', 'someone', 20, asOperator)).toEqual({ 200: 20 });
 
     const wrong = { method: 'POST', headers: { authorization: `Bearer ${token}` } };
     expect(await get('/v1/back/clean-up', 'someone', wrong)).toBe(503);

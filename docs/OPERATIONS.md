@@ -216,10 +216,10 @@ can't tell which one it is. The `dev` stage never has the plan, so don't open th
 Start with a new database. The service doesn't move files, so songs and videos from before would be missing.
 
 **Each service needs a bucket of its own.** Cleaning up deletes the files that the database doesn't know, and to another
-database those are all of them. So the first clean-up leaves the name of its database in the bucket, as `uploads/.database`.
-With any other database, none of these files are deleted, `clean up failed` is logged at the step `leftovers`, and
-`/v1/back/clean-up` answers 500. If the files do belong to the new database, delete `uploads/.database`, and the next
-clean-up puts the new name there.
+database those are all of them. So the first clean-up leaves the name of its database in the bucket, as `database-name`. The
+service has to be able to read and write that file, and no rule of the bucket may delete it. With any other database, none
+of these files are deleted, `clean up failed` is logged at the step `leftovers`, and `/v1/back/clean-up` answers 500. If the
+files do belong to the new database, delete `database-name`, and the next clean-up puts the new name there.
 
 ## Signing in with Google
 
