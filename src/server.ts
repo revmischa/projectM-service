@@ -159,8 +159,6 @@ export async function startServer(
     );
   }
   if (operatorToken) app.route('/', operatorRoutes({ service, log, token: operatorToken }));
-  const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
-  app.route('/', presetFileRoutes(catalog, presetFiles));
 
   const queue = new LocalQueue({ store, storage, copies, budget, log, ...times });
   if (token) {
@@ -189,7 +187,12 @@ export async function startServer(
     '/',
     healthRoutes({ commit, store, ...(remoteWorker ? { remoteWorker } : { worker }) }),
   );
-  app.route('/', pageRoutes({ catalog, dataDir: config.dataDir }));
+  // With a role, the page and the presets come from elsewhere, and their files may not even be here.
+  if (!config.role) {
+    const presetFiles = { thumbnails: join(presets, 'thumbnails'), pack: join(presets, 'pack') };
+    app.route('/', presetFileRoutes(catalog, presetFiles));
+    app.route('/', pageRoutes({ catalog, dataDir: config.dataDir }));
+  }
 
   // Reads what was sent before this start.
   await saveSent();
