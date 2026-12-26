@@ -1,0 +1,56 @@
+#!/bin/bash
+# Runs once, as root in the virtual machine, when it starts for the first time.
+set -euxo pipefail
+export HOME=/root DEBIAN_FRONTEND=noninteractive
+# shellcheck source=/dev/null
+. /etc/worker/settings
+node=v24.24.0
+node_sha256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+app=/opt/worker
+
+apt-get update
+apt-get install -y --no-install-recommends docker.io docker-buildx git xz-utils
+
+curl -fsSLo /tmp/node.tar.xz "https://nodejs.org/dist/$node/node-$node-linux-x64.tar.xz"
+echo "$node_sha256  /tmp/node.tar.xz" | sha256sum --check --quiet
+tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
+rm /tmp/node.tar.xz
+
+git init -q "$app"
+git -C "$app" fetch -q --depth 1 https://github.com/revmischa/projectM-service.git "$COMMIT"
+git -C "$app" checkout -q FETCH_HEAD
+cd "$app"
+npm install -g "$(node -p 'require("./package.json").packageManager')"
+pnpm install --prod --frozen-lockfile
+scripts/fetch-presets.sh
+docker build -t projectm-renderer renderer
+docker builder prune -af
+
+useradd --system --user-group --groups docker --home-dir /var/lib/worker --create-home worker
+chown worker: /etc/worker/token
+mkdir -p data/work
+chown worker: data data/work
+
+# Docker runs as root in here. The wall around it is the virtual machine, which holds nothing else.
+cat > /etc/systemd/system/worker.service <<EOF
+[Unit]
+Description=Renders videos
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=worker
+WorkingDirectory=$app
+Environment=ALLOW_ROOT_DOCKER=true WORKER_TOKEN_FILE=/etc/worker/token
+EnvironmentFile=/etc/worker/settings
+ExecStart=/usr/local/bin/node src/worker-main.ts
+Restart=always
+RestartSec=10
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable --now worker
