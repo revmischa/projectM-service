@@ -109,8 +109,9 @@ let session = {
 const isSaved = () => session.signIns.length > 0;
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+/** Undefined if it isn't on offer. */
 const costOf = (quality, fps = 30) =>
-  offer.prices.find((price) => price.quality === quality && price.fps === fps).credits;
+  offer.prices.find((price) => price.quality === quality && price.fps === fps)?.credits;
 const canPay = (credits) => credits <= account.credits;
 
 /** While a tab holds the lock, the others wait. An answer that never comes must not hold it forever. */
@@ -186,6 +187,11 @@ function drawPrices() {
   const locked = [];
   for (const input of document.querySelectorAll('[name="quality"]')) {
     const cost = costOf(input.value, fps);
+    input.parentElement.hidden = cost === undefined;
+    if (cost === undefined) {
+      if (input.checked) document.querySelector('[name="quality"]').checked = true;
+      continue;
+    }
     input.nextElementSibling.textContent = price(cost) || ', free';
     input.disabled = !creditsForSale && !canPay(cost);
     if (!input.disabled) continue;
@@ -709,6 +715,7 @@ function finished(card, render) {
 
   const better = Object.entries({ '1080p': '1080p', '4k': '4K' })
     .filter(([quality]) => render.quality !== '4k' && quality !== render.quality)
+    .filter(([quality]) => costOf(quality, render.fps) !== undefined)
     .map(([quality, name]) => {
       const cost = costOf(quality, render.fps);
       const textContent = `${name}${price(cost)}`;

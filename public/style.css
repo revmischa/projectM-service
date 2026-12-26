@@ -580,6 +580,7 @@ dialog p {
   margin-top: 1rem;
 }
 
+.choices label[hidden],
 .key[hidden],
 .sign-ins[hidden],
 .actions[hidden] {

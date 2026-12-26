@@ -1,6 +1,6 @@
 import { z } from '@hono/zod-openapi';
 import { type Preset, presetFilterSchema, presetSchema } from '../presets/catalog.ts';
-import { QUALITIES, type Quality, renderSpecSchema, SPEC_DEFAULTS } from '../render/spec.ts';
+import { renderSpecSchema, SPEC_DEFAULTS } from '../render/spec.ts';
 import { selectionSchema } from '../service/selection.ts';
 import type { RenderService } from '../service/service.ts';
 import type { SignIn } from '../service/sign-in.ts';
@@ -46,7 +46,9 @@ export const offerSchema = z
     }),
     prices: z
       .array(renderSpecSchema.pick({ quality: true, fps: true }).extend({ credits: z.number() }))
-      .openapi({ description: 'What a video costs. 0 is free' }),
+      .openapi({
+        description: 'What a video costs. 0 is free. Only what is listed can be ordered',
+      }),
     freeRendersPerDay: z.number().int(),
     maxSeconds: z
       .object({ free: z.number(), paid: z.number() })
@@ -283,7 +285,7 @@ export const toOffer = async (
 ): Promise<z.infer<typeof offerSchema>> => ({
   creditsForSale: service.creditsForSale,
   newAccount: { credits: await service.startingCredits(ip), freeRendersLeft: FREE_RENDERS_PER_DAY },
-  prices: (Object.keys(QUALITIES) as Quality[]).flatMap((quality) =>
+  prices: service.qualities.flatMap((quality) =>
     ([30, 60] as const).map((fps) => ({ quality, fps, credits: creditCost({ quality, fps }) })),
   ),
   freeRendersPerDay: FREE_RENDERS_PER_DAY,

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
+import { renderSpecSchema } from './render/spec.ts';
 
 const flag = z.stringbool().default(false);
 
@@ -56,6 +57,8 @@ const envSchema = z.object({
   GOOGLE_CLIENT_SECRET: z.string().optional(),
   /** Free credits for new accounts, once a day per address. For previews, so not together with Stripe. */
   STARTING_CREDITS: z.coerce.number().int().min(0).default(0),
+  /** The best quality on offer, for a worker that is too slow for more. */
+  MAX_QUALITY: renderSpecSchema.shape.quality.default('4k'),
   /** Everyone's renders together, in any 24 hours. Set this wherever rendering costs money. */
   MAX_RENDERS_PER_DAY: z.coerce.number().int().min(0).optional(),
   /** The same for a calendar month in UTC. */
@@ -226,6 +229,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     linkSecret: values.LINK_SECRET ?? randomBytes(32).toString('hex'),
     proxies: values.PROXIES,
     startingCredits: values.STARTING_CREDITS,
+    maxQuality: values.MAX_QUALITY,
     renderLimits: {
       perDay: values.MAX_RENDERS_PER_DAY,
       perMonth: values.MAX_RENDERS_PER_MONTH,
