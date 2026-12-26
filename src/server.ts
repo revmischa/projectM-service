@@ -111,7 +111,8 @@ export async function startServer(
       redirectUri: new URL('/v1/session/google/callback', config.publicUrl).href,
     });
   const signIn = new SignIn({ store, service, google, publicUrl: config.publicUrl, log });
-  const downloads = new Downloads(config.downloadLimits);
+  // CloudFront sends the videos then, and there may be several copies of this.
+  const downloads = new Downloads(config.downloadLimits, Date.now, bucket ? store : undefined);
   const saveSent = async () => {
     try {
       await downloads.save((day, bytes) => store.addSent(day, bytes));
