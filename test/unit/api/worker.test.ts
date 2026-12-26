@@ -207,6 +207,19 @@ describe('a worker on another machine', () => {
     expect(await listening.isGone(h.clock.now)).toBe(false);
   });
 
+  it('is not gone if it takes the only video while we look', async () => {
+    const listening = new RemoteWorker(h.store, { listens: true });
+    await worker.runOnce();
+    h.clock.now += 5 * 60_000;
+    await ask();
+    const oldestQueued = h.store.oldestQueued.bind(h.store);
+    vi.spyOn(h.store, 'oldestQueued').mockImplementationOnce(async () => {
+      await worker.runOnce();
+      return oldestQueued();
+    });
+    expect(await listening.isGone(h.clock.now)).toBe(false);
+  });
+
   it.each([
     { lines: [{ time: 'now', level: 'info', message: 'a' }] },
     { lines: [{ time: '2026-01-01T00:00:00Z', level: 'loud', message: 'a' }] },

@@ -124,7 +124,9 @@ export class RemoteWorker {
     if (seconds <= GONE_SECONDS) return false;
     if (!this.#listens || seconds > GONE_IDLE_SECONDS) return true;
     const queuedAt = await this.#store.oldestQueued();
-    return queuedAt === null || now - queuedAt > GONE_SECONDS * 1000;
+    if (queuedAt !== null) return now - queuedAt > GONE_SECONDS * 1000;
+    // It may have taken the last one just now.
+    return ((await this.silentSeconds(now)) ?? 0) > GONE_SECONDS;
   }
 
   /** Null if never. */
