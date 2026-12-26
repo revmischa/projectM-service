@@ -567,7 +567,8 @@ function statusText({ status, error, videoUrl, expiresAt }) {
     return `The song is too long. It can be up to ${maxMinutes()}`;
   }
   if (status === 'failed') return error.message;
-  return videoUrl ? `Kept until ${new Date(expiresAt).toLocaleString()}` : 'Deleted';
+  if (!videoUrl) return 'Deleted';
+  return `Kept until ${new Date(expiresAt).toLocaleString()}. Put it on YouTube or download it to keep it`;
 }
 
 function addVideo(render, first) {
@@ -776,15 +777,18 @@ function finished(card, render) {
   const download = el('a', {
     ...{ href: toSave(render.videoUrl), download: '', textContent: 'Download' },
   });
+  const save = async () => {
+    el('a', { href: toSave(await freshUrl(card, render)), download: '' }).click();
+  };
   download.onclick = (event) => {
     event.preventDefault();
-    run(download, async () => {
-      el('a', { href: toSave(await freshUrl(card, render)), download: '' }).click();
-    });
+    run(download, save);
   };
+  const [toYoutube, help] = youtube(render, save);
   return [
     video,
-    el('p', {}, download),
+    el('p', { className: 'actions' }, toYoutube, download),
+    help,
     priced(
       el('p', { className: 'hint', textContent: 'Untick what you want replaced:' }),
       costAgain(render),
@@ -792,6 +796,54 @@ function finished(card, render) {
     el('ol', { className: 'shown' }, ...rows.map(({ row }) => row)),
     el('div', { className: 'actions' }, retry, ...better, remove),
   ];
+}
+
+/** YouTube refuses these in titles and descriptions. */
+const forYoutube = (text, length) => text.replace(/[<>]/g, '').slice(0, length);
+
+function youtubeTexts({ uploadId, presets }) {
+  const song = songNames[uploadId]?.replace(/\.\w{2,4}$/, '') ?? 'My song';
+  const visuals = [...new Set(presets.map(({ name }) => name))];
+  const description = [
+    'Warning: flashing lights.',
+    `Visuals made with projectM on ${location.origin}`,
+    `Presets:\n${visuals.join('\n')}`,
+  ].join('\n\n');
+  return { title: forYoutube(song, 100), description: forYoutube(description, 4500) };
+}
+
+/** Saves the video and opens the page of YouTube that takes it, with something to paste there. */
+function youtube(render, save) {
+  const { title, description } = youtubeTexts(render);
+  const copyable = (label, field) => {
+    field.readOnly = true;
+    field.setAttribute('aria-label', label);
+    const button = el('button', { type: 'button', className: 'quiet', textContent: 'Copy' });
+    button.setAttribute('aria-label', `Copy the ${label.toLowerCase()}`);
+    button.onclick = () =>
+      run(button, async () => {
+        await copyFrom(field);
+        button.textContent = 'Copied';
+      });
+    return el('div', { className: 'key' }, field, button);
+  };
+  const help = el(
+    'div',
+    { className: 'youtube', hidden: true },
+    el('p', { textContent: 'Choose the video on YouTube once it is saved. To paste there:' }),
+    copyable('Title', el('input', { type: 'text', value: title })),
+    copyable('Description', el('textarea', { rows: 4, value: description })),
+  );
+  help.setAttribute('role', 'status');
+  const open = el('a', {
+    ...{ href: 'https://www.youtube.com/upload', target: '_blank', rel: 'noopener' },
+    ...{ className: 'button', textContent: 'Upload to YouTube' },
+  });
+  open.onclick = () => {
+    help.hidden = false;
+    run(open, save);
+  };
+  return [open, help];
 }
 
 // Signing in
@@ -1146,6 +1198,16 @@ for (const button of document.querySelectorAll('.delete-all')) {
   };
 }
 
+async function copyFrom(field) {
+  field.select();
+  try {
+    await navigator.clipboard.writeText(field.value);
+  } catch {
+    // Not allowed, or not there without HTTPS.
+    throw new Error('This browser does not let us copy. Copy the selected text yourself');
+  }
+}
+
 $('create-key').onclick = () =>
   run($('create-key'), async () => {
     await needAccount();
@@ -1161,13 +1223,7 @@ for (const [button, input] of [
 ]) {
   $(button).onclick = () =>
     run($(button), async () => {
-      $(input).select();
-      try {
-        await navigator.clipboard.writeText($(input).value);
-      } catch {
-        // Not allowed, or not there without HTTPS.
-        throw new Error('This browser does not let us copy. Copy the selected key yourself');
-      }
+      await copyFrom($(input));
     });
 }
 $('revoke-key').onclick = () =>
