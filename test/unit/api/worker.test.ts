@@ -130,7 +130,7 @@ async function ask(spec = FREE_SPEC) {
 }
 const status = async (id: string) => h.service.getRender(h.account, id);
 const send = (path: string, init: RequestInit = {}) =>
-  fetch(`${url}/worker/${path}`, {
+  fetch(`${url}/v1/back/worker/${path}`, {
     ...init,
     headers: { authorization: `Bearer ${token}`, ...init.headers },
   });
@@ -490,7 +490,7 @@ describe('a worker on another machine', () => {
     await expect(workerWith({ url, token, presets: 'others' }).runOnce()).rejects.toThrow(
       'other presets',
     );
-    expect((await fetch(`${url}/worker/owners`)).status).toBe(401);
+    expect((await fetch(`${url}/v1/back/worker/owners`)).status).toBe(401);
   });
 });
 
@@ -640,7 +640,7 @@ describe('workerRoutes', () => {
     let link = `${url}/files/uploads/a`;
     const file = (body: string | Uint8Array<ArrayBuffer>, headers = {}) => {
       answer = (request) =>
-        request.url.includes('/worker/')
+        request.url.includes('/v1/back/worker/')
           ? Response.json({ url: link })
           : new Response(body, { headers });
     };
@@ -794,7 +794,7 @@ describe('workerRoutes', () => {
   it('gives a login to listen, and only for a queue', async () => {
     const queue = new RemoteQueue({ url, token, presets: '' });
     expect(await queue.doorbell()).toEqual(login);
-    expect((await fetch(`${url}/worker/doorbell`, { method: 'POST' })).status).toBe(401);
+    expect((await fetch(`${url}/v1/back/worker/doorbell`, { method: 'POST' })).status).toBe(401);
     answer = () => Response.json({ login: null });
     expect(await queue.doorbell()).toBeNull();
     for (const elsewhere of [
@@ -807,7 +807,7 @@ describe('workerRoutes', () => {
   });
 
   it('is not misled by a redirect', async () => {
-    const elsewhere = await listen(() => Response.redirect(`${url}/worker/owners`), {
+    const elsewhere = await listen(() => Response.redirect(`${url}/v1/back/worker/owners`), {
       ...{ port: 0, host: '127.0.0.1' },
     });
     const from = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}`;

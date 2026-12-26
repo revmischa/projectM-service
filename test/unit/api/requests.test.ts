@@ -85,7 +85,7 @@ async function overConnection(server: Server, times: number) {
   const { port } = server.address() as AddressInfo;
   const socket = connect(port, '127.0.0.1');
   const closed = new Promise((done) => socket.on('close', done));
-  const ask = () => socket.write('GET /health HTTP/1.1\r\nHost: x\r\n\r\n');
+  const ask = () => socket.write('GET /v1/back/health HTTP/1.1\r\nHost: x\r\n\r\n');
   let [answers, bytes] = [0, 0];
   socket.on('error', () => {});
   socket.on('data', (chunk) => {
@@ -101,18 +101,18 @@ async function overConnection(server: Server, times: number) {
 
 describe('many requests from one address', { timeout: 20_000 }, () => {
   it.each([
-    ['/health', {}],
-    ['/worker/owners', {}],
-    ['/worker/none', { headers: { authorization: 'Bearer wrong' } }],
-    ['/webhooks/none', {}],
-    ['/webhooks/payments', { method: 'POST', body: '{}' }],
+    ['/v1/back/health', {}],
+    ['/v1/back/worker/owners', {}],
+    ['/v1/back/worker/none', { headers: { authorization: 'Bearer wrong' } }],
+    ['/v1/back/webhooks/none', {}],
+    ['/v1/back/webhooks/payments', { method: 'POST', body: '{}' }],
     ['/index.html', {}],
   ])('to %s leave the others theirs', async (path, init) => {
     await askMany(path, 'first', 6000, init);
     expect([await get('/', 'second'), await get('/v1/offer', 'second')]).toEqual([200, 200]);
     // Our own go on, also from the same address.
-    expect(await get('/worker/owners', 'first', asWorker)).toBe(200);
-    expect(await get('/webhooks/payments', 'stripe', await payment())).toBe(204);
+    expect(await get('/v1/back/worker/owners', 'first', asWorker)).toBe(200);
+    expect(await get('/v1/back/webhooks/payments', 'stripe', await payment())).toBe(204);
   });
 
   it('are first refused, and then not answered for the rest of the day', async () => {
@@ -130,8 +130,8 @@ describe('many requests from one address', { timeout: 20_000 }, () => {
     const all = await askMany('/none', 'first', REQUESTS_PER_MINUTE);
     expect(all).toEqual({ 404: REQUESTS_PER_MINUTE });
     expect(await get('/', 'first')).toBe('closed');
-    expect(await get('/worker/owners', 'first')).toBe('closed');
-    expect(await get('/health', 'first')).toBe(200);
+    expect(await get('/v1/back/worker/owners', 'first')).toBe('closed');
+    expect(await get('/v1/back/health', 'first')).toBe(200);
     expect(await get('/', 'second')).toBe(200);
     h.clock.now += MINUTE;
     expect(await get('/', 'first')).toBe(200);
@@ -159,26 +159,28 @@ describe('at the limit of the day', { timeout: 20_000 }, () => {
   it('payments and the worker go on, once they have shown that it is them', async () => {
     const credits = async () => (await h.store.account(h.account.id))?.credits ?? 0;
     const before = await credits();
-    expect(await get('/webhooks/payments', 'stripe', await payment())).toBe(204);
+    expect(await get('/v1/back/webhooks/payments', 'stripe', await payment())).toBe(204);
     expect(await credits()).toBeGreaterThan(before);
-    expect(await askMany('/worker/owners', 'worker', 7000, asWorker)).toEqual({ 200: 7000 });
+    expect(await askMany('/v1/back/worker/owners', 'worker', 7000, asWorker)).toEqual({
+      200: 7000,
+    });
 
     const signed = await payment();
     const wrong = { ...signed, headers: { 'stripe-signature': '00' } };
-    expect(await get('/webhooks/payments', 'someone', wrong)).toBe(503);
-    expect(await get('/webhooks/none', 'someone')).toBe(503);
-    expect(await get('/worker/owners', 'someone')).toBe(503);
+    expect(await get('/v1/back/webhooks/payments', 'someone', wrong)).toBe(503);
+    expect(await get('/v1/back/webhooks/none', 'someone')).toBe(503);
+    expect(await get('/v1/back/worker/owners', 'someone')).toBe(503);
     // There are no files here, so it gets as far as a 404.
     expect(await get('/files/uploads/x', 'worker', asWorker)).toBe(404);
     expect(await get('/files/uploads/x', 'someone')).toBe(503);
-    expect(await get('/worker/../v1/offer', 'someone', asWorker)).toBe(503);
+    expect(await get('/v1/back/worker/../v1/offer', 'someone', asWorker)).toBe(503);
   });
 
   it('health checks go on, for ten monitors that share an address', async () => {
     for (let minute = 0; minute < 3; minute++) {
-      expect(await askMany('/health', 'monitors', 120)).toEqual({ 200: 120 });
-      expect(await get('/health', 'monitors')).toBe('closed');
-      expect(await get('/health', 'another')).toBe(200);
+      expect(await askMany('/v1/back/health', 'monitors', 120)).toEqual({ 200: 120 });
+      expect(await get('/v1/back/health', 'monitors')).toBe('closed');
+      expect(await get('/v1/back/health', 'another')).toBe(200);
       h.clock.now += MINUTE;
     }
   });

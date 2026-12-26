@@ -3,12 +3,12 @@ import { currentCommit, healthRoutes } from '../../src/health.ts';
 
 const check = async (healthy: boolean, oldestQueued: () => Promise<number | null>) => {
   const sources = { commit: 'abc', worker: { healthy: () => healthy }, store: { oldestQueued } };
-  const response = await healthRoutes({ ...sources, now: () => 60_000 }).request('/health');
+  const response = await healthRoutes({ ...sources, now: () => 60_000 }).request('/v1/back/health');
   // biome-ignore lint/suspicious/noExplicitAny: the assertions below check it
   return { status: response.status, body: (await response.json()) as any };
 };
 
-describe('/health', () => {
+describe('/v1/back/health', () => {
   it('says which commit runs and how long the queue is', async () => {
     const checks = { worker: true, database: true };
     expect(await check(true, async () => null)).toEqual({

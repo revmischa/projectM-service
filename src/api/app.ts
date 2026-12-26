@@ -256,13 +256,15 @@ export function createApp(options: AppOptions) {
   app.use('/v1/*', limit);
   for (const path of ['/v1/*', '/presets/*', '/mcp']) {
     app.use(path, async (c, next) => {
-      // A page of presets is 60 pictures, and a render shows a new one every few seconds.
-      if (!c.req.path.endsWith('.jpg')) countRequest(clientIp(c));
+      const { path } = c.req;
+      // A page of presets is 60 pictures, and a render shows a new one every few seconds. What is
+      // under `back` isn't for people, and `limitRequests` is enough for it.
+      const isFree = path.endsWith('.jpg') || path.startsWith('/v1/back/');
+      if (!isFree) countRequest(clientIp(c));
       await next();
     });
   }
   app.use('/mcp', limit);
-  app.use('/webhooks/*', limit);
   app.onError((error, c) => {
     if (error instanceof HangUp) return hangUp(c);
     if (error instanceof ServiceError) {
@@ -398,7 +400,7 @@ export function createApp(options: AppOptions) {
     const { url } = await payments.createCheckout(c.get('account').id);
     return c.json({ url, ...CREDIT_PACK }, 201);
   });
-  app.post('/webhooks/payments', async (c) => {
+  app.post('/v1/back/webhooks/payments', async (c) => {
     const signature = c.req.header('stripe-signature') ?? '';
     const event = payments?.readWebhook(await c.req.text(), signature);
     // It throws if the signature is wrong.

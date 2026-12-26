@@ -153,18 +153,18 @@ describe('a locked database', () => {
   });
 });
 
-describe('/health', () => {
+describe('/v1/back/health', () => {
   it('is not fine before Docker is', async () => {
     const service = await startService(dir, { NO_DOCKER: 'true' });
     await expect.poll(() => service.logged('worker failed, trying again'), patient).toBe(1);
-    expect(await client(service).call('GET', '/health')).toMatchObject({ status: 503 });
+    expect(await client(service).call('GET', '/v1/back/health')).toMatchObject({ status: 503 });
     expect(await service.stop('SIGTERM')).toBe(0);
   });
 
   it('fails while the worker gets nothing done', async () => {
     const service = await startService(dir, { SLACK_MS: '1500', COMMIT: 'abc123' });
     const user = client(service);
-    const health = async () => user.call('GET', '/health');
+    const health = async () => user.call('GET', '/v1/back/health');
     await expect.poll(async () => (await health()).status, patient).toBe(200);
     expect((await health()).body).toMatchObject({ ok: true, commit: 'abc123' });
     await user.signUp();
