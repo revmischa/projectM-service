@@ -575,13 +575,13 @@ export class RenderService {
    * Deletes the video, or cancels it if it is still waiting. The record stays, or deleting would
    * reset the daily limit.
    */
-  async deleteVideo(account: Account, id: string): Promise<void> {
+  async deleteVideo(account: Account, id: string, reason?: string): Promise<void> {
     const { isCanceled, video } = await this.#store.transaction(async () => {
       const render = await this.getRender(account, id);
       if (render.status === 'rendering') {
         throw new ServiceError('conflict', 'It is being rendered. Try again when it is done');
       }
-      const isCanceled = await this.#store.cancelRender(render, this.#now());
+      const isCanceled = await this.#store.cancelRender(render, this.#now(), reason);
       return { isCanceled, video: render.video };
     });
     const details = { id, accountId: account.id };
@@ -600,7 +600,7 @@ export class RenderService {
     const [first] = renders;
     const account = first && (await this.#store.account(first.accountId));
     if (!account) throw new ServiceError('not_found', 'No such video');
-    for (const { id } of renders) await this.deleteVideo(account, id);
+    for (const { id } of renders) await this.deleteVideo(account, id, 'We took this down');
     if (await this.#store.upload(first.uploadId, account.id)) {
       await this.deleteUpload(account, first.uploadId);
     }

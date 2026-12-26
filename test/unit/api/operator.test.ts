@@ -146,6 +146,13 @@ describe('take-down', () => {
     await expect(order()).rejects.toMatchObject({ code: 'conflict' });
   });
 
+  it('says why a waiting video is not made', async () => {
+    const { id } = await order();
+    await post('take-down', { video: id });
+    const { error } = await h.service.getRender(h.account, id);
+    expect(error).toEqual({ code: 'canceled', message: 'We took this down' });
+  });
+
   it('says when there is no such video, or no name of one', async () => {
     expect((await post('take-down', { video: 'ren_nothing' })).status).toBe(404);
     for (const body of [undefined, {}, { video: '' }, { video: 'https://example.com/?a=1' }]) {

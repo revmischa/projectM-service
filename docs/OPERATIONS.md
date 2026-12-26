@@ -111,6 +111,9 @@ With an `OPERATOR_TOKEN` of 32 characters or more, a schedule outside can call t
   has ended, and deletes the song and every video made from it. `"closeAccount": true` closes the account too, with all
   its files. It answers with the id of the account, so that you can note who it was: the terms promise to close
   accounts that do it repeatedly. While one of the videos is being rendered, it answers 409, and has to be sent again.
+  Someone who complains mostly has a link to YouTube. The description that we suggest there has the id, as `ren_...`. Without it,
+  ask for the date, the length and the visuals, and look for those in the log. It can't always be found. The same song
+  uploaded twice counts as two, and only closing the account gets both.
 
 None counts toward the limits on requests and downloads, so they still work on a day when those are used up. One
 failed clean-up is no reason for an alarm, since the next one does the rest. Several in a row are.

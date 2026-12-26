@@ -799,17 +799,22 @@ function finished(card, render) {
 }
 
 /** YouTube refuses these in titles and descriptions. */
-const forYoutube = (text, length) => text.replace(/[<>]/g, '').slice(0, length);
+const forYoutube = (text) => text.replace(/[<>]/g, '');
+const MAX_DESCRIPTION_BYTES = 5000;
 
-function youtubeTexts({ uploadId, presets }) {
+function youtubeTexts({ id, uploadId, presets }) {
   const song = songNames[uploadId]?.replace(/\.\w{2,4}$/, '') ?? 'My song';
   const visuals = [...new Set(presets.map(({ name }) => name))];
-  const description = [
-    'Warning: flashing lights.',
-    `Visuals made with projectM on ${location.origin}`,
-    `Presets:\n${visuals.join('\n')}`,
-  ].join('\n\n');
-  return { title: forYoutube(song, 100), description: forYoutube(description, 4500) };
+  let description = forYoutube(
+    // With the id, a video can be found again when someone complains about it.
+    `Warning: flashing lights.\n\nVisuals made with projectM on ${location.origin} (${id})\n\nPresets:`,
+  );
+  const bytes = (text) => new TextEncoder().encode(text).length;
+  for (const name of visuals.map(forYoutube)) {
+    if (bytes(`${description}\n${name}`) > MAX_DESCRIPTION_BYTES) break;
+    description += `\n${name}`;
+  }
+  return { title: [...forYoutube(song)].slice(0, 100).join(''), description };
 }
 
 /** Saves the video and opens the page of YouTube that takes it, with something to paste there. */
