@@ -71,7 +71,8 @@ export function rewriteMail(mail: Uint8Array, { contact, to, isForged }: Way): U
     (it) => it && it.toLowerCase() !== contact.toLowerCase(),
   );
   const name = `${isForged ? 'Not verified: ' : ''}${writer ?? 'unknown sender'} via Trackmelt`;
-  const others = ['to', 'cc'].flatMap((it) => {
+  // Without an address to answer to, this is all that is left of who wrote it.
+  const others = [...(answerTo ? [] : ['from']), 'to', 'cc'].flatMap((it) => {
     const value = fields.get(it);
     // As they are, AWS may take these for more people to send it to.
     return value ? [`X-Original-${it}: ${value}`] : [];

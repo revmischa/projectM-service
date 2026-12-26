@@ -49,7 +49,8 @@ describe('a mail that is passed on', () => {
 
   it('says so if nobody knows who wrote it, or if it is a fake', () => {
     expect(rewritten(mailOf('From: nobody', '', 'x'))).toEqual([
-      ...[`From: "unknown sender via Trackmelt" <${CONTACT}>`, `To: ${OWNER}`, '', 'x'],
+      ...[`From: "unknown sender via Trackmelt" <${CONTACT}>`, `To: ${OWNER}`],
+      ...['X-Original-from: nobody', '', 'x'],
     ]);
     const fake = rewritten(mailOf('From: a@bank.example', '', 'x'), { ...WAY, isForged: true });
     expect(fake[0]).toBe(`From: "Not verified: a@bank.example via Trackmelt" <${CONTACT}>`);
@@ -176,6 +177,14 @@ describe('the function', () => {
     await run();
     expect(written.join('')).toContain('abc123');
     expect(written.join('')).not.toMatch(/@|Hi/);
+  });
+
+  it('passes a mail on if AWS leaves out what it thinks of it', async () => {
+    const { default: handler } = await import('../../../infra/mail/main.ts');
+    const about = { messageId: 'abc123', commonHeaders: {} };
+    const receipt = { virusVerdict: { status: 'PASS' } };
+    await handler({ Records: [{ ses: { mail: about, receipt } }] });
+    expect(sent).toHaveLength(1);
   });
 
   it('only tells about a mail with a virus', async () => {

@@ -15,6 +15,8 @@ const env = z
   .parse(process.env);
 
 const verdict = z.object({ status: z.string() });
+/** A mail must not get lost because AWS says less than it promises. */
+const optionalVerdict = verdict.default({ status: 'GRAY' });
 /** What AWS says about a mail that it has put into the bucket. */
 const eventSchema = z.object({
   Records: z.tuple([
@@ -24,7 +26,11 @@ const eventSchema = z.object({
           messageId: z.string().regex(/^[\w-]+$/),
           commonHeaders: z.object({ from: z.array(z.string()).default([]) }),
         }),
-        receipt: z.object({ spamVerdict: verdict, virusVerdict: verdict, dmarcVerdict: verdict }),
+        receipt: z.object({
+          spamVerdict: optionalVerdict,
+          virusVerdict: verdict,
+          dmarcVerdict: optionalVerdict,
+        }),
       }),
     }),
   ]),
