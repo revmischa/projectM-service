@@ -135,6 +135,7 @@ const createService = Effect.fn(function* () {
   return {
     queue,
     back,
+    isOpen,
     // Before its tables are there, the service can't start, so nobody is sent to it.
     origins: [customers, ...(isOpen ? functionOrigins(functions) : [])],
     behaviors: [...(isOpen ? functionBehaviors : []), videos],

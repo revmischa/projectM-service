@@ -67,6 +67,10 @@ Folders are named by a hash of their files, so releases of both can be in it sid
   then lets the other account read, and add files under names that aren't taken. S3 refuses it everything else, except to
   change its own notes. In one account the policy only has CloudFront, and what `dev` may do is up to these commands.
 
+**Once `dev` has a release with all visuals, deploy `prod` only from code that knows those**, which is any that has `hasAllPresets` in
+`infra/release.ts`. Older code can't read what `dev` shows, and only finds out at the clean-up, when the new release is live already. Newer
+code looks first, and stops before it changes anything.
+
 Don't deploy both at the same moment. If `prod` cleans up just as `dev` begins to send, the check of `dev` can find files
 missing. Deploy `dev` again then.
 
@@ -227,11 +231,11 @@ trying it out, and too little for a second person. By AWS's docs it has to be 2:
 4. Gives each function a login of its own to the database, linked to its role.
 5. `pnpm tables` updates the tables and gives both logins their rights. This and the step before are the only ones that sign in as `admin`.
 6. The back, and then the function for visitors. One that is turned off stays off.
-7. Asks both through the site, and directly, which has to fail. If an answer is wrong, the version before gets all visitors
-   again, and the deploy fails.
+7. Asks both through the site, and directly, which has to fail. If an answer is wrong, the deploy fails, and the version before
+   gets all visitors again. It first gives itself its rights to the tables, with its own `pnpm tables` from the package that Lambda has.
 
 **A change to the tables may only add something.** The version before keeps running on the new tables until step 6, and again after a
-step 7 that failed. What is no longer used goes one release later.
+step 7 that failed. What is no longer used goes one release later. The same goes for the rights that `pnpm tables` takes away.
 
 In step 7, the watcher's token has to arrive in `Authorization`. AWS's docs differ on that: the policy that is used here passes
 on [every header but `Host`](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html), while the page about
@@ -239,7 +243,7 @@ on [every header but `Host`](https://docs.aws.amazon.com/AmazonCloudFront/latest
 plan has none of ours. If it doesn't arrive, a function at CloudFront has to copy it to another name.
 
 `pnpm site rollback` goes back to the page before, but takes the service from this checkout. To go back with the service, check out its
-commit and deploy that.
+commit and deploy that. The order is the same, and `pnpm tables` of an older version leaves newer tables as they are.
 
 ### Secrets
 
@@ -268,7 +272,7 @@ aws ssm get-parameter --with-decryption --name /trackmelt/dev/secrets/WORKER_TOK
 
 `infra/watcher/` is a small function that runs every five minutes. It asks CloudWatch what the two functions of the service have
 used since midnight in UTC, and multiplies that with [Lambda's prices](https://aws.amazon.com/lambda/pricing/). It goes by the names `trackmelt-<stage>-public` and
-`trackmelt-<stage>-back`, and does nothing as long as there are none.
+`trackmelt-<stage>-back`. If it can't find one of them, it has nothing to limit, so that sets off the alarm.
 
 | When                                | Visitors, $1 a day                                 | Videos and payments, $3 a day |
 | ----------------------------------- | -------------------------------------------------- | ----------------------------- |

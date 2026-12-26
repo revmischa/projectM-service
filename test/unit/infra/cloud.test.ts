@@ -23,7 +23,7 @@ type Answer = string | Error;
 
 const ACCOUNT = '111122223333';
 let dir = '';
-let ran: { line: string; env: Env; input: string | null }[] = [];
+let ran: { line: string; env: Env; input: string | null; cwd?: string }[] = [];
 /** By what the command contains. The first that fits counts, and all others say nothing. */
 let answers: [part: string, answer: (env: Env, line: string) => Answer][] = [];
 const linesWith = (part: string) => ran.filter(({ line }) => line.includes(part));
@@ -32,9 +32,13 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'site-'));
   ran = [];
   answers = [];
-  vi.mocked(spawn).mockImplementation(((command: string, args: string[], { env }: { env: Env }) => {
+  vi.mocked(spawn).mockImplementation(((
+    command: string,
+    args: string[],
+    { env, cwd }: { env: Env; cwd?: string },
+  ) => {
     const line = [command, ...args].join(' ');
-    const call = { line, env, input: null as string | null };
+    const call = { line, env, input: null as string | null, ...(cwd && { cwd }) };
     ran.push(call);
     const answer = answers.find(([part]) => line.includes(part))?.[1](env, line) ?? '';
     const stdin = {
@@ -249,7 +253,7 @@ describe('a deploy with the service', () => {
   const STEPS: [step: string, part: string][] = [
     ['secrets', 'put-parameter --name /trackmelt/dev/secrets/LINK_SECRET'],
     ['logins', 'infra/logins.ts'],
-    ['tables', 'pnpm -s tables'],
+    ['tables', 'scripts/tables.ts'],
     ['deploy', 'alchemy deploy'],
     ['back again', 'update-web-function-endpoint'],
   ];
@@ -284,9 +288,9 @@ describe('a deploy with the service', () => {
     answers = asAccount();
     await stage().deploy(release);
     expect(steps()).toEqual(['secrets', 'logins', 'tables', 'deploy']);
-    const [logins, tables] = [linesWith('infra/logins.ts'), linesWith('pnpm -s tables')].flat();
+    const [logins, tables] = [linesWith('infra/logins.ts'), linesWith('scripts/tables.ts')].flat();
     expect(logins?.line).toContain(`visitors=${roleArn('visitors')} back=${roleArn('back')}`);
-    expect(tables?.line).toMatch(/tables visitors back$/);
+    expect(tables?.line).toMatch(/tables\.ts visitors back$/);
   });
 
   it('signs in as admin only for the logins and the tables', async () => {
@@ -304,7 +308,7 @@ describe('a deploy with the service', () => {
 
   it.each([
     ['infra/logins.ts', ['secrets', 'logins']],
-    ['pnpm -s tables', ['secrets', 'logins', 'tables']],
+    ['scripts/tables.ts', ['secrets', 'logins', 'tables']],
   ])('leaves the old version alone if %s fails, and can be repeated', async (part, done) => {
     saveOutputs(SERVICE);
     answers = [[part, () => new Error('no luck')], ...asAccount()];
@@ -317,7 +321,7 @@ describe('a deploy with the service', () => {
   });
 
   it('goes on where the first one stopped', async () => {
-    answers = [['pnpm -s tables', () => new Error('no luck')], ...asAccount()];
+    answers = [['scripts/tables.ts', () => new Error('no luck')], ...asAccount()];
     await expect(stage().deploy(release)).rejects.toThrow('no luck');
     expect(serviceIn('alchemy deploy').map(({ isOpen }) => isOpen)).toEqual([false]);
     ran = [];
@@ -348,10 +352,29 @@ describe('a deploy with the service', () => {
   it('puts the last version back if the new one does not answer', async () => {
     saveOutputs(SERVICE);
     vi.mocked(findApiProblems).mockResolvedValueOnce(['/v1/offer answers 502, not 200']);
-    answers = [['get-web-function-endpoint', () => endpoint(100)], ...asAccount()];
+    const s3Object = { bucket: 'code', key: 'lambda/before.zip' };
+    answers = [
+      ['get-web-function-endpoint', () => endpoint(100)],
+      [
+        'get-web-function-revision --function-name trackmelt-dev-back --revision-id before',
+        () => JSON.stringify({ buildConfig: { codeConfig: { s3Object } } }),
+      ],
+      ...asAccount(),
+    ];
     await expect(stage().deploy(release)).rejects.toThrow('/v1/offer answers 502');
+    expect(steps()).toEqual([
+      ...['secrets', 'logins', 'tables', 'deploy'],
+      ...['tables', 'back again', 'back again'],
+    ]);
+    // The new version may have taken rights away, so the old one gives itself what it needs, and with its own code.
+    expect(linesWith('s3 cp')[0]?.line).toContain('s3://code/lambda/before.zip');
+    expect(linesWith('scripts/tables.ts').map(({ cwd }) => cwd?.split('/').at(-1))).toEqual([
+      process.cwd().split('/').at(-1),
+      'api-before',
+    ]);
     const back = linesWith('update-web-function-endpoint').map(({ line }) => line);
-    expect(back).toHaveLength(2);
+    expect(back[0]).toContain('trackmelt-dev-back');
+    expect(back[1]).toContain('trackmelt-dev-public');
     for (const line of back) {
       expect(line).toContain('--revision-weights [{"revisionId":"before","weight":100}]');
       // It must not turn one on that is off.

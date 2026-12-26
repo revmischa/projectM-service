@@ -363,12 +363,20 @@ describe('the watcher', () => {
     expect(propsOf(dev, 'Watcher').build.install.toSorted()).toEqual(used.sort());
   });
 
+  it('expects both functions once visitors get to them', () => {
+    expect(propsOf(dev, 'Watcher').env.HAS_FUNCTIONS).toBe('true');
+    expect(propsOf(closed, 'Watcher').env.HAS_FUNCTIONS).toBe('false');
+    const { PUBLIC_FUNCTION, BACK_FUNCTION } = propsOf(dev, 'Watcher').env;
+    expect(propsOf(dev, 'Public').functionName).toBe(PUBLIC_FUNCTION);
+    expect(propsOf(dev, 'Back').functionName).toBe(BACK_FUNCTION);
+  });
+
   it('only knows the name of the token, which it asks for when it needs it', () => {
     const { env } = propsOf(dev, 'Watcher');
     expect(env.TOKEN_PARAMETER).toBe('/trackmelt/dev/secrets/OPERATOR_TOKEN');
     expect(Object.keys(env).sort()).toEqual([
-      ...['ALERTS_TOPIC', 'BACK_FUNCTION', 'PUBLIC_FUNCTION', 'SITE_URL', 'STAGE'],
-      ...['STATE_PARAMETER', 'TOKEN_PARAMETER'],
+      ...['ALERTS_TOPIC', 'BACK_FUNCTION', 'HAS_FUNCTIONS', 'PUBLIC_FUNCTION', 'SITE_URL'],
+      ...['STAGE', 'STATE_PARAMETER', 'TOKEN_PARAMETER'],
     ]);
   });
 });

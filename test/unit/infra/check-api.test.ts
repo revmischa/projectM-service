@@ -56,6 +56,11 @@ it.each([
       'The back function by itself answers 200, not 403',
     ],
   ],
+  [
+    'S3 does not say that a visual is missing',
+    site((path, status) => (path.startsWith('/presets/') ? 403 : status)),
+    ['/presets/000000000000/source.milk answers 403, not 404'],
+  ],
 ])('says so when %s', async (_, fetcher, problems) => {
   expect(await find(fetcher)).toEqual(problems);
 });
@@ -68,6 +73,6 @@ it('says when nothing answers at all', async () => {
 });
 
 it('expects nothing of one that is turned off', async () => {
-  const none = site((_, status) => (status === 403 ? status : 503));
+  const none = site((path, status) => (status === 403 || !/^\/(v1|mcp)/.test(path) ? status : 503));
   expect(await find(none, { off: ['public', 'back'] })).toEqual([]);
 });

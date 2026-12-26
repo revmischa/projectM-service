@@ -26,6 +26,7 @@ const env = z
     TOKEN_PARAMETER: z.string(),
     ALERTS_TOPIC: z.string(),
     SITE_URL: z.url(),
+    HAS_FUNCTIONS: z.stringbool(),
   })
   .parse(process.env);
 const names: Record<Role, string> = { public: env.PUBLIC_FUNCTION, back: env.BACK_FUNCTION };
@@ -127,4 +128,5 @@ const outside: Outside = {
   },
 };
 
-export default () => watch(outside, { now: new Date(), log: createLog() });
+export default () =>
+  watch(outside, { now: new Date(), log: createLog(), isExpected: env.HAS_FUNCTIONS });

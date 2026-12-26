@@ -75,7 +75,9 @@ async function needFiles(site: Site): Promise<Files> {
 async function readRelease(files: Files, stage: Stage, id: string): Promise<Release> {
   const text = await files.read(notesOf(stage).release(id));
   if (!text) throw new Error(`The bucket has no release ${id} of ${stage}`);
-  return releaseSchema.parse(JSON.parse(text));
+  const { data } = releaseSchema.safeParse(JSON.parse(text));
+  if (data) return data;
+  throw new Error(`This code is too old for release ${id} of ${stage}. Deploy from newer code`);
 }
 
 const readIds = async (files: Files, key: string) =>
@@ -203,6 +205,8 @@ async function deploy(site: Site, { build, log, allowFewer }: Options) {
     throw new Error(`${site.stage} is up, but its state is not here. A deploy would make another`);
   }
   if (!files && !site.ownsFiles) throw new Error('Deploy prod first, which has the files');
+  // The clean-up needs this in the end. Then it would be too late to stop.
+  if (files && site.ownsFiles) await neededByOther(files, site.stage);
   // The files go first, so the site never shows up without them.
   if (!files) await site.deploy(null);
   files ??= await needFiles(site);

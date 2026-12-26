@@ -69,6 +69,9 @@ export async function findApiProblems(
       await expectSoon('/mcp without a key', 401, () => post('/mcp'));
     }
   }
+  // The function at CloudFront lets any id through, so S3 answers. Without the right to list, that is a 403.
+  const missing = '/presets/000000000000/source.milk';
+  await expectSoon(missing, 404, () => ask(`${url}${missing}`));
   for (const [role, direct] of Object.entries(urls)) {
     await expectSoon(`The ${role} function by itself`, 403, () => ask(`${direct}/v1/offer`));
   }

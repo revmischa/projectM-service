@@ -26,7 +26,8 @@ export async function packageService(out: string, { root, dataDir, run }: Packag
   await rm(out, { recursive: true, force: true });
   await mkdir(join(out, 'data/presets'), { recursive: true });
   for (const name of [
-    ...['src', 'presets', 'LICENSE'],
+    // The last one only runs in a deploy, also in one that goes back to this version.
+    ...['src', 'presets', 'LICENSE', 'scripts/tables.ts'],
     ...['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml'],
   ]) {
     await cp(join(root, name), join(out, name), { recursive: true });

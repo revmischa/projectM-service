@@ -48,7 +48,16 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
  */
 export async function watch(
   outside: Outside,
-  { now, log }: { now: Date; log: Log },
+  {
+    now,
+    log,
+    isExpected,
+  }: {
+    now: Date;
+    log: Log;
+    /** Whether both functions are there. One that isn't found has no limit, so then nothing would limit it. */
+    isExpected: boolean;
+  },
 ): Promise<void> {
   const failures: unknown[] = [];
   const attempt = async <T>(work: () => Promise<T>): Promise<T | undefined> => {
@@ -64,7 +73,10 @@ export async function watch(
   const looks = ROLES.map((role) =>
     attempt(async () => {
       const found = await outside.findFunction(role);
-      if (!found) return null;
+      if (!found) {
+        if (isExpected) throw new Error(`There is no function for ${role}, or it has no endpoint`);
+        return null;
+      }
       const use = await outside.measure(role, startOfDay(now), until);
       // Nothing would ever reach a limit then.
       if (use.requests > 0 && use.activeMs === 0) throw new Error(`No use of ${role} is measured`);

@@ -186,7 +186,11 @@ const createListener = ({ stage, settings }: Place, back: AWS.Lambda.WebFunction
 
 const createWatcher = (
   { stage, settings }: Place,
-  { topic, site }: { topic: AWS.SNS.Topic; site: AWS.CloudFront.Distribution },
+  {
+    topic,
+    site,
+    isOpen,
+  }: { topic: AWS.SNS.Topic; site: AWS.CloudFront.Distribution; isOpen: boolean },
 ) =>
   Effect.gen(function* () {
     const { account, region } = placeOf(settings);
@@ -213,6 +217,8 @@ const createWatcher = (
         STATE_PARAMETER: stateName,
         TOKEN_PARAMETER: tokenName,
         ALERTS_TOPIC: topic.topicArn,
+        // In the first step of the first deploy, it may run before they are there.
+        HAS_FUNCTIONS: String(isOpen),
         SITE_URL: Output.map(site.domainName, (address) => siteUrl(address, STAGES[stage].domain)),
       },
     });
@@ -328,7 +334,13 @@ export const createApi = (
     site,
     queue,
     back,
-  }: { site: AWS.CloudFront.Distribution; queue: AWS.SQS.Queue; back: AWS.Lambda.WebFunction },
+    isOpen,
+  }: {
+    site: AWS.CloudFront.Distribution;
+    queue: AWS.SQS.Queue;
+    back: AWS.Lambda.WebFunction;
+    isOpen: boolean;
+  },
 ) =>
   Effect.gen(function* () {
     const { stage, settings } = place;
@@ -343,6 +355,6 @@ export const createApi = (
       protocol: 'email',
       endpoint: settings.SITE_ALERT_EMAIL,
     });
-    const watcher = yield* createWatcher(place, { topic, site });
+    const watcher = yield* createWatcher(place, { topic, site, isOpen });
     yield* createAlarms(place, { topic, queue, watcher });
   });

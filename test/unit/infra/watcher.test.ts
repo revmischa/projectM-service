@@ -68,8 +68,8 @@ let world: World;
 beforeEach(() => {
   world = new World();
 });
-const run = (time: string) =>
-  watch(world, { now: new Date(`2026-12-${time}Z`), log: () => undefined });
+const run = (time: string, isExpected = false) =>
+  watch(world, { now: new Date(`2026-12-${time}Z`), log: () => undefined, isExpected });
 const callsTo = (path: string) => world.calls.filter((call) => call.path === `/v1/back/${path}`);
 
 describe('the cost', () => {
@@ -169,6 +169,21 @@ describe('without the functions', () => {
     await run('25T10:00:00');
     expect(world.functions).toEqual({ public: 0 });
     expect(world.calls).toEqual([]);
+  });
+});
+
+describe('once the functions have to be there', () => {
+  it('a missing one sets off the alarm, and the other one is still limited', async () => {
+    world.functions = { public: RATE_LIMIT };
+    world.spent.public = 1;
+    await expect(run('25T10:00:00', true)).rejects.toThrow('There is no function for back');
+    expect(world.functions).toEqual({ public: 0 });
+    world.functions = {};
+    await expect(run('25T10:05:00', true)).rejects.toThrow('There is no function for public');
+  });
+
+  it('nothing is wrong with both', async () => {
+    await run('25T10:00:00', true);
   });
 });
 

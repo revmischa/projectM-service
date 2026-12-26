@@ -62,6 +62,12 @@ const endpointSchema = z.object({
 });
 type Endpoint = z.output<typeof endpointSchema>;
 type Endpoints = Partial<Record<Role, Endpoint>>;
+/** Where Lambda took the code of a version from. */
+const revisionSchema = z.object({
+  buildConfig: z.object({
+    codeConfig: z.object({ s3Object: z.object({ bucket: z.string(), key: z.string() }) }),
+  }),
+});
 const offIn = (endpoints: Endpoints) =>
   ROLES.filter((role) => endpoints[role]?.throttleConfig?.rateLimit === 0);
 
@@ -156,7 +162,7 @@ export class AwsSite implements Site {
     await this.#deployFunctions(release, { ...service, address, off, isOpen: true });
     const problems = await this.#findApiProblems(commit);
     if (problems.length === 0) return;
-    if (!isFirst) await this.#putBack(endpoints);
+    if (!isFirst) await this.#putBack(before.api, endpoints);
     const what = isFirst ? 'There was no version before' : 'The version before is back';
     throw new Error([`The new service has problems. ${what}`, ...problems].join('\n'));
   }
@@ -203,12 +209,21 @@ export class AwsSite implements Site {
   }
 
   /** Both can sign in, and find the tables that they need. Only this ever changes tables or rights. */
-  async #updateDatabase({ database, roles }: Api) {
+  async #updateDatabase(api: Api) {
+    const logins = ROLES.map((role) => `${LOGINS[role]}=${api.roles[role]}`);
+    await must(['node', join(ROOT, 'infra/logins.ts'), ...logins], { env: await this.#admin(api) });
+    await this.#prepareTables(api, ROOT);
+  }
+
+  async #admin({ database }: Api) {
     const env = await alchemyEnvironment(this.#env);
-    const admin = { ...env, DATABASE_URL: `postgres://admin@${database}/postgres` };
-    const logins = ROLES.map((role) => `${LOGINS[role]}=${roles[role]}`);
-    await must(['node', join(ROOT, 'infra/logins.ts'), ...logins], { env: admin });
-    await must(['pnpm', '-s', 'tables', LOGINS.public, LOGINS.back], { env: admin, cwd: ROOT });
+    return { ...env, DATABASE_URL: `postgres://admin@${database}/postgres` };
+  }
+
+  /** `pnpm tables` of the version in this folder. */
+  async #prepareTables(api: Api, cwd: string) {
+    const args = ['node', 'scripts/tables.ts', LOGINS.public, LOGINS.back];
+    await must(args, { env: await this.#admin(api), cwd });
   }
 
   /** What the last deploy made for the service, or null if there was none. */
@@ -234,14 +249,33 @@ export class AwsSite implements Site {
     return ['--function-name', functionNames(this.stage)[role], '--endpoint-name', 'default'];
   }
 
-  /** Newer tables are no problem for the version before, since a change only adds something. */
-  async #putBack(endpoints: Endpoints) {
-    for (const role of ROLES) {
+  /**
+   * Newer tables are no problem for the version before, since a change only adds something. But the new version may
+   * have taken rights away that this one still needs.
+   */
+  async #putBack(api: Api, endpoints: Endpoints) {
+    const revision = endpoints.back?.revisionWeights[0]?.revisionId;
+    if (revision) await this.#prepareTables(api, await this.#fetchPackage(revision));
+    for (const role of ['back', 'public'] as const) {
       const weights = endpoints[role]?.revisionWeights;
       if (!weights) continue;
       const args = ['lambda-web', 'update-web-function-endpoint', ...this.#endpointOf(role)];
       await this.#aws([...args, '--revision-weights', JSON.stringify(weights)]);
     }
+  }
+
+  /** Gets the code of the back as it was, and says where it is now. */
+  async #fetchPackage(revision: string): Promise<string> {
+    const back = ['--function-name', functionNames(this.stage).back, '--revision-id', revision];
+    const answer = await this.#aws(['lambda-web', 'get-web-function-revision', ...back]);
+    const { bucket, key } = revisionSchema.parse(answer).buildConfig.codeConfig.s3Object;
+    const dir = join(this.#out, '../api-before');
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(dir, { recursive: true });
+    const quiet = { env: this.#env, quiet: true };
+    await must(['aws', 's3', 'cp', `s3://${bucket}/${key}`, `${dir}.zip`], quiet);
+    await must(['unzip', '-q', '-o', `${dir}.zip`, '-d', dir], quiet);
+    return dir;
   }
 
   async #findApiProblems(commit: string): Promise<string[]> {

@@ -378,6 +378,18 @@ describe('two stages with one bucket', () => {
     expect([isWhole(prod), isWhole(dev)]).toEqual([true, true]);
   });
 
+  it('prod changes nothing with code that is too old for what dev shows', async () => {
+    await runOn(dev, 'deploy');
+    const id = dev.live?.id;
+    const before = JSON.stringify({ ...dev.live, somethingNew: true });
+    prod.bucket?.set(`stages/dev/releases/${id}.json`, before);
+    built = smallSite({ songs: ['a'] });
+    const files = [...(prod.bucket ?? [])];
+    prod.steps = [];
+    await expect(runOn(prod, 'deploy')).rejects.toThrow(`too old for release ${id} of dev`);
+    expect([prod.steps, [...(prod.bucket ?? [])]]).toEqual([[], files]);
+  });
+
   it('prod removes what only a deleted dev had shown', async () => {
     built = smallSite({ songs: ['a', 'c'] });
     await runOn(dev, 'deploy');

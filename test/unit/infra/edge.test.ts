@@ -66,6 +66,43 @@ it('finds the files of any visual if the release has them all', () => {
   expect(findUnsupported(requestFunction(all))).toEqual([]);
 });
 
+it('lets nothing through that is not an id, also if the release has all visuals', () => {
+  const all = createRelease({ ...release, sources: [], hasAllPresets: true });
+  const askAll = (uri: string) =>
+    load(requestFunction(all))({ request: { uri, headers: { host: { value: 'trackmelt.com' } } } });
+  const odd = [
+    ...['..', '.', '../..', '%2e%2e', '%2e%2e%2f%2e%2e', '..%2f..%2fstages', '%2F', '%00', ' ', ''],
+    ...[
+      '0000000000000',
+      '00000000000',
+      '00000000000G',
+      'ABCDEF000000',
+      '0'.repeat(5000),
+      `${'0'.repeat(12)}\n`,
+    ],
+    ...['000000000000%2f..', '000000000000/..', '000000000000/../../page', '000000000000;x', '*'],
+  ];
+  const paths = [
+    ...odd.flatMap((id) => [`/presets/${id}/source.milk`, `/v1/presets/${id}/thumbnail.jpg`]),
+    ...[
+      '/presets/../stages/dev/live.json',
+      '/presets//source.milk',
+      '//presets/000000000000/source.milk',
+    ],
+    ...['/presets/000000000000/', '/presets/000000000000', '/presets/000000000000/source.milk/..'],
+    ...['/presets/000000000000/source.milk%2f..', '/PRESETS/000000000000/source.milk'],
+  ];
+  for (const path of paths) expect([path, askAll(path).statusCode]).toEqual([path, 404]);
+  // Whatever does get through is a file of one visual, in the folder of this release.
+  for (const name of ['source.milk', 'source-milk', 'thumbnail.jpg', 'thumbnail/jpg']) {
+    const uri = askAll(`/presets/000000000000/${name}`).uri ?? '';
+    if (uri)
+      expect(uri).toMatch(
+        new RegExp(`^/presets/${all.presets}/0{12}/(source.milk|thumbnail.jpg)$`),
+      );
+  }
+});
+
 it('says which release it shows', () => {
   expect(ask('/release')).toMatchObject({ statusCode: 200, body: { data: release.id } });
 });
