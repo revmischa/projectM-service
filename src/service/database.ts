@@ -52,10 +52,11 @@ export interface DatabaseOptions {
 export async function openDatabase(
   options: DatabaseOptions,
   migrations?: readonly string[],
+  rules?: MigrationRules,
 ): Promise<Database> {
   const database = await connect(options);
   try {
-    await migrate(database, migrations);
+    await migrate(database, migrations, rules);
     return database;
   } catch (error) {
     await database.close();
@@ -71,7 +72,7 @@ export async function openUpdatedDatabase(options: DatabaseOptions): Promise<Dat
   const database = await connect(options);
   try {
     const version = await versionOf(database);
-    if (version === RESTORING) throw restoredInPart();
+    if (version !== null && version >= RESTORING) throw restoredInPart();
     if ((version ?? 0) < MIGRATIONS.length) {
       throw new UnusableError(
         `The database is at version ${version ?? 0}, and this code needs ${MIGRATIONS.length}. ` +
@@ -312,6 +313,11 @@ export const makeVersions = (database: Database): Promise<void> =>
     'CREATE TABLE IF NOT EXISTS migrations (version bigint PRIMARY KEY, applied_at bigint NOT NULL)',
   );
 
+export interface MigrationRules {
+  /** For copies of the version before that start during a deploy, or after going back to it. */
+  newerIsFine?: boolean;
+}
+
 /**
  * DSQL takes one change of a table at a time, without anything else in its transaction. So a process
  * that ends in between, or another one that does the same, can make one run again.
@@ -319,6 +325,7 @@ export const makeVersions = (database: Database): Promise<void> =>
 export async function migrate(
   database: Database,
   migrations: readonly string[] = MIGRATIONS,
+  { newerIsFine = false }: MigrationRules = {},
 ): Promise<void> {
   const step = async () => {
     const version = await versionOf(database);
@@ -326,10 +333,11 @@ export async function migrate(
       await makeVersions(database);
       return false;
     }
-    if (version === RESTORING) {
+    if (version >= RESTORING) {
       throw restoredInPart();
     }
     if (version > migrations.length) {
+      if (newerIsFine) return true;
       throw new UnusableError(
         `The database is at version ${version}, and this code only knows ${migrations.length}. ` +
           'Run the newer code, or restore a backup from before the update',

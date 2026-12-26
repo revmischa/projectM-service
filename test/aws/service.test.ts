@@ -9,6 +9,7 @@ import { bucketStorage } from '../../src/aws.ts';
 import { PresetCatalog } from '../../src/presets/catalog.ts';
 import { connect } from '../../src/service/database.ts';
 import { RemoteQueue } from '../../src/service/remote-queue.ts';
+import { checkRights, grantsFor } from '../../src/service/rights.ts';
 import { Worker } from '../../src/service/worker.ts';
 import { startPostgres } from '../postgres.ts';
 import { client, killServices, startService } from '../processes/client.ts';
@@ -55,18 +56,19 @@ async function makeRole({ endpoint, region }: StandIn['config']): Promise<string
 /** The address of the same database for a login that can't change its tables. */
 async function onlyRows(url: string): Promise<string> {
   const database = await connect({ url, dataDir: dir });
-  for (const sql of [
-    "CREATE ROLE visitors LOGIN PASSWORD 'visitors'",
-    'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO visitors',
-  ]) {
+  for (const sql of ["CREATE ROLE visitors LOGIN PASSWORD 'visitors'", ...grantsFor('visitors')]) {
     await database.query(sql);
   }
-  await database.close();
   const visitors = Object.assign(new URL(url), { username: 'visitors', password: 'visitors' }).href;
   const theirs = await connect({ url: visitors, dataDir: dir });
   await expect(theirs.query('DROP TABLE sent')).rejects.toThrow('must be owner');
   await expect(theirs.query('CREATE TABLE more (n bigint)')).rejects.toThrow('permission denied');
-  await theirs.close();
+  await expect(theirs.query('DELETE FROM migrations')).rejects.toThrow('permission denied');
+  await checkRights(theirs);
+  await database.query('REVOKE SELECT ON sent FROM visitors');
+  await expect(checkRights(theirs)).rejects.toThrow('permission denied for table sent');
+  await database.query('GRANT SELECT ON sent TO visitors');
+  await Promise.all([database.close(), theirs.close()]);
   return visitors;
 }
 
