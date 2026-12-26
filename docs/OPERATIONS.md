@@ -124,10 +124,20 @@ Everything else is a 404, whatever is in front of them. Both need `DATABASE_URL`
 back gets `WORKER_TOKEN` and `OPERATOR_TOKEN`. They only read `DATA_DIR`, for the list of presets. Neither has a timer, so
 without the schedule nothing is ever deleted.
 
-Only the back updates the tables, when it starts, so the public half's login to the database needs no right to change
-them. In an update, start the back first, then run `pnpm grant <login>` with the `DATABASE_URL` of the back, and then start
-the public half. It doesn't start before the tables are new enough and it can read all of them. Both halves work with
-newer tables than they know, so going back to the version before works too.
+Neither half may change tables, and each has a login of its own to the database. Before a new version starts, update the
+tables and give both logins their rights:
+
+```shell
+DATABASE_URL=... pnpm tables <login of the public half> <login of the back>
+```
+
+Here, `DATABASE_URL` has a login that may change tables. The other two have to exist. It can be run again at any time, also
+if it stopped halfway. A half doesn't start before the tables are new enough and it can read all of them. Newer tables
+than it knows are fine, so going back to the version before works too.
+
+On Lambda, the service listens where `AWS_LAMBDA_HTTP_ENDPOINT` says. With `SECRETS_PATH=/some/path`, it reads its secrets from
+the Parameter Store, as `/some/path/LINK_SECRET` and so on, and they must not be in its settings as well. The public half
+reads `LINK_SECRET` and `DOWNLOADS_PRIVATE_KEY`, and the back also `WORKER_TOKEN` and `OPERATOR_TOKEN`.
 
 There can be several copies of each, and this is what they share:
 

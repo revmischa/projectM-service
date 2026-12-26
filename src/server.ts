@@ -53,12 +53,9 @@ export async function startServer(
     'presets/screened-out.json',
   ]);
   await mkdir(config.dataDir, { recursive: true });
-  // Strangers talk to the public half, so its login needn't be able to change tables.
-  const database =
-    config.role === 'public'
-      ? await openUpdatedDatabase(config.database)
-      : await openDatabase(config.database, undefined, { newerIsFine: config.role === 'back' });
-  if (config.role === 'public') await checkRights(database);
+  // With a role, the deploy has updated the tables, so the logins needn't be able to change them.
+  const database = await (config.role ? openUpdatedDatabase : openDatabase)(config.database);
+  if (config.role) await checkRights(database);
   const store = new Store(database);
   const workDir = join(config.dataDir, 'work');
   const copies = config.isWorkerElsewhere ? 1 : 2;

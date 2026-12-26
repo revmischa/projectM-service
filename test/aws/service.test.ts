@@ -1,15 +1,18 @@
+import { execFile } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { CreateBucketCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { CreateQueueCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
+import { PutParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { bucketStorage } from '../../src/aws.ts';
+import { bucketStorage, readParameter } from '../../src/aws.ts';
 import { PresetCatalog } from '../../src/presets/catalog.ts';
 import { connect } from '../../src/service/database.ts';
 import { RemoteQueue } from '../../src/service/remote-queue.ts';
-import { checkRights, grantsFor } from '../../src/service/rights.ts';
+import { checkRights } from '../../src/service/rights.ts';
 import { Worker } from '../../src/service/worker.ts';
 import { startPostgres } from '../postgres.ts';
 import { client, killServices, startService } from '../processes/client.ts';
@@ -53,23 +56,43 @@ async function makeRole({ endpoint, region }: StandIn['config']): Promise<string
   return arn;
 }
 
-/** The address of the same database for a login that can't change its tables. */
-async function onlyRows(url: string): Promise<string> {
+/** Prepares a database as a deploy does, and returns its address for the login of each half. */
+async function deployTables(url: string) {
   const database = await connect({ url, dataDir: dir });
-  for (const sql of ["CREATE ROLE visitors LOGIN PASSWORD 'visitors'", ...grantsFor('visitors')]) {
-    await database.query(sql);
+  for (const login of ['visitors', 'worker']) {
+    await database.query(`CREATE ROLE ${login} LOGIN PASSWORD '${login}'`);
   }
-  const visitors = Object.assign(new URL(url), { username: 'visitors', password: 'visitors' }).href;
-  const theirs = await connect({ url: visitors, dataDir: dir });
-  await expect(theirs.query('DROP TABLE sent')).rejects.toThrow('must be owner');
-  await expect(theirs.query('CREATE TABLE more (n bigint)')).rejects.toThrow('permission denied');
-  await expect(theirs.query('DELETE FROM migrations')).rejects.toThrow('permission denied');
-  await checkRights(theirs);
-  await database.query('REVOKE SELECT ON sent FROM visitors');
-  await expect(checkRights(theirs)).rejects.toThrow('permission denied for table sent');
-  await database.query('GRANT SELECT ON sent TO visitors');
-  await Promise.all([database.close(), theirs.close()]);
-  return visitors;
+  // Again, as after a deploy that stopped halfway.
+  for (let i = 0; i < 2; i++) {
+    await promisify(execFile)(process.execPath, ['scripts/tables.ts', 'visitors', 'worker'], {
+      env: { ...process.env, DATABASE_URL: url },
+    });
+  }
+  const as = (login: string) =>
+    Object.assign(new URL(url), { username: login, password: login }).href;
+  for (const login of ['visitors', 'worker']) {
+    const theirs = await connect({ url: as(login), dataDir: dir });
+    await expect(theirs.query('DROP TABLE sent')).rejects.toThrow('must be owner');
+    await expect(theirs.query('CREATE TABLE more (n bigint)')).rejects.toThrow('permission denied');
+    await expect(theirs.query('DELETE FROM migrations')).rejects.toThrow('permission denied');
+    await checkRights(theirs);
+    await database.query(`REVOKE SELECT ON sent FROM ${login}`);
+    await expect(checkRights(theirs)).rejects.toThrow('permission denied for table sent');
+    await database.query(`GRANT SELECT ON sent TO ${login}`);
+    await theirs.close();
+  }
+  await database.close();
+  return { visitors: as('visitors'), worker: as('worker') };
+}
+
+/** Puts them where the deploy does. */
+async function saveSecrets(path: string, secrets: Record<string, string>) {
+  const ssm = new SSMClient(aws.config);
+  for (const [name, Value] of Object.entries(secrets)) {
+    const put = { Name: `${path}/${name}`, Value, Type: 'SecureString' } as const;
+    await ssm.send(new PutParameterCommand(put));
+  }
+  ssm.destroy();
 }
 
 it.each([
@@ -89,20 +112,30 @@ it.each([
   const env = {
     ...{ S3_BUCKET: Bucket, QUEUE_URL: QueueUrl },
     ...{ DOWNLOADS_URL: 'https://videos.example', DOWNLOADS_KEY_ID: 'K1' },
-    DOWNLOADS_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
     QUEUE_LISTENER_ROLE: role,
     ...{ AWS_ENDPOINT_URL: config.endpoint, AWS_REGION: config.region },
     ...{ AWS_ACCESS_KEY_ID: 'test', AWS_SECRET_ACCESS_KEY: 'test' },
-    LINK_SECRET: 'a-secret-for-links-of-32-or-more',
-    DATABASE_URL: isSplit ? await postgres.createDatabase() : '',
   };
-  const tokens = { WORKER_TOKEN: token, OPERATOR_TOKEN: operatorToken };
-  const back = await startService(dir, { ...env, ...tokens, ...(isSplit ? { ROLE: 'back' } : {}) });
-  const service = isSplit
-    ? await startService(dir, {
-        ...{ ...env, ROLE: 'public', DATABASE_URL: await onlyRows(env.DATABASE_URL) },
-      })
-    : back;
+  const secrets = {
+    DOWNLOADS_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    LINK_SECRET: 'a-secret-for-links-of-32-or-more',
+    ...{ WORKER_TOKEN: token, OPERATOR_TOKEN: operatorToken },
+  };
+  let databaseUrl = '';
+  const startHalves = async () => {
+    const SECRETS_PATH = '/test/secrets';
+    await saveSecrets(SECRETS_PATH, secrets);
+    const url = await postgres.createDatabase();
+    databaseUrl = url;
+    const { visitors, worker } = await deployTables(url);
+    return Promise.all([
+      startService(dir, { ...env, SECRETS_PATH, ROLE: 'public', DATABASE_URL: visitors }),
+      startService(dir, { ...env, SECRETS_PATH, ROLE: 'back', DATABASE_URL: worker }),
+    ]);
+  };
+  const [service, back = service] = isSplit
+    ? await startHalves()
+    : [await startService(dir, { ...env, ...secrets })];
   // The page may send songs to the bucket, and play videos from CloudFront.
   const policy = (await fetch(service.url)).headers.get('content-security-policy');
   expect(policy).toContain(`connect-src 'self' ${config.endpoint} https://videos.example`);
@@ -159,7 +192,7 @@ it.each([
     expect((await fetch(`${service.url}/v1/back/health`)).status).toBe(404);
     expect((await fetch(`${back.url}/v1/offer`)).status).toBe(404);
     // Saved with the link, since a function may never get to do it later.
-    const database = await connect({ url: env.DATABASE_URL, dataDir: dir });
+    const database = await connect({ url: databaseUrl, dataDir: dir });
     const { rows } = await database.query('SELECT bytes FROM sent');
     await database.close();
     expect(Number(rows[0]?.bytes)).toBeGreaterThanOrEqual(12);
@@ -178,4 +211,15 @@ it('stops at the start if the key for downloads is no good', async () => {
   await expect(bucketStorage({ name: 'files', downloads, endpoint }, () => '')).rejects.toThrow(
     'DOWNLOADS_PRIVATE_KEY',
   );
+});
+
+it('names the secret that it could not read', async () => {
+  const before = { ...process.env };
+  const { config } = aws;
+  Object.assign(process.env, {
+    ...{ AWS_ENDPOINT_URL: config.endpoint, AWS_REGION: config.region },
+    ...{ AWS_ACCESS_KEY_ID: 'test', AWS_SECRET_ACCESS_KEY: 'test' },
+  });
+  await expect(readParameter('/test/none')).rejects.toThrow('the parameter /test/none');
+  process.env = before;
 });

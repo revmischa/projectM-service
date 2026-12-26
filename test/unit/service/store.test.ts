@@ -97,12 +97,6 @@ describe('migrations', () => {
       'at version 3, and this code only knows 1',
     );
     expect(await versionOf(database)).toBe(3);
-    // Lambda starts copies of the version before at any time.
-    await migrate(database, [COUNTER], { newerIsFine: true });
-    expect(await versionOf(database)).toBe(3);
-    await database.query('INSERT INTO migrations VALUES (1000000, 0)');
-    const partly = migrate(database, [COUNTER], { newerIsFine: true });
-    await expect(partly).rejects.toThrow('only restored in part');
   });
 
   it('are left to another process by one that may not change tables', async () => {
@@ -112,7 +106,7 @@ describe('migrations', () => {
       await expect(empty).rejects.toThrow(`at version 0, and this code needs ${MIGRATIONS.length}`);
       const old = await openDatabase({ dataDir }, MIGRATIONS.slice(0, -1));
       await old.close();
-      await expect(openUpdatedDatabase({ dataDir })).rejects.toThrow('Start the back half first');
+      await expect(openUpdatedDatabase({ dataDir })).rejects.toThrow('Run `pnpm tables` first');
       // Newer ones only have more in them.
       for (const migrations of [MIGRATIONS, [...MIGRATIONS, COUNTER]]) {
         await (await openDatabase({ dataDir }, migrations)).close();
