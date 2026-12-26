@@ -13,7 +13,7 @@ import {
   videosBehavior,
 } from './api.ts';
 import { nameFunction, requestFunction, responseFunction } from './edge.ts';
-import { firewallRules } from './firewall.ts';
+import { countOnly, firewallRules } from './firewall.ts';
 import { createFunctions, functionBehaviors, functionOrigins } from './functions.ts';
 import { createMail } from './mail.ts';
 import { filesPolicy } from './policy.ts';
@@ -67,6 +67,7 @@ const createFirewall = AWS.WAFv2.WebACL('Firewall', {
   scope: 'CLOUDFRONT',
   description: 'Trackmelt',
   rules: hasApi ? firewallRules : [],
+  visibilityConfig: countOnly(`${APP}-${stage}`),
   tags: tags('page'),
 });
 

@@ -209,7 +209,8 @@ pieces of 256 KB in, and $0.12 for each GB out.
 CloudFront counts requests, bytes, and the share of 4xx and 5xx answers for every distribution, at no extra cost and also on
 the free plan. They are in the [CloudFront console](https://console.aws.amazon.com/cloudfront/v4/home) under **Monitoring**,
 and in CloudWatch in `us-east-1`. `pnpm site status <stage>` prints the totals since the first of the month, with errors of
-our functions and the spending by part. Who asked for what is not recorded: access logs need a larger plan.
+our functions and the spending by part. Who asked for what is not recorded: access logs need a larger plan, and
+the firewall only counts, without samples of requests.
 
 ## What the free plan doesn't allow
 
