@@ -131,21 +131,20 @@ Prices are from AWS on 2026-12-25, for us-west-2. Nothing of this has run yet. W
   was ordered. The worker keeps a request to SQS open, which answers as soon as there is a message, or after 20 seconds
   without one. That is about 130,000 requests a month, of a million that are free. The message only says "look now". The
   worker then takes work from the database as before, so messages that come twice, late or never do no harm. In case one is
-  lost, it also looks by itself every ten minutes. It gets a login from the back function that lasts an hour and is good for this
+  lost, it also looks by itself about once an hour. It gets a login from the back function that lasts an hour and is good for this
   one queue. The code for both ends is there. Without a queue, the worker asks every five seconds as before. The page
   says that we take a break when a video has waited for two minutes and the worker hasn't called.
 - **Its sign of life** is that open request, also while it renders. It doesn't listen while it can't render, such as when
-  Docker has stopped or the disk is full. An idle worker checks that whenever it looks for work. SQS counts the requests,
+  Docker has stopped or the disk is full. An idle worker checks that every few minutes. SQS counts the requests,
   and an alarm goes off when there are none for 15 minutes. If Docker stops while there is nothing to do, that takes about
   25 minutes. It works without the functions, for as long as its login lasts. No data counts as bad, and the
   all-clear can come 15 minutes late. If Docker answers but every render breaks, the worker still listens for moments, so
   several broken renders in a row need an alarm of their own, from the log. Each worker has a sign of life of its own.
-- **What has to be measured** on the first stage: how long the function stays up after the last request, since its memory is
-  paid for until then, and how long the first request after that waits. AWS gives no number for either. If ten minutes aren't
-  enough for it to stop, looking every ten minutes saves nothing and has to become rarer.
-- **Whether AWS keeps a second environment up** gets measured as well. Its docs name no minimum. With two for each function that never
-  sleep, the functions cost $11.60 a month and everything about $16, which is too much. Then there is one function for both
-  until videos sell, and a rush can turn that off.
+- **Each wake-up costs about $0.0009**, measured on the first stage: AWS starts two copies of a function, and they are gone
+  five to six minutes after the last request. The first request after that waits about two seconds. Looking every ten
+  minutes would cost about $3.90 a month, close to never sleeping, so an idle worker only does it with each new login.
+- **Two functions stay two.** With two copies of each that never sleep, they would cost $11.60 a month. They do go away, so
+  there is no need for one function for both.
 - **Encoding on the GPU** before customers' videos use it: NVIDIA's library has crashed now and then in ffmpeg, while it made
   the samples in three sizes at once. Videos are made by GStreamer, one size at a time, with the same library. Both get run
   in a loop, to know how often it happens. Trying again hides it, so its log line needs an alarm.
@@ -182,7 +181,7 @@ copy are there already. The rest is to be built.
 | The graphics card or its driver    | Videos take longer                              | The worker makes a short test video when it starts and each day, and goes on with the CPU                                                                                                                                    |
 | A render                           | Nothing, or a short wait                        | It is tried again with other presets. After that, the credits come back                                                                                                                                                      |
 | A worker, in the middle of a video | A longer wait                                   | Its claim runs out, and the video is made again. What the old one still sends has another name and is never shown                                                                                                            |
-| A message from SQS                 | Up to ten minutes more                          | The worker looks by itself                                                                                                                                                                                                   |
+| A message from SQS                 | Up to an hour more                              | The worker looks by itself                                                                                                                                                                                                   |
 | The back function                  | Videos take longer to show up                   | The worker keeps finished videos, also when it restarts, and delivers them before it takes new work. Nothing is taken from it in the first 15 minutes after a break. Stripe repeats webhooks for up to three days            |
 | A bad release                      | Little                                          | A new release has to pass a test before it gets any visitors. Going back takes one command                                                                                                                                   |
 | The database                       | The page works, ordering doesn't                | It is in three data centers. If it has to be restored, that makes a new one, and the functions get its address. Before the back starts on it, see [Operations](OPERATIONS.md#backup-and-restore), or it deletes newer videos |

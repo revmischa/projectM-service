@@ -126,10 +126,11 @@ export class Worker {
   async run(
     stopping: AbortSignal,
     pollMs = 1000,
-    /** Until it is time to look for work again. */
-    idle = async () => {
-      await sleep(pollMs, undefined, { signal: stopping }).catch(() => {});
+    /** Until it is time to look for work again, or this signal. That can be long. */
+    idle = async (over: AbortSignal) => {
+      await sleep(pollMs, undefined, { signal: over }).catch(() => {});
     },
+    checkAgainMs = CHECK_AGAIN_MS,
   ): Promise<void> {
     // Starts with the check, so that a copy without a working Docker never looks healthy.
     let failed = true;
@@ -151,8 +152,33 @@ export class Worker {
       }
       if (worked) continue;
       if (failed) await sleep(pollMs * 10, undefined, { signal: stopping }).catch(() => {});
-      else await idle();
+      else failed = !(await this.#rest(stopping, idle, checkAgainMs));
     }
+  }
+
+  /**
+   * Looks at Docker and the disk now and then, which asks nothing of the service. False if one of them
+   * stopped working. The next round then finds out what it is.
+   */
+  async #rest(
+    stopping: AbortSignal,
+    idle: (over: AbortSignal) => Promise<void>,
+    checkAgainMs: number,
+  ): Promise<boolean> {
+    const broken = new AbortController();
+    const checking = setInterval(async () => {
+      try {
+        await this.#options.checkSandbox?.();
+        if ((await this.#freeBytes()) >= VIDEOS_KEEP_FREE_BYTES) return;
+      } catch {}
+      broken.abort();
+    }, checkAgainMs);
+    try {
+      await idle(AbortSignal.any([stopping, broken.signal]));
+    } finally {
+      clearInterval(checking);
+    }
+    return !broken.signal.aborted;
   }
 
   /**

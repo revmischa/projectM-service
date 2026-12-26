@@ -61,8 +61,8 @@ const listener = new Listener({
   log,
 });
 const working = Promise.all([
-  worker.run(stopping.signal, ASK_MS, () =>
-    listener.wait(stopping.signal, queue.isBusy ? ASK_MS : undefined),
+  worker.run(stopping.signal, ASK_MS, (over) =>
+    listener.wait(over, queue.isBusy ? ASK_MS : undefined),
   ),
   listener.run(stopping.signal),
 ]);
