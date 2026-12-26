@@ -120,6 +120,12 @@ describe('loadConfig', () => {
     expect(() => loadConfig(same)).toThrow('different');
   });
 
+  it('offers everything unless there is a best quality', () => {
+    expect(loadConfig({}).maxQuality).toBe('4k');
+    expect(loadConfig({ MAX_QUALITY: '1080p' }).maxQuality).toBe('1080p');
+    expect(() => loadConfig({ MAX_QUALITY: '1440p' })).toThrow('MAX_QUALITY');
+  });
+
   it('listens where Lambda says', () => {
     const at = (AWS_LAMBDA_HTTP_ENDPOINT: string) => {
       const { host, port } = loadConfig({ ...LIMITS, PORT: '1', AWS_LAMBDA_HTTP_ENDPOINT });

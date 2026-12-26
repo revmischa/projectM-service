@@ -94,6 +94,7 @@ export async function startServer(
   const service = new RenderService({
     ...{ store, storage, catalog, budget },
     startingCredits: config.startingCredits,
+    maxQuality: config.maxQuality,
     creditsForSale: config.payments !== 'off',
     expireCheckout: stripe && ((checkout) => stripe.expireCheckout(checkout)),
     isPaused: async () => (await remoteWorker?.isGone(Date.now())) ?? false,

@@ -24,6 +24,12 @@ export const SPEC_DEFAULTS = { reaction: 'normal', transitionSeconds: 3 } as con
 export type Quality = keyof typeof QUALITIES;
 export type RenderSpec = z.infer<typeof renderSpecSchema>;
 
+/** From the smallest to this one. */
+export function qualitiesUpTo(best: Quality): Quality[] {
+  const all = renderSpecSchema.shape.quality.options;
+  return all.slice(0, all.indexOf(best) + 1);
+}
+
 export interface VideoFormat {
   width: number;
   height: number;

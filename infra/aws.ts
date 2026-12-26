@@ -37,6 +37,12 @@ export function run(
   });
 }
 
+/**
+ * For a program that opens its input at `/dev/stdin`. Node connects it to a socket, which can't be opened like
+ * that, and `cat` to a pipe, which can.
+ */
+export const withPipe = (argv: string[]) => ['sh', '-c', 'cat | "$@"', 'sh', ...argv];
+
 export async function must(...[argv, options]: Parameters<typeof run>): Promise<string> {
   const { code, stdout, stderr } = await run(argv, options);
   if (code !== 0) throw new Error(`${argv.slice(0, 4).join(' ')} failed (${code})\n${stderr}`);

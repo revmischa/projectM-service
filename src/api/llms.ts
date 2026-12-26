@@ -71,6 +71,7 @@ A preset is one visual style. Results vary a lot, so expect to try a few times.
 - Free: 720p at 30 fps, up to ${minutes(FREE.maxDurationSeconds)}, ${FREE_RENDERS_PER_DAY} a day.
 - With credits: 720p at 60 fps for ${cost('720p', 60)}, 1080p for ${cost('1080p', 30)}, 4k for ${cost('4k', 30)}, each
   up to ${minutes(PAID.maxDurationSeconds)}. Failed renders are refunded.
+- Not every quality is on offer all the time. The \`prices\` in \`GET /v1/offer\` list those that are.
 ${creditsForSale ? checkout : notForSale}
 - A video can be downloaded ${COPIES_PER_DAY} times a day. All downloads together have a daily limit too, so keep
   the file instead of fetching it again.

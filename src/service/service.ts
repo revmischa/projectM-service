@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { Log } from '../log.ts';
 import type { PaymentEvent, Purchase } from '../payments/payments.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
-import type { RenderSpec } from '../render/spec.ts';
+import { type Quality, qualitiesUpTo, type RenderSpec } from '../render/spec.ts';
 import { type Storage, uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
 import { ServiceError } from './errors.ts';
@@ -63,6 +63,8 @@ export interface RenderServiceOptions {
   catalog: PresetCatalog;
   /** Given to the first account from an address each day. */
   startingCredits?: number;
+  /** The best that can be ordered. */
+  maxQuality?: Quality;
   budget?: RenderBudget;
   creditsForSale?: boolean;
   /** Closes a payment page, so that nobody can pay there anymore. */
@@ -90,6 +92,8 @@ export class RenderService {
   readonly #storage: Storage;
   readonly creditsForSale: boolean;
   readonly #startingCredits: number;
+  /** What can be ordered, the best last. */
+  readonly qualities: readonly Quality[];
   readonly #budget: RenderBudget;
   readonly #expireCheckout: (checkout: string) => Promise<void>;
   readonly #log: Log;
@@ -104,6 +108,7 @@ export class RenderService {
     this.#storage = options.storage;
     this.creditsForSale = options.creditsForSale ?? false;
     this.#startingCredits = options.startingCredits ?? 0;
+    this.qualities = qualitiesUpTo(options.maxQuality ?? '4k');
     this.#budget = options.budget ?? new RenderBudget(options.store);
     this.#expireCheckout = options.expireCheckout ?? (async () => {});
     this.#log = options.log ?? (() => {});
@@ -283,6 +288,11 @@ export class RenderService {
       request.selection.mode === 'random'
         ? { ...request.selection, seed: request.selection.seed ?? newSeed() }
         : request.selection;
+    const { quality } = request.spec;
+    if (!this.qualities.includes(quality)) {
+      const message = `${quality} is not on offer at the moment. The best is ${this.qualities.at(-1)}`;
+      throw new ServiceError('invalid_request', message);
+    }
     if (creditCost(request.spec) === 0 || !this.creditsForSale) await this.#checkPause();
     await this.#checkUpload(account, request.uploadId);
     if (!(await this.#storage.exists(uploadKey(request.uploadId)))) {

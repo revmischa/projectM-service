@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { alchemyEnvironment, Bucket, must, run } from './aws.ts';
+import { alchemyEnvironment, Bucket, must, run, withPipe } from './aws.ts';
 import { findProblems, waitForRelease } from './check.ts';
 import { findApiProblems } from './check-api.ts';
 import type { Site } from './commands.ts';
@@ -374,7 +374,7 @@ export class AwsSite implements Site {
       const args = ['aws', 'ssm', 'put-parameter', '--name', name, '--type', 'SecureString'];
       // Others on this computer can see what a program is started with, but not what is sent to it.
       const given = [...args, '--value', 'file:///dev/stdin', '--output', 'json'];
-      await must(given, { env: this.#env, quiet: true, input: value });
+      await must(withPipe(given), { env: this.#env, quiet: true, input: value });
     },
   };
 
