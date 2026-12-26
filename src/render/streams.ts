@@ -51,7 +51,7 @@ interface StreamJob {
 
 /**
  * For ffmpeg, after its input, to make one of them in a folder: a playlist, and a single file with all
- * segments. Several can follow each other, and then the input is only read once.
+ * segments.
  */
 export function streamArgs({ folder, id, codec, stream, gpu = false }: StreamJob): string[] {
   const { width, height, fps } = stream;

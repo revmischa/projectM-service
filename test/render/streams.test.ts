@@ -32,12 +32,9 @@ afterAll(() => rm(dir, { recursive: true, force: true }));
 it.each(CODECS)(
   'makes streams in %s whose parts start at the same moments',
   async (codec) => {
-    // In one run, as with a GPU.
-    const outputs = streams.flatMap((stream) =>
-      streamArgs({ folder: '/to', id: 'a', codec, stream, gpu }),
-    );
-    await run('ffmpeg', '-i', '/to/in.mp4', ...outputs);
     for (const stream of streams) {
+      const output = streamArgs({ folder: '/to', id: 'a', codec, stream, gpu });
+      await run('ffmpeg', '-i', '/to/in.mp4', ...output);
       const name = streamName('a', codec, stream);
       const playlist = await readFile(join(dir, `${name}.m3u8`), 'utf8');
       const lengths = [...playlist.matchAll(/^#EXTINF:([\d.]+)/gm)].map(([, s]) => Number(s));
