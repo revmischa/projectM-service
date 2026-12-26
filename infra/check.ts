@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { z } from 'zod';
 import { listsOf, loopsSchema, playlistFiles, samplesSchema } from './build.ts';
-import { contentType, SECURITY_HEADERS } from './headers.ts';
+import { contentType, SECURITY_HEADERS, securityHeaders } from './headers.ts';
 import { hashTexts, type Release, sha256 } from './release.ts';
 
 /** What the page needs before anything moves: itself, its scripts, styles and font. */
@@ -19,6 +19,8 @@ export interface Target {
   /** The site's own domain, if it has one. */
   domain: string | null;
   release: Release;
+  /** Where the page may send songs, once the stage takes any. */
+  fileOrigins?: readonly string[];
 }
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -67,7 +69,9 @@ class Inspection {
     const response = await get(this.#fetch, `${this.#target.url}${path}`, headers);
     const { status = 200, type = contentType(path), cache = AN_HOUR } = expected;
     this.expect(response.status === status, `${path} answers ${response.status}, not ${status}`);
-    const wanted = { ...SECURITY_HEADERS, 'content-type': type, 'cache-control': cache };
+    const isPage = status !== 404;
+    const security = isPage ? securityHeaders(this.#target.fileOrigins) : SECURITY_HEADERS;
+    const wanted = { ...security, 'content-type': type, 'cache-control': cache };
     for (const [name, value] of Object.entries(wanted)) {
       const sent = response.headers.get(name);
       this.expect(sent?.toLowerCase() === value.toLowerCase(), `${path} has ${name}: ${sent}`);

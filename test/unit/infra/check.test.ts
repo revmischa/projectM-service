@@ -31,6 +31,14 @@ it('is happy with a site that works', async () => {
   expect(await findProblems({ ...target, release: empty.release }, site)).toEqual([]);
 });
 
+it('knows whether the page may send songs somewhere', async () => {
+  const fileOrigins = ['https://songs.test'];
+  const site = serve(release, files, fileOrigins);
+  expect(await findProblems({ ...target, fileOrigins }, site)).toEqual([]);
+  const problems = await findProblems(target, site);
+  expect(problems[0]).toContain("connect-src 'self' https://songs.test");
+});
+
 it.each([
   ['a script as text', changed('/app-', { 'content-type': 'text/plain' }), 'text/plain'],
   [

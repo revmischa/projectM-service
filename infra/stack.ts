@@ -5,12 +5,16 @@ import * as RemovalPolicy from 'alchemy/RemovalPolicy';
 import { inMemoryState } from 'alchemy/State/InMemoryState';
 import { localState } from 'alchemy/State/LocalState';
 import * as Effect from 'effect/Effect';
+import { z } from 'zod';
+import { createApi, createCustomerOrigin, createLinkKeys, videosBehavior } from './api.ts';
 import { requestFunction, responseFunction } from './edge.ts';
+import { firewallRules } from './firewall.ts';
 import { filesPolicy } from './policy.ts';
 import { releaseSchema } from './release.ts';
 import { readSettings } from './settings.ts';
 import {
   APP,
+  fileOriginsOf,
   filesBucketName,
   type Part,
   STAGES,
@@ -25,8 +29,9 @@ const releaseFile = process.env.SITE_RELEASE;
 const release = releaseFile
   ? releaseSchema.parse(JSON.parse(readFileSync(releaseFile, 'utf8')))
   : undefined;
-const { domain, isProtected, ownsFiles, hasLocalState } = STAGES[stage];
+const { domain, isProtected, ownsFiles, hasLocalState, hasApi } = STAGES[stage];
 const settings = readSettings(process.env);
+const downloadsKey = process.env.SITE_DOWNLOADS_KEY;
 const accounts = {
   prod: ownsFiles
     ? settings.SITE_AWS_ACCOUNT_ID
@@ -47,11 +52,11 @@ const BUDGET_STEPS = [10, 20, 30, 40, 50];
 
 const tags = (part: Part) => tagsFor(stage, part);
 
-/** The firewall. The free plan needs one, with at most 5 rules. The limit per address goes in here. */
+/** The firewall. The free plan needs one, with at most 5 rules. */
 const createFirewall = AWS.WAFv2.WebACL('Firewall', {
   scope: 'CLOUDFRONT',
   description: 'Trackmelt',
-  rules: [],
+  rules: hasApi ? firewallRules : [],
   tags: tags('page'),
 });
 
@@ -83,7 +88,7 @@ const createBudget = () =>
     tags: tags('budget'),
   });
 
-/** The files of both stages. */
+/** The page, presets, loops and samples of both stages. Nothing of customers. */
 const createFilesBucket = AWS.S3.Bucket('Files', {
   bucketName: filesBucket,
   objectOwnership: 'BucketOwnerEnforced',
@@ -112,9 +117,18 @@ const site = Effect.gen(function* () {
   yield* createBudget();
   const access = yield* AWS.CloudFront.OriginAccessControl('FilesAccess', { originType: 's3' });
   const request = yield* AWS.CloudFront.Function('Request', { code: requestFunction(release) });
-  const response = yield* AWS.CloudFront.Function('Response', { code: responseFunction() });
+  const response = yield* AWS.CloudFront.Function('Response', {
+    code: responseFunction(
+      fileOriginsOf(stage, {
+        account: settings.SITE_AWS_ACCOUNT_ID,
+        region: settings.SITE_AWS_REGION,
+      }),
+    ),
+  });
   const firewall = domain ? yield* createFirewall : undefined;
   const certificate = domain ? yield* createCertificate(domain) : undefined;
+  const customers = hasApi ? yield* createCustomerOrigin({ stage, settings }) : undefined;
+  const linkKeys = hasApi ? yield* createLinkKeys(z.string().parse(downloadsKey)) : undefined;
 
   const distribution = yield* AWS.CloudFront.Distribution('Site', {
     comment: `Trackmelt ${stage}`,
@@ -127,8 +141,12 @@ const site = Effect.gen(function* () {
         s3Origin: true,
         originAccessControlId: access.originAccessControlId,
       },
+      ...(customers ? [customers] : []),
     ],
     // The API gets its own behaviors: /v1/* and /mcp. The free plan allows 5.
+    ...(linkKeys
+      ? { orderedCacheBehaviors: [videosBehavior(linkKeys.groupId, SECURITY_HEADERS_POLICY)] }
+      : {}),
     defaultCacheBehavior: {
       targetOriginId: 'files',
       viewerProtocolPolicy: 'redirect-to-https',
@@ -164,6 +182,7 @@ const site = Effect.gen(function* () {
       });
     }
   }
+  const api = hasApi ? yield* createApi({ stage, settings }, distribution) : undefined;
   return {
     address: distribution.domainName,
     distributionId: distribution.distributionId,
@@ -171,6 +190,8 @@ const site = Effect.gen(function* () {
     // For the plan, see docs/HOSTING.md.
     distribution: distribution.distributionArn,
     ...(firewall ? { firewall: firewall.webAclArn } : {}),
+    // What the service gets as its settings, see docs/HOSTING.md.
+    ...(api ? { api: { ...api, downloadsKey: linkKeys?.keyId } } : {}),
   };
 });
 
