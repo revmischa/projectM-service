@@ -795,6 +795,38 @@ it('links to the terms, which fit on a phone and say where to write', async () =
   await page.locator('#file').waitFor();
 });
 
+it('saves the video for YouTube, and has a title and a description for it', async () => {
+  await page.setViewportSize({ width: 360, height: 700 });
+  await page
+    .context()
+    .route('https://www.youtube.com/**', (route) =>
+      route.fulfill({ contentType: 'text/html', body: 'YouTube' }),
+    );
+  await make();
+  await videos().first().getByText('Put it on YouTube or download it to keep it').waitFor();
+  const card = videos().first();
+  expect(await card.getByLabel('Title', { exact: true }).isVisible()).toBe(false);
+  const [opened, saved] = await Promise.all([
+    page.context().waitForEvent('page'),
+    page.waitForEvent('download'),
+    card.getByRole('link', { name: 'Upload to YouTube' }).click(),
+  ]);
+  expect(opened.url()).toBe('https://www.youtube.com/upload');
+  expect(saved.suggestedFilename()).toMatch(/\.mp4$/);
+  await opened.close();
+  // YouTube takes no angle brackets.
+  expect(await card.getByLabel('Title', { exact: true }).inputValue()).toBe('my bsong/b');
+  const description = await card.getByLabel('Description', { exact: true }).inputValue();
+  for (const name of await shown(0)) expect(description).toContain(name);
+  expect(description).toContain(`projectM on ${url}`);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await button('Copy the title').click();
+  await card.getByText('Copied').waitFor();
+  expect(await page.evaluate('navigator.clipboard.readText()')).toBe('my bsong/b');
+  const width = await page.evaluate('document.documentElement.scrollWidth');
+  expect(width).toBeLessThanOrEqual(360);
+});
+
 it('breaks a long preset name on a phone', async () => {
   await page.setViewportSize({ width: 360, height: 700 });
   // Page and name in one go, since the next example changes it.
@@ -1360,7 +1392,7 @@ it('works without signing in on a plain http address', async () => {
   await button('Create a key').click();
   await page.getByText('Copy it now').waitFor();
   await button('Copy', true).click();
-  await page.getByText('Copy the selected key yourself').waitFor();
+  await page.getByText('Copy the selected text yourself').waitFor();
 });
 
 it('makes a key for scripts, shows it once and revokes it', async () => {
@@ -1584,7 +1616,7 @@ it('gets new links when the old ones have expired', async () => {
   h.clock.now += 2 * 60 * 60 * 1000;
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByText('Download').click(),
+    page.getByRole('link', { name: 'Download' }).click(),
   ]);
   expect(await download.failure()).toBeNull();
   expect(download.url()).toMatch(/&save$/);

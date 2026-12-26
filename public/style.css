@@ -356,6 +356,7 @@ legend {
 input[type="number"],
 input[type="search"],
 input[type="text"],
+textarea,
 select {
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--line);
@@ -379,7 +380,8 @@ input[type="search"] {
   min-width: 9rem;
 }
 
-button {
+button,
+a.button {
   padding: 0.5rem 1rem;
   border: 1px solid var(--text);
   border-radius: 0;
@@ -391,7 +393,12 @@ button {
   cursor: pointer;
 }
 
-button:hover {
+a.button {
+  text-decoration: none;
+}
+
+button:hover,
+a.button:hover {
   background: var(--back);
   color: var(--text);
 }
@@ -439,9 +446,14 @@ summary {
   padding: 0;
 }
 
-.key input {
+.key input,
+.key textarea {
   flex: 1;
   min-width: 0;
+}
+
+.key textarea {
+  resize: vertical;
 }
 
 .find {
@@ -586,6 +598,10 @@ dialog p {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
+}
+
+.actions > a {
+  align-self: center;
 }
 
 #leaving {
