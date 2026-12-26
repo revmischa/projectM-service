@@ -145,9 +145,11 @@ Prices are from AWS on 2026-12-25, for us-west-2. Nothing of this has run yet. W
   minutes would cost about $3.90 a month, close to never sleeping, so an idle worker only does it with each new login.
 - **Two functions stay two.** With two copies of each that never sleep, they would cost $11.60 a month. They do go away, so
   there is no need for one function for both.
-- **Encoding on the GPU** before customers' videos use it: NVIDIA's library has crashed now and then in ffmpeg, while it made
-  the samples in three sizes at once. Videos are made by GStreamer, one size at a time, with the same library. Both get run
-  in a loop, to know how often it happens. Trying again hides it, so its log line needs an alarm.
+- **Encoding on the GPU** before customers' videos use it: NVIDIA's library crashed in 26 of 40 runs of ffmpeg that made a
+  sample's three sizes at once with HEVC. With H.264 it was 0 of 40, but that has crashed in the tests. One size at a time, or
+  without looking ahead, it was 0 of 40 with both, so samples are now made one by one. Videos are made by GStreamer, one size
+  at a time, with the same library: 0 of 120 short ones crashed, and 0 of 10 whole songs at 4K60. That doesn't rule out a rare
+  crash. Trying again hides it, so its log line needs an alarm.
 - **On a real cluster** before anyone uses it: backing up and restoring. The tests of races have run there, see above. What it costs to
   save a picture of each video every five seconds also gets measured. If it's too much, the pictures go to S3.
 - **What the stand-in for S3 can't show**: that a file of another size is refused, that a page may send one from the browser,

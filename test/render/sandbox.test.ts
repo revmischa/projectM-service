@@ -67,14 +67,16 @@ it('says at once that the renderer crashed', async () => {
 
 it("doesn't look at all of GStreamer's plugins for each job", async () => {
   const gpu = process.env.RENDERER_GPU === 'true';
-  const { exitCode, stderr } = await new DockerSandbox({ image, gpu }).run({
-    argv: ['env', 'GST_DEBUG=GST_PLUGIN_LOADING:5', 'gst-inspect-1.0', 'projectm'],
+  // Only the end of a long stderr is kept, so the lines are picked in the sandbox.
+  const list = 'gst-inspect-1.0 projectm 2>&1 >/dev/null | grep "attempt to load plugin"';
+  const { exitCode, stdout, stderr } = await new DockerSandbox({ image, gpu }).run({
+    argv: ['env', 'GST_DEBUG=GST_PLUGIN_LOADING:5', 'sh', '-c', list],
     mounts: [],
     gpu,
     timeoutMs: 30_000,
   });
   expect(exitCode, stderr).toBe(0);
-  const loaded = [...stderr.matchAll(/attempt to load plugin "?([^"\s]+)/g)]
+  const loaded = [...stdout.toString().matchAll(/attempt to load plugin "?([^"\s]+)/g)]
     .map(([, path = '']) => basename(path))
     // Depends on when a folder of the image was unpacked, so it's looked at again after a pull.
     .filter((name) => name !== 'libgstgio.so');
