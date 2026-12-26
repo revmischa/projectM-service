@@ -7,7 +7,7 @@ import { localState } from 'alchemy/State/LocalState';
 import * as Effect from 'effect/Effect';
 import { z } from 'zod';
 import { createApi, createCustomerOrigin, createLinkKeys, videosBehavior } from './api.ts';
-import { requestFunction, responseFunction } from './edge.ts';
+import { nameFunction, requestFunction, responseFunction } from './edge.ts';
 import { firewallRules } from './firewall.ts';
 import { filesPolicy } from './policy.ts';
 import { releaseSchema } from './release.ts';
@@ -129,6 +129,9 @@ const site = Effect.gen(function* () {
   const certificate = domain ? yield* createCertificate(domain) : undefined;
   const customers = hasApi ? yield* createCustomerOrigin({ stage, settings }) : undefined;
   const linkKeys = hasApi ? yield* createLinkKeys(z.string().parse(downloadsKey)) : undefined;
+  const name = hasApi
+    ? yield* AWS.CloudFront.Function('VideoName', { code: nameFunction() })
+    : undefined;
 
   const distribution = yield* AWS.CloudFront.Distribution('Site', {
     comment: `Trackmelt ${stage}`,
@@ -144,8 +147,10 @@ const site = Effect.gen(function* () {
       ...(customers ? [customers] : []),
     ],
     // The API gets its own behaviors: /v1/* and /mcp. The free plan allows 5.
-    ...(linkKeys
-      ? { orderedCacheBehaviors: [videosBehavior(linkKeys.groupId, SECURITY_HEADERS_POLICY)] }
+    ...(linkKeys && name
+      ? {
+          orderedCacheBehaviors: [videosBehavior(linkKeys.groupId, SECURITY_HEADERS_POLICY, name)],
+        }
       : {}),
     defaultCacheBehavior: {
       targetOriginId: 'files',
