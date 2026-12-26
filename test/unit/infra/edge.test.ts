@@ -51,6 +51,21 @@ it('finds the files of the current release', () => {
   for (const [uri, file] of Object.entries(files)) expect(ask(uri).uri).toBe(file);
 });
 
+it('finds the files of any visual if the release has them all', () => {
+  const all = createRelease({ ...release, sources: [], hasAllPresets: true });
+  const askAll = (uri: string) =>
+    load(requestFunction(all))({ request: { uri, headers: { host: { value: 'trackmelt.com' } } } });
+  for (const name of ['thumbnail.jpg', 'source.milk']) {
+    const uri = `/presets/000000000000/${name}`;
+    expect(askAll(uri).uri).toBe(`/presets/cccccccccccc/000000000000/${name}`);
+    expect(ask(uri).statusCode).toBe(404);
+  }
+  for (const uri of ['/presets/x/source.milk', `/presets/${LOOP}/other.jpg`]) {
+    expect(askAll(uri).statusCode).toBe(404);
+  }
+  expect(findUnsupported(requestFunction(all))).toEqual([]);
+});
+
 it('says which release it shows', () => {
   expect(ask('/release')).toMatchObject({ statusCode: 200, body: { data: release.id } });
 });

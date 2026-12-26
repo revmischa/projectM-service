@@ -159,8 +159,10 @@ class Inspection {
     }
     for (const preset of presets) {
       if (!this.#target.release.sources.includes(preset.id)) continue;
-      const path = `/presets/${preset.id}/source.milk`;
-      await (await this.ask(path)).arrayBuffer();
+      const { hasAllPresets } = this.#target.release;
+      for (const name of ['source.milk', ...(hasAllPresets ? ['thumbnail.jpg'] : [])]) {
+        await (await this.ask(`/presets/${preset.id}/${name}`)).arrayBuffer();
+      }
     }
   }
 
@@ -169,7 +171,8 @@ class Inspection {
     const videos = Object.values(this.#target.release.samples).map(({ video }) => video);
     for (const path of [
       ...['/no-such-page', '/backdrop/000000000000.mp4', '/samples/not-listed.mp4'],
-      '/presets/000000000000/source.milk',
+      // With all presets, S3 answers that one.
+      ...(this.#target.release.hasAllPresets ? [] : ['/presets/000000000000/source.milk']),
       ...videos.map((video) => `/samples/${video}-not-listed.mp4`),
     ]) {
       const expected = { status: 404, type: contentType('.html'), cache: ASKED_AGAIN };
