@@ -87,7 +87,14 @@ COPY nvidia-egl.json /usr/share/glvnd/egl_vendor.d/10_nvidia.json
 ENV GST_PLUGIN_PATH=/opt/projectm/gstreamer \
     HOME=/tmp XDG_RUNTIME_DIR=/tmp \
     GST_GL_PLATFORM=egl GST_GL_WINDOW=surfaceless
+# Every job starts with an empty /tmp. Without a saved list, GStreamer looks at all of its plugins
+# each time. NVIDIA's plugin isn't on the list: there is no GPU here, so it would be listed without
+# its encoders. GStreamer looks at it when a job starts, and without the fork it loads it only once.
+ENV GST_REGISTRY=/opt/projectm/gstreamer-plugins.bin GST_REGISTRY_FORK=no
 # Fail the build, not the first job, if a plugin can't load.
-RUN gst-inspect-1.0 projectm >/dev/null && gst-inspect-1.0 x264enc >/dev/null \
- && rm -rf /tmp/.cache
+RUN nvcodec="$(find /usr/lib -name libgstnvcodec.so)" && test -n "$nvcodec" \
+ && mv "$nvcodec" /root/ \
+ && gst-inspect-1.0 projectm >/dev/null && gst-inspect-1.0 x264enc >/dev/null \
+ && mv /root/libgstnvcodec.so "$nvcodec" \
+ && chmod 644 "$GST_REGISTRY" && rm -rf /tmp/.cache
 USER 65534:65534

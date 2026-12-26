@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { DockerSandbox } from '../../src/render/sandbox.ts';
 
@@ -51,4 +51,21 @@ it('limits how big a file can get', async () => {
     });
   expect((await write(1024)).exitCode).toBe(0);
   expect((await write(1025)).exitCode).not.toBe(0);
+});
+
+it("doesn't look at all of GStreamer's plugins for each job", async () => {
+  const gpu = process.env.RENDERER_GPU === 'true';
+  const { exitCode, stderr } = await new DockerSandbox({ image, gpu }).run({
+    argv: ['env', 'GST_DEBUG=GST_PLUGIN_LOADING:5', 'gst-inspect-1.0', 'projectm'],
+    mounts: [],
+    gpu,
+    timeoutMs: 30_000,
+  });
+  expect(exitCode, stderr).toBe(0);
+  const loaded = [...stderr.matchAll(/attempt to load plugin "?([^"\s]+)/g)]
+    .map(([, path = '']) => basename(path))
+    // Depends on when a folder of the image was unpacked, so it's looked at again after a pull.
+    .filter((name) => name !== 'libgstgio.so');
+  // NVIDIA's can't be on the saved list, see the Dockerfile. The other one is what we asked for.
+  expect(new Set(loaded)).toEqual(new Set(['libgstnvcodec.so', 'libgstprojectm.so']));
 });
