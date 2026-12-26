@@ -233,4 +233,16 @@ describe('DockerSandbox', () => {
     const sandbox = await fakeDocker('[ "$1" = ps ] && echo one; exit 0');
     await expect(sandbox.killOwned('me')).rejects.toThrow('Could not stop old containers');
   });
+
+  it('goes on when Docker lists a container that is not there anymore', async () => {
+    const ghost = (answer: string) =>
+      fakeDocker(`
+        if [ "$1" = ps ]; then echo 395bb54c774a; exit; fi
+        if [ "$1" = rm ]; then exit; fi
+        echo '${answer}' >&2; exit 1`);
+    await (await ghost('Error response from daemon: No such container: 395bb54c774a')).killOwned(
+      'me',
+    );
+    await expect((await ghost('permission denied')).killOwned('me')).rejects.toThrow('failed');
+  });
 });
