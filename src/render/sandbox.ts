@@ -209,7 +209,21 @@ export class DockerSandbox implements Sandbox {
     if (ids.length === 0) return;
     // Fails if one of them ends by itself just now, so what counts is what is left.
     await this.#docker('rm', '-f', ...ids).catch(() => {});
-    if ((await list()).length > 0) throw new SandboxBrokenError('Could not stop old containers');
+    for (const id of await list()) {
+      if (await this.#exists(id)) throw new SandboxBrokenError('Could not stop old containers');
+    }
+  }
+
+  /** After a power cut, Docker 29 can go on listing a container that it says doesn't exist for anything else. */
+  async #exists(id: string): Promise<boolean> {
+    return this.#docker('container', 'inspect', '--format={{.Id}}', id).then(
+      () => true,
+      (error: SandboxBrokenError) => {
+        const { stderr } = error.cause as { stderr?: string };
+        if (/no such container/i.test(stderr ?? '')) return false;
+        throw error;
+      },
+    );
   }
 
   async killExpired(): Promise<void> {
