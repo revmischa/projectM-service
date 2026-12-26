@@ -96,17 +96,18 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
 - **Timers** don't run when no environment does. Cleaning up becomes a scheduled call every hour that does no harm when two run at once.
   An environment gets about a second to stop, so nothing may depend on finishing then.
 
-| A month                                                        | About               |
-| -------------------------------------------------------------- | ------------------- |
-| CloudFront, DNS zone, firewall                                 | $0.00               |
-| DSQL, within the free part                                     | $0.00               |
-| Two Web Functions: $2.90 for each that never sleeps, see below | up to $5.80         |
-| S3: 50 GB of samples and videos                                | $1.15               |
-| Key for what Alchemy knows, two stages                         | $2.00               |
-| Domain, $16 a year                                             | $1.33               |
-| **Total**, without tax and the desktop's electricity           | **$4.50 to $10.30** |
+| A month                                                        | About              |
+| -------------------------------------------------------------- | ------------------ |
+| CloudFront, DNS zone, firewall                                 | $0.00              |
+| DSQL, within the free part                                     | $0.00              |
+| Two Web Functions: $2.90 for each that never sleeps, see below | up to $5.80        |
+| S3: 50 GB of samples and videos                                | $1.15              |
+| Key for what Alchemy knows about the real one                  | $1.00              |
+| Domain, $16 a year                                             | $1.33              |
+| **Total**, without tax and the desktop's electricity           | **$3.50 to $9.30** |
 
-Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wasn't clear. Nothing of this has run yet.
+Prices are from AWS on 2026-12-25, for us-west-2. Nothing of this has run yet. What is set up so far is in
+[Hosting](HOSTING.md#what-the-api-needs).
 
 - **What it can cost at worst.** The function is the only part that grows with traffic and has no ceiling of its own. An
   environment that is busy all day costs $5.42 a day. `maxEnvironments` can't be less than 2, and two of them come to
@@ -154,8 +155,6 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   what a link answers once its login has ended, for a song and for a part of a video, and that CloudFront takes our links
   and passes the name of the file on. A missing file has to be a 404, which takes the right to list the bucket. Without
   it, S3 says 403.
-- **Before the service stores files in S3**: CloudFront needs the right to list the bucket, or a missing
-  picture of a preset is a 403.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
 - **Limits on downloads**: a link to a video leads to the service, which counts all of it and sends the visitor on to
   CloudFront for 15 minutes. Only the day's total is shared between copies of the service.
@@ -245,9 +244,10 @@ The service writes [its log](OPERATIONS.md#logs) already. Sending the worker's a
 - **Visits**: the free plan has no access logs. CloudFront's totals of requests, bytes and errors have to do at first.
 
 There are two stages, one to try things on and the real one, and they share only the
-[bucket with the files](HOSTING.md#one-bucket-for-both). Migrations run on the first one before
+[bucket with the page, presets, loops and samples](HOSTING.md#one-bucket-for-both). Songs and videos of customers are in a
+bucket for each stage. Migrations run on the first one before
 the other. What Alchemy knows about the real one is kept in AWS, encrypted. For the other it is on the computer that deploys
-it, until the API brings secrets there.
+it. Neither has the secrets of the service, which are in AWS's Parameter Store.
 The database can keep a week of its past, for cents. Alchemy can't switch that on, so the deploy
 does, and `pnpm site check` looks whether it is. A copy goes to S3 every night, as a second way.
 Going back also loses the purchases and credits since then, a minute's worth or up to a day's, so afterwards the

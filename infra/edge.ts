@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SECURITY_HEADERS } from './headers.ts';
+import { SECURITY_HEADERS, securityHeaders } from './headers.ts';
 import type { Release } from './release.ts';
 
 /** CloudFront refuses functions that are larger. */
@@ -49,4 +49,5 @@ export function requestFunction(release: Release): string {
   });
 }
 
-export const responseFunction = () => withConstants('response.js', { HEADERS: SECURITY_HEADERS });
+export const responseFunction = (fileOrigins: readonly string[] = []) =>
+  withConstants('response.js', { HEADERS: securityHeaders(fileOrigins) });

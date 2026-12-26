@@ -1,0 +1,280 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  costOf,
+  LIMITS,
+  RATE_LIMIT,
+  type Role,
+  type State,
+  type Use,
+} from '../../../infra/watcher/decide.ts';
+import { type Outside, watch } from '../../../infra/watcher/watch.ts';
+
+const NOTHING: Use = { cpuMs: 0, activeMs: 0, peakMb: 300, requests: 0 };
+/** Costs this many dollars. */
+const useOf = (dollars: number): Use => ({
+  ...{ ...NOTHING, activeMs: 1, requests: 1 },
+  cpuMs: (dollars / 0.0000276944) * 1000,
+});
+
+/** Plays AWS and the service. What is in `broken` fails. */
+class World implements Outside {
+  functions: Partial<Record<Role, number | undefined>> = { public: RATE_LIMIT, back: RATE_LIMIT };
+  spent: Record<Role, number> = { public: 0, back: 0 };
+  state: State | null = null;
+  mails: string[] = [];
+  calls: { path: string; body?: object }[] = [];
+  /** Everything that changes something, in order. */
+  steps: string[] = [];
+  broken = new Set<string>();
+
+  #check(name: string) {
+    if (this.broken.has(name)) throw new Error(`${name} is broken`);
+  }
+  async findFunction(role: Role) {
+    this.#check(`find ${role}`);
+    return role in this.functions ? { rateLimit: this.functions[role] } : null;
+  }
+  async measure(role: Role) {
+    this.#check(`measure ${role}`);
+    return useOf(this.spent[role]);
+  }
+  async setRateLimit(role: Role, rateLimit: number) {
+    this.#check(`set ${role}`);
+    this.steps.push(`${role} ${rateLimit}`);
+    this.functions[role] = rateLimit;
+  }
+  async readState() {
+    this.#check('read');
+    return structuredClone(this.state);
+  }
+  async writeState(state: State) {
+    this.#check('write');
+    this.steps.push('write');
+    this.state = structuredClone(state);
+  }
+  async mail(subject: string) {
+    this.#check('mail');
+    this.steps.push('mail');
+    this.mails.push(subject);
+  }
+  async call(path: string, { body }: { body?: object }) {
+    this.steps.push(path);
+    this.calls.push({ path, ...(body && { body }) });
+    this.#check(path);
+  }
+}
+
+let world: World;
+beforeEach(() => {
+  world = new World();
+});
+const run = (time: string) =>
+  watch(world, { now: new Date(`2026-12-${time}Z`), log: () => undefined });
+const callsTo = (path: string) => world.calls.filter((call) => call.path === `/v1/back/${path}`);
+
+describe('the cost', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  it('is what AWS says for one that is busy all day', () => {
+    const use = { cpuMs: 2 * DAY_MS, activeMs: DAY_MS, peakMb: 2048, requests: 0 };
+    expect(costOf(use)).toBeCloseTo(5.42, 2);
+    expect(costOf({ ...NOTHING, requests: 100 * 86_400 })).toBeCloseTo(2.59, 2);
+  });
+
+  it('stays far below half of the limit for two that only wait all day', () => {
+    expect(costOf({ ...NOTHING, activeMs: 2 * DAY_MS })).toBeLessThan(LIMITS.public / 2 / 2);
+  });
+});
+
+describe('the limit', () => {
+  it('turns off what has reached it, and nothing else', async () => {
+    world.spent = { public: 1, back: 2.9 };
+    await run('25T10:00:00');
+    expect(world.functions).toEqual({ public: 0, back: RATE_LIMIT });
+    expect(world.mails).toContain('The function for visitors is turned off for today');
+    world.spent.back = 3;
+    await run('25T10:05:00');
+    expect(world.functions).toEqual({ public: 0, back: 0 });
+  });
+
+  it('ends with the day, in UTC', async () => {
+    world.spent.public = 1;
+    await run('25T10:00:00');
+    await run('25T23:59:59');
+    expect(world.functions.public).toBe(0);
+    world.spent.public = 0;
+    await run('26T00:00:01');
+    expect(world.functions.public).toBe(RATE_LIMIT);
+    expect(world.state?.off).toEqual({});
+    expect(world.mails.at(-1)).toBe('The function for visitors is on again');
+  });
+
+  it('counts again after a deploy has turned the function on', async () => {
+    world.spent.public = 1;
+    await run('25T10:00:00');
+    world.functions.public = RATE_LIMIT;
+    await run('25T10:05:00');
+    expect(world.functions.public).toBe(0);
+    world.spent.public = 0;
+    await run('26T00:05:00');
+    expect(world.functions.public).toBe(RATE_LIMIT);
+  });
+
+  it('holds for the whole day, also if AWS counts less later on', async () => {
+    world.spent.public = 1;
+    await run('25T10:00:00');
+    world.spent.public = 0.9;
+    await run('25T10:05:00');
+    expect(world.functions.public).toBe(0);
+  });
+
+  it('leaves off what somebody has turned off by hand', async () => {
+    world.functions.public = 0;
+    await run('25T10:00:00');
+    world.spent.public = 2;
+    await run('25T10:05:00');
+    world.spent.public = 0;
+    await run('26T10:00:00');
+    expect(world.functions.public).toBe(0);
+  });
+
+  it('also counts for a function that had none', async () => {
+    world.functions.public = undefined;
+    world.spent.public = 1;
+    await run('25T10:00:00');
+    expect(world.functions.public).toBe(0);
+  });
+
+  it('is only on its way with half of it, and that is said once a day', async () => {
+    world.spent.back = LIMITS.back / 2;
+    for (const time of ['25T10:00:00', '25T10:05:00', '26T10:00:00']) await run(time);
+    expect(world.functions.back).toBe(RATE_LIMIT);
+    expect(world.mails).toEqual(
+      Array(2).fill('The function for videos and payments has used half of its limit for today'),
+    );
+  });
+});
+
+describe('without the functions', () => {
+  it('does nothing', async () => {
+    world.functions = {};
+    world.spent = { public: 9, back: 9 };
+    await run('25T10:00:00');
+    expect(world.steps).toEqual([]);
+  });
+
+  it('still limits the one there is', async () => {
+    world.functions = { public: RATE_LIMIT };
+    world.spent.public = 1;
+    await run('25T10:00:00');
+    expect(world.functions).toEqual({ public: 0 });
+    expect(world.calls).toEqual([]);
+  });
+});
+
+describe('when something fails', () => {
+  it.each(['read', 'write', 'mail', 'find back', 'measure back', '/v1/back/pause'])(
+    'at %s, visitors are turned off all the same, and the alarm hears of it',
+    async (what) => {
+      world.broken.add(what);
+      world.spent.public = 1;
+      await expect(run('25T10:00:00')).rejects.toThrow(`${what} is broken`);
+      expect(world.functions.public).toBe(0);
+    },
+  );
+
+  it('turns off the other one if one refuses, and tries again', async () => {
+    world.broken.add('set public');
+    world.spent = { public: 1, back: 3 };
+    await expect(run('25T10:00:00')).rejects.toThrow('set public is broken');
+    expect(world.functions).toEqual({ public: RATE_LIMIT, back: 0 });
+    expect(world.mails[0]).toBe('The function for visitors could not be turned off');
+    world.broken.clear();
+    await run('25T10:05:00');
+    expect(world.functions.public).toBe(0);
+  });
+
+  it('never writes over what it could not read', async () => {
+    world.spent.public = 1;
+    await run('25T10:00:00');
+    const before = world.state;
+    world.broken.add('read');
+    await expect(run('25T10:05:00')).rejects.toThrow('read is broken');
+    world.functions.back = RATE_LIMIT;
+    world.spent = { public: 0, back: 3 };
+    await expect(run('26T10:00:00')).rejects.toThrow('read is broken');
+    expect(world.state).toEqual(before);
+    world.spent.back = 0;
+    world.broken.clear();
+    await run('26T10:05:00');
+    expect(world.functions.public).toBe(RATE_LIMIT);
+  });
+
+  it('turns it on later if that fails after midnight', async () => {
+    world.spent.public = 1;
+    await run('25T10:00:00');
+    world.spent.public = 0;
+    world.broken.add('set public');
+    await expect(run('26T00:05:00')).rejects.toThrow('set public is broken');
+    world.broken.clear();
+    await run('26T00:10:00');
+    expect(world.functions.public).toBe(RATE_LIMIT);
+  });
+
+  it('says so if AWS counts requests, but not what they use', async () => {
+    world.measure = async () => ({ ...NOTHING, requests: 5 });
+    await expect(run('25T10:00:00')).rejects.toThrow('No use of public is measured');
+  });
+});
+
+describe('the pause', () => {
+  it('begins at half of the limit for visitors, and the service hears of it once a day', async () => {
+    world.spent.public = 0.5;
+    for (const time of ['25T10:00:00', '25T10:05:00']) await run(time);
+    expect(callsTo('pause')).toEqual([
+      { path: '/v1/back/pause', body: { until: '2026-12-26T00:00:00.000Z' } },
+    ]);
+    await run('26T10:00:00');
+    expect(callsTo('pause')).toHaveLength(2);
+  });
+
+  it('is asked for until the service has answered', async () => {
+    world.spent.public = 0.5;
+    world.broken.add('/v1/back/pause');
+    await expect(run('25T10:00:00')).rejects.toThrow();
+    world.broken.clear();
+    await run('25T10:05:00');
+    await run('25T10:10:00');
+    expect(callsTo('pause')).toHaveLength(2);
+  });
+
+  it('comes after turning anything off', async () => {
+    world.spent.public = 1;
+    await run('25T10:00:00');
+    expect(world.steps.indexOf('public 0')).toBeLessThan(world.steps.indexOf('/v1/back/pause'));
+  });
+});
+
+describe('cleaning up', () => {
+  it('happens about once an hour', async () => {
+    for (const time of ['25T10:00:00', '25T10:05:00', '25T10:55:00', '25T10:59:58'])
+      await run(time);
+    expect(callsTo('clean-up')).toHaveLength(2);
+  });
+
+  it('is not tried while the back function is off', async () => {
+    world.functions.back = 0;
+    await run('25T10:00:00');
+    expect(world.calls).toEqual([]);
+  });
+
+  it('leads to one email a day when it has not worked for three hours', async () => {
+    await run('25T10:00:00');
+    world.broken.add('/v1/back/clean-up');
+    for (const hour of ['11', '12']) await run(`25T${hour}:00:00`);
+    expect(world.mails).toEqual([]);
+    for (const hour of ['13', '14', '15']) await run(`25T${hour}:00:00`);
+    expect(world.mails).toEqual(['Old files and accounts are not being cleaned up']);
+    expect(callsTo('clean-up')).toHaveLength(6);
+  });
+});

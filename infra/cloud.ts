@@ -7,7 +7,16 @@ import type { Site } from './commands.ts';
 import { type AskAws, checkDomain } from './dns.ts';
 import type { Release } from './release.ts';
 import {
+  ensureSecrets,
+  previewPublicKey,
+  SECRETS,
+  type SecretStore,
+  secretName,
+  watcherStateName,
+} from './secrets.ts';
+import {
   APP,
+  fileOriginsOf,
   filesBucketName,
   STAGES,
   type Stage,
@@ -29,6 +38,7 @@ const siteSchema = z.object({
 const keySchema = z.object({
   KeyMetadata: z.object({ KeyId: z.string() }),
 });
+const parametersSchema = z.object({ Parameters: z.array(z.object({ Value: z.string() })) });
 const taggingSchema = z.object({
   TagSet: z.array(z.object({ Key: z.string(), Value: z.string() })),
 });
@@ -52,10 +62,10 @@ export class AwsSite implements Site {
     this.stage = stage;
     this.isProtected = STAGES[stage].isProtected;
     this.ownsFiles = STAGES[stage].ownsFiles;
-    // Only `#alchemy` sets the other two. Left over in a shell, they would make a second site, or
+    // Only `#alchemy` sets the others. Left over in a shell, they would make a second site, or
     // show another release.
     const own = { ALCHEMY_STAGE: stage, SITE_WITHOUT_STATE: undefined, SITE_RELEASE: undefined };
-    this.#env = { ...env, ...own };
+    this.#env = { ...env, ...own, SITE_DOWNLOADS_KEY: undefined };
     this.#out = out;
     if (!STAGES[stage].hasLocalState) return;
     // Otherwise it would land in the folder of the code, and be lost with it.
@@ -70,7 +80,10 @@ export class AwsSite implements Site {
   }
 
   async preview(release: Release) {
-    const more = (await this.hasState()) ? {} : { SITE_WITHOUT_STATE: '1' };
+    const more = {
+      ...((await this.hasState()) ? {} : { SITE_WITHOUT_STATE: '1' }),
+      ...(await this.#downloadsKey(previewPublicKey)),
+    };
     await this.#alchemy(['plan', STACK, '--stage', this.stage, '--detailed'], release, more);
   }
 
@@ -82,14 +95,17 @@ export class AwsSite implements Site {
   }
 
   async deploy(release: Release | null) {
-    await this.#alchemy(['deploy', STACK, '--stage', this.stage, '--yes'], release);
+    const more = release ? await this.#downloadsKey(ensureSecrets) : {};
+    await this.#alchemy(['deploy', STACK, '--stage', this.stage, '--yes'], release, more);
     if (!this.#localState) await this.#tagState();
   }
 
   async inspect(release: Release) {
     const { domain } = STAGES[this.stage];
     const { address } = await this.#site();
-    const target = { url: siteUrl(address, domain), domain, release };
+    const { AWS_ACCOUNT_ID: account = '', AWS_REGION: region = '' } = this.#env;
+    const fileOrigins = fileOriginsOf(this.stage, { account, region });
+    const target = { url: siteUrl(address, domain), domain, release, fileOrigins };
     const isLive = await waitForRelease(target);
     const problems = isLive ? await findProblems(target) : [`It doesn't show ${release.id}`];
     return { url: target.url, problems };
@@ -103,6 +119,7 @@ export class AwsSite implements Site {
     if (!this.#localState) throw new Error(`The state of ${this.stage} is not on this computer`);
     if (!(await this.hasState())) throw new Error('This stage has not been deployed yet');
     await this.#alchemy(['destroy', STACK, '--stage', this.stage, '--yes']);
+    if (STAGES[this.stage].hasApi) await this.#forgetSecrets();
     await rm(this.#localState, { recursive: true, force: true });
   }
 
@@ -111,6 +128,33 @@ export class AwsSite implements Site {
     const text = await must(argv, { env: this.#env, quiet: true });
     return text.trim() ? JSON.parse(text) : null;
   };
+
+  readonly #secrets: SecretStore = {
+    read: async (name) => {
+      // This one doesn't fail for a name that isn't there, so an error is always a real one.
+      const args = ['ssm', 'get-parameters', '--with-decryption', '--names', name];
+      return parametersSchema.parse(await this.#aws(args)).Parameters[0]?.Value ?? null;
+    },
+    create: async (name, value) => {
+      const args = ['aws', 'ssm', 'put-parameter', '--name', name, '--type', 'SecureString'];
+      // Others on this computer can see what a program is started with, but not what is sent to it.
+      const given = [...args, '--value', 'file:///dev/stdin', '--output', 'json'];
+      await must(given, { env: this.#env, quiet: true, input: value });
+    },
+  };
+
+  /** The public key for links to videos, if this stage has any. */
+  async #downloadsKey(find: typeof ensureSecrets) {
+    if (!STAGES[this.stage].hasApi) return {};
+    return { SITE_DOWNLOADS_KEY: await find(this.#secrets, this.stage) };
+  }
+
+  /** Alchemy doesn't know of these. */
+  async #forgetSecrets() {
+    const names = SECRETS.map((secret) => secretName(this.stage, secret));
+    const all = [...names, watcherStateName(this.stage)];
+    await this.#aws(['ssm', 'delete-parameters', '--names', ...all]);
+  }
 
   async #alchemy(args: string[], release: Release | null = null, more = {}): Promise<void> {
     const file = join(this.#out, '../release.json');

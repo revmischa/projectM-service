@@ -1,0 +1,342 @@
+import * as AWS from '@alchemy.run/aws';
+import * as Output from 'alchemy/Output';
+import * as Duration from 'effect/Duration';
+import * as Effect from 'effect/Effect';
+import { KEEP_UPLOAD_MS, PAID } from '../src/service/tiers.ts';
+import { secretName, watcherStateName } from './secrets.ts';
+import type { Settings } from './settings.ts';
+import {
+  APP,
+  customerBucketName,
+  functionNames,
+  STAGES,
+  type Stage,
+  siteUrl,
+  tagsFor,
+} from './stage.ts';
+
+/**
+ * What the service needs, without the two functions that it runs in: the database, the queue, the bucket for
+ * customers, the key for links, and what watches the cost and the worker.
+ */
+
+/** AWS's own rule that never caches. Few people watch the same video, and a deleted one is gone at once. */
+const NEVER_CACHE = '4135ea2d-6df8-44a3-9df3-4b5a84be39ad';
+/** AWS's own rule that passes on the query, which has the name that a video is saved with. */
+const PASS_QUERY = 'b689b0a8-53d0-40ab-baf2-68738e2966ac';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** The service deletes files when their time is up. This is for those that it forgot. */
+const SPARE_DAYS = 7;
+const FIVE_MINUTES = 5 * 60;
+const WATCHER_PACKAGES = ['cloudwatch', 'lambda-web', 'sns', 'ssm'].map(
+  (name) => `@aws-sdk/client-${name}`,
+);
+
+interface Place {
+  stage: Stage;
+  settings: Settings;
+}
+const placeOf = ({ SITE_AWS_ACCOUNT_ID: account, SITE_AWS_REGION: region }: Settings) => ({
+  account,
+  region,
+});
+
+/** The key that links to videos are signed with. CloudFront gets the public one. */
+export const createLinkKeys = (publicKey: string) =>
+  Effect.gen(function* () {
+    const key = yield* AWS.CloudFront.PublicKey('DownloadsKey', { encodedKey: publicKey });
+    const group = yield* AWS.CloudFront.KeyGroup('DownloadsKeys', { items: [key.publicKeyId] });
+    return { keyId: key.publicKeyId, groupId: group.keyGroupId };
+  });
+
+/** The bucket for customers, as CloudFront sees it. */
+export const createCustomerOrigin = ({ stage, settings }: Place) =>
+  Effect.gen(function* () {
+    const { account, region } = placeOf(settings);
+    const access = yield* AWS.CloudFront.OriginAccessControl('CustomersAccess', {
+      originType: 's3',
+    });
+    return {
+      id: 'customers',
+      domainName: `${customerBucketName(stage, { account, region })}.s3.${region}.amazonaws.com`,
+      s3Origin: true as const,
+      originAccessControlId: access.originAccessControlId,
+    };
+  });
+
+/** Only with a link that the service signed. */
+export const videosBehavior = (
+  groupId: AWS.CloudFront.KeyGroup['keyGroupId'],
+  responseHeadersPolicyId: string,
+) => ({
+  pathPattern: '/videos/*',
+  targetOriginId: 'customers',
+  viewerProtocolPolicy: 'redirect-to-https' as const,
+  allowedMethods: ['GET' as const, 'HEAD' as const],
+  cachedMethods: ['GET' as const, 'HEAD' as const],
+  compress: false,
+  cachePolicyId: NEVER_CACHE,
+  originRequestPolicyId: PASS_QUERY,
+  responseHeadersPolicyId,
+  trustedKeyGroups: [groupId],
+});
+
+const daysOf = (ms: number) => Math.ceil(ms / DAY_MS) + SPARE_DAYS;
+
+const createCustomerBucket = ({ stage, settings }: Place, site: AWS.CloudFront.Distribution) => {
+  const bucketName = customerBucketName(stage, placeOf(settings));
+  const arn = `arn:aws:s3:::${bucketName}` as const;
+  const cloudFront = {
+    Effect: 'Allow' as const,
+    Principal: { Service: 'cloudfront.amazonaws.com' },
+    Condition: { ArnEquals: { 'aws:SourceArn': site.distributionArn } },
+  };
+  return AWS.S3.Bucket('Customers', {
+    bucketName,
+    forceDestroy: !STAGES[stage].isProtected,
+    objectOwnership: 'BucketOwnerEnforced',
+    publicAccessBlock: {
+      blockPublicAcls: true,
+      ignorePublicAcls: true,
+      blockPublicPolicy: true,
+      restrictPublicBuckets: true,
+    },
+    // Not the songs. Only the worker gets those, with a link of its own from S3.
+    policy: [
+      { ...cloudFront, Sid: 'SiteReads', Action: ['s3:GetObject'], Resource: [`${arn}/videos/*`] },
+      // Without this, S3 answers 403 for a video that is gone.
+      { ...cloudFront, Sid: 'SiteLists', Action: ['s3:ListBucket'], Resource: [arn] },
+    ],
+    // The page sends songs straight to S3. Each needs a link that is signed for its name and size.
+    cors: [
+      {
+        AllowedOrigins: [
+          Output.map(site.domainName, (address) => siteUrl(address, STAGES[stage].domain)),
+        ],
+        AllowedMethods: ['PUT'],
+        AllowedHeaders: ['content-type'],
+        MaxAgeSeconds: 3600,
+      },
+    ],
+    // None may delete `database-name`, where the service notes whose files these are. Without it, another database
+    // could take them for leftovers.
+    lifecycleRules: [
+      {
+        ID: 'unfinished-uploads',
+        Status: 'Enabled',
+        Filter: { Prefix: '' },
+        AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 },
+      },
+      ...[
+        { prefix: 'uploads/', keptMs: KEEP_UPLOAD_MS },
+        { prefix: 'videos/', keptMs: PAID.keepVideoMs },
+      ].map(({ prefix, keptMs }) => ({
+        ID: `forgotten-${prefix.slice(0, -1)}`,
+        Status: 'Enabled',
+        Filter: { Prefix: prefix },
+        Expiration: { Days: daysOf(keptMs) },
+      })),
+    ],
+    tags: tagsFor(stage, 'videos'),
+  });
+};
+
+/** It rings when there is work. What a message said is in the database, so none has to be kept for long. */
+const createQueue = ({ stage, settings }: Place) =>
+  Effect.gen(function* () {
+    const { account, region } = placeOf(settings);
+    const queueName = `${APP}-${stage}-work`;
+    const queue = yield* AWS.SQS.Queue('Work', {
+      queueName,
+      messageRetentionPeriod: '1 hour',
+      sqsManagedSseEnabled: true,
+      tags: tagsFor(stage, 'api'),
+    });
+    // The service gives this to the worker, for an hour each time.
+    const listener = yield* AWS.IAM.Role('Listener', {
+      roleName: `${APP}-${stage}-listener`,
+      description: 'Listens for work on one queue',
+      assumeRolePolicyDocument: {
+        Version: '2012-10-17',
+        // Whoever of this account has the right to, which is given to the back function alone.
+        Statement: [
+          {
+            Effect: 'Allow',
+            Principal: { AWS: `arn:aws:iam::${account}:root` },
+            Action: ['sts:AssumeRole'],
+          },
+        ],
+      },
+      inlinePolicies: {
+        Listen: {
+          Version: '2012-10-17',
+          Statement: [
+            {
+              Effect: 'Allow',
+              Action: ['sqs:ReceiveMessage', 'sqs:DeleteMessage'],
+              Resource: [`arn:aws:sqs:${region}:${account}:${queueName}`],
+            },
+          ],
+        },
+      },
+      tags: tagsFor(stage, 'api'),
+    });
+    return { queue, listener };
+  });
+
+const createWatcher = (
+  { stage, settings }: Place,
+  { topic, site }: { topic: AWS.SNS.Topic; site: AWS.CloudFront.Distribution },
+) =>
+  Effect.gen(function* () {
+    const { account, region } = placeOf(settings);
+    const names = functionNames(stage);
+    const tokenName = secretName(stage, 'OPERATOR_TOKEN');
+    const stateName = watcherStateName(stage);
+    const watcher = yield* AWS.Lambda.Function('Watcher', {
+      functionName: `${APP}-${stage}-watcher`,
+      main: './infra/watcher/main.ts',
+      // Alchemy leaves these out, and what Lambda has of them may be older than what is tested.
+      build: { install: WATCHER_PACKAGES },
+      // Otherwise it gets an address that anyone can call.
+      functionUrl: false,
+      architecture: 'arm64',
+      memorySize: 256,
+      timeout: Duration.seconds(90),
+      // It runs again in five minutes anyway.
+      eventInvokeConfig: { maximumRetryAttempts: 0 },
+      logging: { retention: '30 days' },
+      env: {
+        STAGE: stage,
+        PUBLIC_FUNCTION: names.public,
+        BACK_FUNCTION: names.back,
+        STATE_PARAMETER: stateName,
+        TOKEN_PARAMETER: tokenName,
+        ALERTS_TOPIC: topic.topicArn,
+        SITE_URL: Output.map(site.domainName, (address) => siteUrl(address, STAGES[stage].domain)),
+      },
+    });
+    const parameter = (name: string) => `arn:aws:ssm:${region}:${account}:parameter${name}`;
+    yield* watcher.bind('WatcherRights', {
+      policyStatements: [
+        // This one can't be narrowed down to a function.
+        { Effect: 'Allow', Action: ['cloudwatch:GetMetricStatistics'], Resource: ['*'] },
+        {
+          Effect: 'Allow',
+          Action: ['lambda:GetWebFunctionEndpoint', 'lambda:UpdateWebFunctionEndpoint'],
+          Resource: Object.values(names).map(
+            (name) => `arn:aws:lambda:${region}:${account}:web-function/${name}/endpoint/*`,
+          ),
+        },
+        {
+          Effect: 'Allow',
+          Action: ['ssm:GetParameter'],
+          Resource: [parameter(stateName), parameter(tokenName)],
+        },
+        { Effect: 'Allow', Action: ['ssm:PutParameter'], Resource: [parameter(stateName)] },
+        { Effect: 'Allow', Action: ['sns:Publish'], Resource: [topic.topicArn] },
+      ],
+    });
+    yield* AWS.Scheduler.every('5 minutes', {
+      description: 'Looks at what the service costs',
+    }).toLambda(watcher, { retryPolicy: { MaximumRetryAttempts: 0 } });
+    return watcher;
+  });
+
+/** Ten alarms are free in an account, and each stage has four. */
+const createAlarms = (
+  { stage }: Place,
+  {
+    topic,
+    queue,
+    watcher,
+  }: { topic: AWS.SNS.Topic; queue: AWS.SQS.Queue; watcher: AWS.Lambda.Function },
+) =>
+  Effect.gen(function* () {
+    const common = {
+      Period: FIVE_MINUTES,
+      AlarmActions: [topic.topicArn],
+      OKActions: [topic.topicArn],
+      tags: tagsFor(stage, 'api'),
+    };
+    const ofWatcher = {
+      ...common,
+      Namespace: 'AWS/Lambda',
+      Dimensions: [{ Name: 'FunctionName', Value: watcher.functionName }],
+      Statistic: 'Sum' as const,
+    };
+    const ofQueue = {
+      ...common,
+      Namespace: 'AWS/SQS',
+      Dimensions: [{ Name: 'QueueName', Value: queue.queueName }],
+    };
+    yield* AWS.CloudWatch.Alarm('WatcherFails', {
+      ...ofWatcher,
+      AlarmDescription: 'What limits the cost of the service fails. Nothing else limits it.',
+      MetricName: 'Errors',
+      EvaluationPeriods: 3,
+      DatapointsToAlarm: 2,
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      TreatMissingData: 'notBreaching',
+    });
+    yield* AWS.CloudWatch.Alarm('WatcherStopped', {
+      ...ofWatcher,
+      AlarmDescription: "What limits the cost of the service doesn't run. Nothing else limits it.",
+      MetricName: 'Invocations',
+      EvaluationPeriods: 3,
+      Threshold: 1,
+      ComparisonOperator: 'LessThanThreshold',
+      TreatMissingData: 'breaching',
+    });
+    // A worker always has a request open, and each ends after 20 seconds without a message.
+    yield* AWS.CloudWatch.Alarm('NoWorker', {
+      ...ofQueue,
+      AlarmDescription: 'No worker has listened for 15 minutes. Videos wait.',
+      MetricName: 'NumberOfEmptyReceives',
+      Statistic: 'Sum',
+      EvaluationPeriods: 3,
+      Threshold: 1,
+      ComparisonOperator: 'LessThanThreshold',
+      TreatMissingData: 'breaching',
+    });
+    yield* AWS.CloudWatch.Alarm('WorkWaits', {
+      ...ofQueue,
+      AlarmDescription: 'Nobody has taken a message for 15 minutes, also if a worker listens.',
+      MetricName: 'ApproximateAgeOfOldestMessage',
+      Statistic: 'Maximum',
+      EvaluationPeriods: 1,
+      Threshold: 15 * 60,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      TreatMissingData: 'notBreaching',
+    });
+  });
+
+export const createApi = (place: Place, site: AWS.CloudFront.Distribution) =>
+  Effect.gen(function* () {
+    const { stage, settings } = place;
+    const database = yield* AWS.DSQL.Cluster('Database', {
+      deletionProtectionEnabled: STAGES[stage].isProtected,
+      tags: tagsFor(stage, 'api'),
+    });
+    const bucket = yield* createCustomerBucket(place, site);
+    const { queue, listener } = yield* createQueue(place);
+    const topic = yield* AWS.SNS.Topic('Alerts', {
+      topicName: `${APP}-${stage}-alerts`,
+      tags: tagsFor(stage, 'api'),
+    });
+    yield* AWS.SNS.Subscription('AlertsEmail', {
+      topicArn: topic.topicArn,
+      protocol: 'email',
+      endpoint: settings.SITE_ALERT_EMAIL,
+    });
+    const watcher = yield* createWatcher(place, { topic, site });
+    yield* createAlarms(place, { topic, queue, watcher });
+    return {
+      database: database.endpoint,
+      bucket: bucket.bucketName,
+      queue: queue.queueUrl,
+      listenerRole: listener.roleArn,
+    };
+  });
