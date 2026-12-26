@@ -537,6 +537,19 @@ it('offers what costs credits only to those who have some when nothing is for sa
   expect(await page.getByText('Untick what').isVisible()).toBe(false);
 });
 
+it('leaves out a quality that is not on offer', async () => {
+  await start({ startingCredits: 5, maxQuality: '1080p' });
+  h.clock.now += 365 * 24 * 60 * 60 * 1000;
+  await page.reload();
+  await page.getByText('Credits: 5').waitFor();
+  expect(await page.getByLabel('1080p, 1 credit').isVisible()).toBe(true);
+  expect(await page.locator('[name="quality"][value="4k"]').isVisible()).toBe(false);
+  expect(await page.locator('#quality-hint').isVisible()).toBe(false);
+  await make();
+  await button('1080p, 1 credit').waitFor();
+  expect(await button(/4K/).count()).toBe(0);
+});
+
 it('offers to choose another file when this one is too big, too long or not a song', async () => {
   await page.getByText('Up to 6 minutes, or 20 with credits').waitFor();
   await page.evaluate(`(() => {

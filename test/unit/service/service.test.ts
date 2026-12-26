@@ -1,6 +1,7 @@
 import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { toOffer } from '../../../src/api/schemas.ts';
 import { RenderError } from '../../../src/render/render.ts';
 import type { RenderLimits } from '../../../src/service/budget.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
@@ -726,4 +727,20 @@ describe('videos', () => {
     const request = { uploadId: unused, spec: FREE_SPEC, selection: random };
     await expect(h.service.createRender(h.caller, request)).rejects.toThrow(code('not_found'));
   });
+});
+
+it('takes no orders above the best quality on offer, and charges nothing', async () => {
+  await h.close();
+  h = await harness({ startingCredits: 5, maxQuality: '1080p' });
+  const uploadId = await h.upload();
+  const ask = (quality: '1080p' | '4k') =>
+    h.service.createRender(h.caller, {
+      ...{ uploadId, spec: { ...PAID_SPEC, quality }, selection: random },
+    });
+  await expect(ask('4k')).rejects.toThrow('4k is not on offer at the moment. The best is 1080p');
+  expect(await credits()).toBe(5);
+  await ask('1080p');
+  expect(await credits()).toBe(4);
+  const { prices } = await toOffer(h.service, '192.0.2.1');
+  expect(new Set(prices.map(({ quality }) => quality))).toEqual(new Set(['720p', '1080p']));
 });
