@@ -293,7 +293,10 @@ used since midnight in UTC, and multiplies that with [Lambda's prices](https://a
 
 - **Off** is a `rateLimit` of 0, and the function then answers 503. It needs nothing of the service for that, and does it
   before everything else.
-- **The numbers are some minutes old**, so a day can cost more than the limit.
+- **How long it takes**, tried on `dev` with a tiny limit: visitors got a 503 one second after the watcher had decided, and the page and
+  the back went on. Before that come up to five minutes until its next run, and AWS's numbers are some minutes old. So a day
+  can cost more than the limit.
+- **On again** took five seconds from the watcher's run to the first answer.
 - **Memory counts at its peak** of the day. AWS bills what is used at each moment, so the bill is a bit lower.
 - **A deploy** leaves a function off that is turned off. If one is turned on by hand on a day that is used up, the next run turns it
   off again.
@@ -350,14 +353,12 @@ An environment with 2 vCPUs and 2 GB that is busy all day costs $5.42 **a day**,
 [Lambda's prices](https://aws.amazon.com/lambda/pricing/): $0.0000276944 per vCPU-second and $0.0000036667 per GB-second. The
 lowest maximum that can be set is two of them. Together they are $10.84 a day, or about $325 a month if nothing stops them.
 
-That is a maximum, and not how many always run. Without any traffic, each environment that stays up costs about $2.90 a
-month. If AWS keeps two up for each of the two functions, that is $11.60. It is next to nothing if they can sleep. This has
-to be measured on `dev`, see the [plan](PLAN.md#hosting) for what follows from it.
+That is a maximum. Measured on `dev`: AWS starts two environments for the first request, and both are gone five to six minutes after the
+last one. That is about $0.0009 each time for one function, and nothing while nobody is there. The hourly clean-up comes to about
+$0.65 a month.
 
-**Before `prod` gets the API:**
-
-- [the shut-off](#the-limit-on-cost) has really turned a function off once, on `dev`,
-- a request with a made-up `X-Forwarded-For` has counted for the real address there,
-- and both have started in less than the 10 seconds that Lambda gives them, which takes one or two on a desktop.
+**Tried on `dev` before `prod` gets the API:** [the shut-off](#the-limit-on-cost) has turned a function off, a request with a made-up
+`X-Forwarded-For` has counted for the real address, and both start in 2 to 2.5 seconds, of the 10 that Lambda gives them. Still to
+try: a second person, also with an IPv6 address.
 
 The page, loops and samples come from S3, so they stay up while the functions are off.
