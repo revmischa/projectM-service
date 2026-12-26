@@ -424,7 +424,7 @@ export class Worker {
         if (keeps && !hasCrashed) {
           hasCrashed = true;
           // Also if it works then, or nobody would see that it happens more and more.
-          log('the renderer crashed, trying again', { level: 'error', id, reason });
+          log('the renderer crashed, trying again', { level: 'error', id, ...describe(error) });
           continue;
         }
         // Someone who asked for exact presets gets those or nothing.

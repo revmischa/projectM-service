@@ -6,6 +6,7 @@ import { appendFile, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'n
 import { availableParallelism } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Preset } from '../src/presets/catalog.ts';
+import { LAUNCH } from '../src/render/pipeline.ts';
 import { DockerSandbox } from '../src/render/sandbox.ts';
 import { checkPicture } from '../src/render/verify.ts';
 
@@ -46,7 +47,7 @@ async function screen({ id, path }: Preset): Promise<string> {
   ];
   try {
     const { exitCode } = await sandbox.run({
-      argv: ['gst-launch-1.0', '-q', ...pipeline.join(' ').split(' ')],
+      argv: [...LAUNCH, ...pipeline.join(' ').split(' ')],
       mounts: [
         { host: join(work, 'audio.wav'), container: '/in/audio.wav' },
         { host: join(data, 'pack', path), container: '/in/preset.milk' },

@@ -147,8 +147,8 @@ Prices are from AWS on 2026-12-25, for us-east-1 where the page for us-west-2 wa
   sleep, the functions cost $11.60 a month and everything about $16, which is too much. Then there is one function for both
   until videos sell, and a rush can turn that off.
 - **Encoding on the GPU** before customers' videos use it: NVIDIA's library has crashed now and then in ffmpeg, while it made
-  the samples in three sizes at once. Videos are made by GStreamer, one size at a time, and that hasn't crashed so far.
-  Both get run in a loop, to know how often it happens. Trying again hides it, so its log line needs an alarm.
+  the samples in three sizes at once. Videos are made by GStreamer, one size at a time, with the same library. Both get run
+  in a loop, to know how often it happens. Trying again hides it, so its log line needs an alarm.
 - **On a real cluster** before anyone uses it: backing up and restoring. The tests of races have run there, see above. What it costs to
   save a picture of each video every five seconds also gets measured. If it's too much, the pictures go to S3.
 - **What the stand-in for S3 can't show**: that a file of another size is refused, that a page may send one from the browser,
