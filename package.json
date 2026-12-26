@@ -31,6 +31,7 @@
     "site": "node infra/site.ts",
     "backup": "node scripts/backup.ts",
     "costs": "node scripts/costs.ts",
+    "grant": "node scripts/grant.ts",
     "restore": "node scripts/restore.ts",
     "presets:fetch": "scripts/fetch-presets.sh",
     "presets:screen": "node scripts/screen-presets.ts"
