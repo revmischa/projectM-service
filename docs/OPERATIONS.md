@@ -213,6 +213,12 @@ can't tell which one it is. The `dev` stage never has the plan, so don't open th
 
 Start with a new database. The service doesn't move files, so songs and videos from before would be missing.
 
+**Each service needs a bucket of its own.** Cleaning up deletes the files that the database doesn't know, and to another
+database those are all of them. So the first clean-up leaves the name of its database in the bucket, as `database-name`. The
+service has to be able to read and write that file, and no rule of the bucket may delete it. With any other database, none
+of these files are deleted, `clean up failed` is logged at the step `leftovers`, and `/v1/back/clean-up` answers 500. If the
+files do belong to the new database, delete `database-name`, and the next clean-up puts the new name there.
+
 ## Signing in with Google
 
 Passkeys work without any setup. For "Continue with Google" as well:
@@ -411,6 +417,8 @@ After that:
 - Passkeys, Google accounts and API keys that people removed since the backup work again, and the ones they
   added are gone. Someone who saved their account since then can't get into it anymore, and neither to its
   credits. Nobody else can tell whose it is, so back up the database at least every hour once people buy.
+- With files in S3, a restored database counts as another one, since it doesn't know the latest files. So they stay in
+  the bucket until you [say that they can go](#files-in-s3).
 - Accounts, uploads and videos that people deleted since the backup are back, and nothing deletes them
   again. If the old database can still be read, back it up too, and this lists the accounts:
   `grep '"closed:' database.jsonl | grep '"moved_to":null'`. Don't keep backups for

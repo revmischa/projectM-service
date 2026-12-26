@@ -110,9 +110,12 @@ it('stores a file, and deletes it', async () => {
 it('deletes old files that nobody knows', async () => {
   for (const key of ['uploads/a', 'uploads/b', 'videos/a.mp4']) await put(key, key);
   const knownOf = async (keys: string[]) => new Set(keys.filter((key) => key === 'uploads/a'));
-  await storage.deleteLeftovers(knownOf, Date.now() - HOUR);
+  await storage.deleteLeftovers(knownOf, Date.now() - HOUR, 'mine');
   expect(await storage.exists('uploads/b')).toBe(true);
-  await storage.deleteLeftovers(knownOf, Date.now() + HOUR);
+  // To another database, all of them look like leftovers.
+  const theirs = storage.deleteLeftovers(async () => new Set(), Date.now() + HOUR, 'another');
+  await expect(theirs).rejects.toThrow('belong to another database');
+  await storage.deleteLeftovers(knownOf, Date.now() + HOUR, 'mine');
   const left = ['uploads/a', 'uploads/b', 'videos/a.mp4'].map((key) => storage.exists(key));
   expect(await Promise.all(left)).toEqual([true, false, false]);
 });
