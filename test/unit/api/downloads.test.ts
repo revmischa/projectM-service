@@ -256,6 +256,38 @@ describe('download limits', () => {
     expect(saved).toEqual([MB, MB]);
   });
 
+  it('stop at the total of all copies, also in one that has been idle', async () => {
+    const size = 10 * MB;
+    let sum = 0;
+    const saveIn = (downloads: Downloads) => () =>
+      downloads.save(async (_day, bytes) => {
+        sum += bytes;
+        return sum;
+      });
+    // Each has read the total at its start, and knows nothing of the others since.
+    const copies = Array.from({ length: 20 }, () => {
+      const downloads = new Downloads({ total: 100 * MB }, () => clock);
+      const app = new Hono<DownloadEnv>();
+      app.onError((error, c) => c.text(error.message, 503));
+      app.use(downloads.middleware(() => 'someone'));
+      const options = { links, size: async () => size, ownerOf: async () => 'ann' };
+      const rest = { now: () => clock, downloadUrl: () => 'https://videos.example/' };
+      app.route('/', bucketFileRoutes({ ...options, ...rest, saveCounted: saveIn(downloads) }));
+      return app;
+    });
+    const link = links.sign({
+      method: 'GET',
+      key: videoKey('v'),
+      expiresAt: clock + DAY,
+      extra: 'a.mp4',
+    });
+    const statuses: number[] = [];
+    for (const app of copies) statuses.push((await app.request(link)).status);
+    // Files get 90% of it.
+    expect(statuses.filter((status) => status === 302).length).toBeLessThanOrEqual(9);
+    expect(sum).toBeLessThan(100 * MB);
+  });
+
   it('count a video from CloudFront as a whole, once for all the parts that a player asks for', async () => {
     await video('ann-1', 10 * MB);
     const key = videoKey('ann-1');
@@ -267,7 +299,12 @@ describe('download limits', () => {
     const options = { links, size: (of: string) => storage.size(of), now: () => clock };
     const downloadUrl = (_key: string, { expiresAt, isSaved }: DownloadOptions) =>
       `https://videos.example/?for=${(expiresAt - clock) / 60_000}${isSaved ? '&save' : ''}`;
-    app.route('/', bucketFileRoutes({ ...options, downloadUrl, ownerOf: async () => 'ann' }));
+    let saves = 0;
+    const saveCounted = async () => {
+      saves++;
+    };
+    const ownerOf = async () => 'ann';
+    app.route('/', bucketFileRoutes({ ...options, downloadUrl, ownerOf, saveCounted }));
     const open = async (url = link, init: RequestInit = {}) => {
       const response = await app.request(url, init);
       return response.headers.get('location') ?? `${response.status} ${await response.text()}`;
@@ -293,6 +330,7 @@ describe('download limits', () => {
     expect(await open(link, { headers: { from: 'another' } })).toBe(minutes(15));
     expect(await counted()).toBe(20);
 
+    expect(saves).toBe(10);
     // Its size is free, and is all that one gets.
     const head = await app.request(link, { method: 'HEAD' });
     expect([head.status, head.headers.get('location')]).toEqual([200, null]);

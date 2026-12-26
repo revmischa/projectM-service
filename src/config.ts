@@ -13,6 +13,11 @@ const envSchema = z.object({
   /** Which address to listen on. 0.0.0.0 is all of them, for when a proxy reaches it from outside. */
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().default(8080),
+  /**
+   * On Lambda, one function is for visitors, and one for Stripe, the worker and schedules, under /v1/back/. Neither
+   * renders, and nothing runs in them between requests. Without it, this process does everything.
+   */
+  ROLE: z.enum(['public', 'back']).optional(),
   /** What links in responses start with. */
   PUBLIC_URL: z.url().optional(),
   /** Uploads, videos, presets and the database, unless that has an address. */
@@ -139,13 +144,26 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   if (!queue && (queueUrl || listenerRole)) {
     throw new Error('Calling the worker needs QUEUE_URL and QUEUE_LISTENER_ROLE');
   }
-  if ((bucket || queue) && !values.WORKER_TOKEN) {
+  const isWorkerElsewhere = Boolean(values.WORKER_TOKEN || values.ROLE);
+  if ((bucket || queue) && !isWorkerElsewhere) {
     throw new Error(
       'S3_BUCKET and QUEUE_URL are for a worker on another machine: set WORKER_TOKEN',
     );
   }
   if (values.OPERATOR_TOKEN && values.OPERATOR_TOKEN === values.WORKER_TOKEN) {
     throw new Error('OPERATOR_TOKEN and WORKER_TOKEN have to be different');
+  }
+  if (values.ROLE) {
+    const tokens = ['WORKER_TOKEN', 'OPERATOR_TOKEN'] as const;
+    const needed = ['DATABASE_URL', 'LINK_SECRET', 'S3_BUCKET'] as const;
+    const missing = [...needed, ...(values.ROLE === 'back' ? tokens : [])].filter(
+      (name) => !values[name],
+    );
+    if (missing.length > 0) throw new Error(`ROLE=${values.ROLE} needs ${missing.join(', ')}`);
+    // What visitors talk to shouldn't know them.
+    if (values.ROLE === 'public' && tokens.some((name) => values[name])) {
+      throw new Error(`Only ROLE=back takes ${tokens.join(' and ')}`);
+    }
   }
   const publicUrl = values.PUBLIC_URL ?? `http://localhost:${values.PORT}`;
   const isPublic = !isLocal(publicUrl);
@@ -164,6 +182,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
   const total = values.MAX_DOWNLOAD_GB_PER_DAY ?? Number.POSITIVE_INFINITY;
   const stored = values.MAX_STORED_GB ?? Number.POSITIVE_INFINITY;
   return {
+    role: values.ROLE,
     payments: values.PAYMENTS,
     stripe: secretKey && webhookSecret ? { secretKey, webhookSecret } : undefined,
     google: clientId && clientSecret ? { clientId, clientSecret } : undefined,
@@ -179,6 +198,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
       rootlessOnly: isReachable && !values.ALLOW_ROOT_DOCKER,
       ...(values.RENDERER_CPUS ? { cpus: values.RENDERER_CPUS } : {}),
     },
+    isWorkerElsewhere,
     workerToken: values.WORKER_TOKEN,
     operatorToken: values.OPERATOR_TOKEN,
     bucket,

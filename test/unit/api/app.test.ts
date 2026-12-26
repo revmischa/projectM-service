@@ -238,10 +238,13 @@ describe('API', () => {
 
   it('says so when nothing is for sale', async () => {
     app = createApp({ service: h.service, signIn: h.signIn, clientIp: () => '', log: () => {} });
-    expect(await call('POST', '/v1/checkout')).toMatchObject({
-      status: 503,
-      body: { error: { code: 'payments_unavailable' } },
-    });
+    // Stripe sends a webhook again after that.
+    for (const path of ['/v1/checkout', '/v1/back/webhooks/payments']) {
+      expect(await call('POST', path, {})).toMatchObject({
+        status: 503,
+        body: { error: { code: 'payments_unavailable' } },
+      });
+    }
   });
 
   it('serves parts of a video', async () => {
@@ -489,5 +492,29 @@ describe('API', () => {
     h = await harness({ creditsForSale: true });
     start();
     expect(await guide()).toContain('POST /v1/checkout');
+  });
+});
+
+describe('with a role', () => {
+  const statuses = async (role: 'public' | 'back', paths: string[]) => {
+    const { service, signIn } = h;
+    const half = createApp({ service, signIn, role, clientIp: () => '192.0.2.5', log: () => {} });
+    half.get('/v1/back/worker/owners', (c) => c.text('owners'));
+    half.get('/index.html', (c) => c.text('the page'));
+    return Promise.all(paths.map(async (path) => (await half.request(path)).status));
+  };
+  const back = ['/v1/back/worker/owners', '/v1/%62ack/worker/owners'];
+
+  it('answers only what is for visitors', async () => {
+    expect(await statuses('public', ['/v1/offer', '/v1/presets'])).toEqual([200, 200]);
+    expect(await statuses('public', [...back, '/index.html', '/mcp/x'])).toEqual(
+      Array(4).fill(404),
+    );
+  });
+
+  it('answers only what is for the back', async () => {
+    expect(await statuses('back', back)).toEqual([200, 200]);
+    const others = ['/v1/offer', '/v1/back/../offer', '/v1/account', '/mcp', '/v1/back', '/'];
+    expect(await statuses('back', others)).toEqual(Array(6).fill(404));
   });
 });

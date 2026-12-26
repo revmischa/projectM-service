@@ -22,13 +22,20 @@ describe('the log', () => {
   });
 
   it('adds the details of what it belongs to, and of nothing else', async () => {
-    const work = (requestId: string, ms: number) =>
+    const work = (requestId: string, before: () => Promise<unknown>) =>
       withDetails({ requestId }, async () => {
-        await sleep(ms);
+        await before();
         addDetails({ accountId: `of ${requestId}` });
         log('done');
       });
-    await Promise.all([work('slow', 20), work('fast', 1)]);
+    // The slow one starts first and ends last.
+    let fast: Promise<void> | undefined;
+    const slow = work('slow', async () => {
+      await sleep(1);
+      await fast;
+    });
+    fast = work('fast', () => sleep(1));
+    await Promise.all([slow, fast]);
     addDetails({ accountId: 'nobody' });
     log('outside');
     expect(logged()).toMatchObject([

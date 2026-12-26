@@ -52,6 +52,8 @@ export interface AppOptions extends RequestLimitOptions {
   log: Log;
   requestLog?: RequestLog;
   requestsPerMinute?: number;
+  /** Which half of the paths to answer. Without it, all of them. */
+  role?: 'public' | 'back' | undefined;
   /** Counts everything that is sent. By default there is only a limit on copies of a video. */
   downloads?: Downloads;
   /** Where files are, if that isn't here. The page sends songs there and plays videos from there. */
@@ -238,6 +240,17 @@ export function createApp(options: AppOptions) {
       },
     }),
   );
+  const { role } = options;
+  if (role) {
+    // Doesn't rely on what is in front to send each path to the right one.
+    app.use(async (c, next) => {
+      const { path } = c.req;
+      const isBack = path.startsWith('/v1/back/');
+      const isOurs = role === 'back' ? isBack : !isBack && /^\/(v1\/|mcp$)/.test(path);
+      if (!isOurs) throw new ServiceError('not_found', 'No such page');
+      await next();
+    });
+  }
   app.use((options.downloads ?? new Downloads()).middleware(clientIp));
   // Hono answers HEAD with the GET handler and forgets the body, which would leave its file open.
   app.use(async (c, next) => {
@@ -402,9 +415,11 @@ export function createApp(options: AppOptions) {
   });
   app.post('/v1/back/webhooks/payments', async (c) => {
     const signature = c.req.header('stripe-signature') ?? '';
-    const event = payments?.readWebhook(await c.req.text(), signature);
+    // So that Stripe tries again and shows it, should this half miss the settings that the other one has.
+    if (!payments) throw new ServiceError('payments_unavailable', 'Nothing is for sale here');
+    const event = payments.readWebhook(await c.req.text(), signature);
     // It throws if the signature is wrong.
-    if (payments) c.set('isExempt', true);
+    c.set('isExempt', true);
     if (event) log('payment', { ...event, applied: await service.handlePayment(event) });
     return c.body(null, 204);
   });
