@@ -40,6 +40,13 @@ describe('indexPack', () => {
       },
     ]);
   });
+
+  it('leaves out names that not every computer can store, for the same list on all of them', async () => {
+    await write(`Fractal/${'a'.repeat(138)}.milk`, 'fits');
+    await write(`Fractal/${'b'.repeat(139)}.milk`, 'too long');
+    await write(`Fractal/${'é'.repeat(70)}.milk`, 'too long in bytes');
+    expect((await indexPack(dir)).map(({ id }) => id)).toEqual([presetId(Buffer.from('fits'))]);
+  });
 });
 
 describe('loadCatalog', () => {
