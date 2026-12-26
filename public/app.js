@@ -84,9 +84,11 @@ async function call(method, path, body, headers = {}, signal = undefined) {
     if (response.status === 204) return null;
     answer = await response.json();
   } catch {
+    if (response && !response.ok) throw new Error(withoutAnswer(response));
     throw new Error('We got no answer. Check your connection, then try again');
   }
   if (response.ok) return answer;
+  if (!answer?.error?.message) throw new Error(withoutAnswer(response));
   const { code, message } = answer.error;
   // It shows the one that is open now, before anyone tries again.
   if (code === 'other_account') begin().catch(() => {});
@@ -95,6 +97,24 @@ async function call(method, path, body, headers = {}, signal = undefined) {
     throw Object.assign(new Error('You are signed out. Sign in again'), { code, refused: true });
   }
   throw Object.assign(new Error(message), { code, refused: response.status < 500 });
+}
+
+/** The service is on again soon after midnight in UTC. */
+function reopens() {
+  const at = new Date();
+  if (at.getUTCHours() > 0 || at.getUTCMinutes() >= 10) at.setUTCDate(at.getUTCDate() + 1);
+  at.setUTCHours(0, 10);
+  return at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+/** What stands in front of the service answers by itself, such as when that is off or has crashed. */
+function withoutAnswer({ status, headers }) {
+  if (headers.get('lambda-web-error-type') === 'Platform.EndpointDisabled') {
+    return `So many people were here today that we are taking a break. Try again after ${reopens()}`;
+  }
+  return status < 500
+    ? "We can't take that right now. Try again in a few minutes"
+    : 'Something went wrong on our side. Try again in a few minutes';
 }
 
 /** Prices, limits and what a new account gets. The numbers on the page come from here. */

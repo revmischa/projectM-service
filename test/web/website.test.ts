@@ -570,6 +570,34 @@ it('offers no retry of a quality that is gone', async () => {
   ).toBe(false);
 });
 
+const html = { contentType: 'text/html', body: '<h1>Service Unavailable</h1>' };
+const off = { 'lambda-web-error-type': 'Platform.EndpointDisabled' };
+it.each([
+  [
+    'that it is off',
+    { status: 503, headers: off, ...html },
+    /taking a break. Try again after \d+:10/,
+  ],
+  ['that it crashed', { status: 503, ...html }, /went wrong on our side/],
+  [
+    'with JSON of its own',
+    { status: 502, json: { message: 'Bad Gateway' } },
+    /went wrong on our side/,
+  ],
+  ['with a refusal', { status: 403, json: { Message: null } }, /can't take that right now/],
+])('has words of its own when Amazon answers %s', async (_, answer, words) => {
+  await page.route('**/v1/**', (route) => route.fulfill(answer));
+  await page.reload();
+  const message = page.locator('#message');
+  await expect.poll(() => message.textContent()).toMatch(words);
+  await page.setInputFiles('#file', song);
+  await page.locator('#submit').click();
+  await expect.poll(() => message.textContent()).toMatch(words);
+  await page.unroute('**/v1/**');
+  await page.locator('#submit').click();
+  await page.locator('.video').waitFor();
+});
+
 it('says that a quality is gone if the page could not know before', async () => {
   await start({ maxQuality: '1080p' });
   await page.route('**/v1/offer', (route) => route.abort());
