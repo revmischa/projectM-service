@@ -71,11 +71,11 @@ export async function openUpdatedDatabase(options: DatabaseOptions): Promise<Dat
   const database = await connect(options);
   try {
     const version = await versionOf(database);
-    if (version === RESTORING) throw restoredInPart();
+    if (version !== null && version >= RESTORING) throw restoredInPart();
     if ((version ?? 0) < MIGRATIONS.length) {
       throw new UnusableError(
         `The database is at version ${version ?? 0}, and this code needs ${MIGRATIONS.length}. ` +
-          'Start the back half first, which updates it',
+          'Run `pnpm tables` first',
       );
     }
     return database;
@@ -326,7 +326,7 @@ export async function migrate(
       await makeVersions(database);
       return false;
     }
-    if (version === RESTORING) {
+    if (version >= RESTORING) {
       throw restoredInPart();
     }
     if (version > migrations.length) {

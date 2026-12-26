@@ -49,7 +49,8 @@ export function requestFunction(release: Release): string {
   });
 }
 
+/** Says what a video is called. */
+export const nameFunction = () => withConstants('name.js', {});
+
 export const responseFunction = (fileOrigins: readonly string[] = []) =>
   withConstants('response.js', { HEADERS: securityHeaders(fileOrigins) });
-
-export const nameFunction = () => withConstants('name.js', {});

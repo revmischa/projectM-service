@@ -50,8 +50,11 @@ export interface Storage {
   delete(key: string): Promise<void>;
   /** Whether there is room for another video of this size, and some to spare. */
   hasRoom(videoBytes: number): Promise<boolean>;
-  /** Deletes unfinished uploads and files that belong to nothing, if last changed before then. */
-  deleteLeftovers(knownOf: KnownFiles, changedBefore: number): Promise<void>;
+  /**
+   * Deletes unfinished uploads and files that belong to nothing, if last changed before then. `origin` is the name
+   * of the database that `knownOf` asks. Throws if the files are those of another one.
+   */
+  deleteLeftovers(knownOf: KnownFiles, changedBefore: number, origin: string): Promise<void>;
 }
 
 /** Nothing is rendered below this. Uploads stop earlier, so that what is left is for videos. */

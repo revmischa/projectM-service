@@ -69,7 +69,7 @@ export const createCustomerOrigin = ({ stage, settings }: Place) =>
 export const videosBehavior = (
   groupId: AWS.CloudFront.KeyGroup['keyGroupId'],
   responseHeadersPolicyId: string,
-  /** Puts the name to save the video with into the answer. */
+  /** `infra/edge/name.js` */
   nameFunction: AWS.CloudFront.Function,
 ) => ({
   pathPattern: '/videos/*',
@@ -79,6 +79,7 @@ export const videosBehavior = (
   cachedMethods: ['GET' as const, 'HEAD' as const],
   compress: false,
   cachePolicyId: NEVER_CACHE,
+  // No policy for what goes on to S3, so that is nothing of the visitor's: no cookies, and not the query either.
   responseHeadersPolicyId,
   functionAssociations: [
     { eventType: 'viewer-response' as const, functionArn: nameFunction.functionArn },

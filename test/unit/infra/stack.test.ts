@@ -123,7 +123,10 @@ describe('dev', () => {
     const videos = orderedCacheBehaviors.at(-1);
     expect(videos).toMatchObject({ pathPattern: '/videos/*', targetOriginId: 'customers' });
     expect(videos.trustedKeyGroups).toHaveLength(1);
-    expect(videos.functionAssociations).toHaveLength(1);
+    // S3 gets nothing of the visitor's, and the function puts the name of the file into the answer.
+    expect(videos.originRequestPolicyId).toBeUndefined();
+    expect(videos.functionAssociations).toMatchObject([{ eventType: 'viewer-response' }]);
+    expect(propsOf(dev, 'VideoName').code).toContain('content-disposition');
     const { bucketName, policy, cors, publicAccessBlock } = propsOf(dev, 'Customers');
     expect(Object.values(publicAccessBlock)).toEqual([true, true, true, true]);
     expect(origins[1].domainName).toBe(`${bucketName}.s3.us-west-2.amazonaws.com`);

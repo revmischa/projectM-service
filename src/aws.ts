@@ -1,4 +1,5 @@
 import { SQSClient } from '@aws-sdk/client-sqs';
+import { GetParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts';
 import type { Config } from './config.ts';
 import { type DoorbellLogin, doorbell } from './service/doorbell.ts';
@@ -30,6 +31,22 @@ export async function bucketStorage(
   const example = await storage.sourceUrl('uploads/example', { expiresAt });
   const origins = [new URL(example).origin, new URL(downloads.url).origin];
   return { storage, origins, cloudFrontUrl };
+}
+
+/** One value from the Parameter Store, also an encrypted one. */
+export async function readParameter(name: string): Promise<string> {
+  const endpoint = process.env.AWS_ENDPOINT_URL;
+  const ssm = new SSMClient(endpoint ? { endpoint } : {});
+  try {
+    const get = new GetParameterCommand({ Name: name, WithDecryption: true });
+    const { Parameter } = await ssm.send(get);
+    if (!Parameter?.Value) throw new Error('It is empty');
+    return Parameter.Value;
+  } catch (error) {
+    throw new Error(`Could not read the parameter ${name}`, { cause: error });
+  } finally {
+    ssm.destroy();
+  }
 }
 
 /** Calls the worker through SQS, and lets it listen there. */
