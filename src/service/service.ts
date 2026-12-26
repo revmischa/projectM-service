@@ -593,6 +593,7 @@ export class RenderService {
       addresses: () => this.#store.forgetAddresses(now - DAY_MS),
       'closed accounts': () => this.#store.finishClosing(),
       requests: () => this.#store.forgetRequests(Math.floor(now / MINUTE_MS)),
+      downloads: () => this.#store.forgetDownloads(now),
       sessions: () => this.#store.forgetSessions(now),
       progress: () => this.#store.forgetProgress(),
       checkouts: () => this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS),
@@ -600,10 +601,11 @@ export class RenderService {
       videos: () => this.#deleteExpiredVideos(now),
       uploads: () => this.#deleteStaleUploads(now),
       // Also what was left when an earlier clean-up was interrupted.
-      leftovers: () =>
+      leftovers: async () =>
         this.#storage.deleteLeftovers(
           (keys) => this.#store.knownFiles(keys),
           now - KEEP_UNUSED_UPLOAD_MS,
+          await this.#store.origin(),
         ),
     };
     for (const [step, run] of Object.entries(steps)) {

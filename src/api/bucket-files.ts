@@ -15,7 +15,7 @@ export interface BucketFileOptions {
   size: (key: string) => Promise<number>;
   /** The account that a video belongs to. */
   ownerOf: (key: string) => Promise<string | undefined>;
-  /** Shares what was counted with other copies, and learns what they sent. For when no timer does. */
+  /** Adds what else was sent to the day's total, for when no timer does. */
   saveCounted?: () => Promise<void>;
   now?: () => number;
 }
@@ -41,10 +41,9 @@ export function bucketFileRoutes(options: BucketFileOptions) {
       const about = { 'content-type': 'video/mp4', 'content-length': String(bytes) };
       return new Response(null, { headers: { ...headers, ...about } });
     }
-    // Before, to know the total of all copies. After, so that they know of this one.
+    // First what else was sent, so that it is in the total.
     await saveCounted?.();
-    const expiresAt = c.get('countDownload')({ key, size: bytes, account });
-    await saveCounted?.();
+    const expiresAt = await c.get('countDownload')({ key, size: bytes, account });
     const location = downloadUrl(key, { filename, expiresAt, isSaved: isSaved(c) });
     return new Response(null, { status: 302, headers: { ...headers, location } });
   });

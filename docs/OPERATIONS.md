@@ -124,20 +124,28 @@ Everything else is a 404, whatever is in front of them. Both need `DATABASE_URL`
 back gets `WORKER_TOKEN` and `OPERATOR_TOKEN`. They only read `DATA_DIR`, for the list of presets. Neither has a timer, so
 without the schedule nothing is ever deleted.
 
-Only the back updates the tables, when it starts, so the public half's login to the database needs no right to change
-them. In an update, start the back first. The public half doesn't start before the tables are new enough.
+Neither half may change tables, and each has a login of its own to the database. Before a new version starts, update the
+tables and give both logins their rights:
+
+```shell
+DATABASE_URL=... pnpm tables <login of the public half> <login of the back>
+```
+
+Here, `DATABASE_URL` has a login that may change tables. The other two have to exist. It can be run again at any time, also
+if it stopped halfway. A half doesn't start before the tables are new enough and it can read all of them. Newer tables
+than it knows are fine, so going back to the version before works too.
+
+On Lambda, the service listens where `AWS_LAMBDA_HTTP_ENDPOINT` says. With `SECRETS_PATH=/some/path`, it reads its secrets from
+the Parameter Store, as `/some/path/LINK_SECRET` and so on, and they must not be in its settings as well. The public half
+reads `LINK_SECRET` and `DOWNLOADS_PRIVATE_KEY`, and the back also `WORKER_TOKEN` and `OPERATOR_TOKEN`.
 
 There can be several copies of each, and this is what they share:
 
 | Limit                                                        | Counted                                                   |
 | ------------------------------------------------------------ | --------------------------------------------------------- |
 | New accounts, uploads, renders, credits, sign-ins, the pause | In the database, for all copies                           |
-| The day's downloads in total                                 | In the database, with each link to a video. See below     |
+| Downloads of videos: in total, by account, address and video | In the database, with each link to a video                |
 | Requests of an address                                       | In each copy, so something in front has to limit them too |
-| Downloads of an account, an address or a video               | In each copy, and from zero in a new one                  |
-
-Links that are opened at the very same moment can go over the day's total together, by about one video for each copy. So
-limit how many copies there can be.
 
 ## Rendering on another machine
 
@@ -212,6 +220,12 @@ nothing extra. Without the plan, it is charged by the GB with no upper limit, se
 can't tell which one it is. The `dev` stage never has the plan, so don't open the service to the public there.
 
 Start with a new database. The service doesn't move files, so songs and videos from before would be missing.
+
+**Each service needs a bucket of its own.** Cleaning up deletes the files that the database doesn't know, and to another
+database those are all of them. So the first clean-up leaves the name of its database in the bucket, as `database-name`. The
+service has to be able to read and write that file, and no rule of the bucket may delete it. With any other database, none
+of these files are deleted, `clean up failed` is logged at the step `leftovers`, and `/v1/back/clean-up` answers 500. If the
+files do belong to the new database, delete `database-name`, and the next clean-up puts the new name there.
 
 ## Signing in with Google
 
@@ -411,6 +425,8 @@ After that:
 - Passkeys, Google accounts and API keys that people removed since the backup work again, and the ones they
   added are gone. Someone who saved their account since then can't get into it anymore, and neither to its
   credits. Nobody else can tell whose it is, so back up the database at least every hour once people buy.
+- With files in S3, a restored database counts as another one, since it doesn't know the latest files. So they stay in
+  the bucket until you [say that they can go](#files-in-s3).
 - Accounts, uploads and videos that people deleted since the backup are back, and nothing deletes them
   again. If the old database can still be read, back it up too, and this lists the accounts:
   `grep '"closed:' database.jsonl | grep '"moved_to":null'`. Don't keep backups for

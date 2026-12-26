@@ -1,5 +1,21 @@
 import { NOT_IN_BACKUPS, TABLES } from '../../../src/service/backup.ts';
 import { type Database, migrate, openInMemory } from '../../../src/service/database.ts';
+import { grantsFor } from '../../../src/service/rights.ts';
+
+/** The same database for the login of the public half, which has only the rights that a deploy gives it. */
+export async function forVisitors(database: Database): Promise<Database> {
+  const { rows } = await database.query("SELECT 1 FROM pg_roles WHERE rolname = 'visitors'");
+  if (rows.length === 0) await database.define('CREATE ROLE visitors');
+  for (const sql of grantsFor('visitors', 'public')) await database.define(sql);
+  const transaction: Database['transaction'] = (work) =>
+    database.transaction(async (queries) => {
+      await queries.query('SET LOCAL ROLE visitors');
+      return work(queries);
+    });
+  const query: Database['query'] = (sql, values) =>
+    transaction((queries) => queries.query(sql, values));
+  return { ...database, query, transaction };
+}
 
 const spare: Database[] = [];
 

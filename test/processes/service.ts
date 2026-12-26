@@ -3,8 +3,10 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { readParameter } from '../../src/aws.ts';
 import { loadConfig } from '../../src/config.ts';
 import type { Sandbox, SandboxCommand } from '../../src/render/sandbox.ts';
+import { withSecrets } from '../../src/secrets.ts';
 import { startServer } from '../../src/server.ts';
 
 const SECONDS = 60;
@@ -52,7 +54,8 @@ const sandbox: Sandbox = {
   killOwned: async (owner) => say('killed containers', { owner }),
 };
 const number = (name: string, fallback: number) => Number(process.env[name] ?? fallback);
-const stop = await startServer(loadConfig(process.env), sandbox, say, {
+const config = loadConfig(await withSecrets(process.env, readParameter));
+const stop = await startServer(config, sandbox, say, {
   leaseMs: number('LEASE_MS', 3000),
   slackMs: number('SLACK_MS', 60_000),
 });

@@ -1,6 +1,7 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { ServiceError } from '../service/errors.ts';
 import { isAtLimit, limitsFor } from '../service/network.ts';
+import type { Store } from '../service/store.ts';
 import { Counts } from './client.ts';
 import { HangUp, type RequestEnv } from './requests.ts';
 
@@ -52,11 +53,17 @@ export type DownloadEnv = RequestEnv & {
   Variables: {
     startDownload?: (file: SentFile) => void;
     /** For a video that someone else sends. Counts all of it, and returns until when they may send it. */
-    countDownload: (file: SentFile) => number;
+    countDownload: (file: SentFile) => Promise<number>;
   };
 };
 
-/** Counts what is sent. Starts again every day, and on a restart except for the total. */
+/** Where all copies of the service count, for videos that someone else sends. `Store` has it. */
+export type SharedCounts = Pick<Store, 'changeDownloads'>;
+
+/** Longer than any video is kept. */
+const KEEP_FIRST_MS = 40 * DAY_MS;
+
+/** Counts what is sent. Starts again every day, and on a restart except for the total and what is shared. */
 export class Downloads {
   readonly #limits: DownloadLimits;
   readonly #now: () => number;
@@ -71,9 +78,16 @@ export class Downloads {
   /** Until when a download that was counted as a whole goes on, by address and video. */
   readonly #going = new Counts();
 
-  constructor(limits: Partial<DownloadLimits> = {}, now: () => number = Date.now) {
+  readonly #shared: SharedCounts | undefined;
+
+  constructor(
+    limits: Partial<DownloadLimits> = {},
+    now: () => number = Date.now,
+    shared?: SharedCounts,
+  ) {
     this.#limits = { ...NO_LIMITS, ...limits };
     this.#now = now;
+    this.#shared = shared;
   }
 
   #today(name: string): number {
@@ -192,6 +206,46 @@ export class Downloads {
     return now + ONE_DOWNLOAD_MS;
   }
 
+  /** Counts it together with all other copies of the service, if they share. */
+  async countWhole(network: string, file: SentFile): Promise<number> {
+    if (!this.#shared) return this.addWhole(network, file);
+    return this.#addWholeShared(this.#shared, network, file);
+  }
+
+  /** The same with what all copies have counted. They take turns, so together they can't go over a limit. */
+  async #addWholeShared(shared: SharedCounts, network: string, file: SentFile): Promise<number> {
+    const now = this.#now();
+    const day = Math.floor(now / DAY_MS);
+    const networks = limitsFor(network, 0).map((each) => each.network);
+    const counts = [
+      ...[
+        ...[`video ${file.key}`, `account ${file.account}`, `first of ${file.account}`],
+        ...networks.flatMap((each) => [`network ${each}`, `first ${each}`]),
+      ].map((name) => ({ of: '#sent' as const, name, until: (day + 1) * DAY_MS })),
+      { of: '#first' as const, name: file.key, until: now + KEEP_FIRST_MS },
+      { of: '#going' as const, name: `${network} ${file.key}`, until: now + ONE_DOWNLOAD_MS },
+    ].map((count) => ({ ...count, saved: `${count.of.slice(1)} ${count.name}` }));
+    const names = counts.map(({ saved }) => saved);
+    return shared.changeDownloads({ names, day, now }, (known, sent) => {
+      const all = new Downloads(this.#limits, () => now);
+      const mapOf = { '#sent': all.#sent, '#first': all.#first, '#going': all.#going };
+      all.#today('total');
+      all.#sent.set('total', sent);
+      for (const { of, name, saved } of counts) {
+        const amount = known.get(saved);
+        if (amount !== undefined) mapOf[of].set(name, amount);
+      }
+      const result = all.addWhole(network, file);
+      const changed = counts.flatMap(({ of, name, until, saved }) => {
+        const amount = mapOf[of].get(name);
+        return amount === undefined || amount === known.get(saved)
+          ? []
+          : [{ name: saved, amount, until }];
+      });
+      return { result, changed, bytes: all.#today('total') - sent };
+    });
+  }
+
   /**
    * Keeps the day's total elsewhere. `addSent` adds to what was sent on a day, also by another copy
    * or before a restart, and returns the sum.
@@ -228,7 +282,7 @@ export class Downloads {
         this.check(caller, asked);
         file = asked;
       });
-      c.set('countDownload', (asked) => this.addWhole(caller, asked));
+      c.set('countDownload', (asked) => this.countWhole(caller, asked));
       await next();
       if (isWebhook && isLimited()) this.#checkRequest(caller);
       this.add(HEADER_BYTES, network());

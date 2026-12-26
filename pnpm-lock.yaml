@@ -191,6 +191,9 @@ importers:
       '@aws-sdk/client-sqs':
         specifier: ^3.1197.0
         version: 3.1197.0
+      '@aws-sdk/client-ssm':
+        specifier: ^3.1197.0
+        version: 3.1197.0
       '@aws-sdk/client-sts':
         specifier: ^3.1197.0
         version: 3.1197.0
@@ -247,9 +250,6 @@ importers:
         specifier: ^3.1197.0
         version: 3.1197.0
       '@aws-sdk/client-sns':
-        specifier: ^3.1197.0
-        version: 3.1197.0
-      '@aws-sdk/client-ssm':
         specifier: ^3.1197.0
         version: 3.1197.0
       '@biomejs/biome':

@@ -157,7 +157,7 @@ Prices are from AWS on 2026-12-25, for us-west-2. Nothing of this has run yet. W
   it, S3 says 403.
 - **Uploads** cost nothing to receive. How many are kept is limited per account and address, and for everyone.
 - **Limits on downloads**: a link to a video leads to the service, which counts all of it and sends the visitor on to
-  CloudFront for 15 minutes. Only the day's total is shared between copies of the service.
+  CloudFront for 15 minutes. All copies of the service count these together.
   Before launch: Chrome keeps to the second link for all parts of a video, so one of more than 15 minutes needs a new one
   on the way. Try that, also in Safari and Firefox.
   Also an alert when the day's total gets close. And before 4K is for sale, compare how much one customer can order in a
