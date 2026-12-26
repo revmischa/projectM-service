@@ -114,8 +114,7 @@ failed clean-up is no reason for an alarm, since the next one does the rest. Sev
 ## As two halves
 
 `ROLE` splits the service for a place like Lambda, where nothing runs between requests. Both halves run `node src/main.ts`
-with
-the same settings, except for the tokens:
+with the same settings, except for the tokens:
 
 - `ROLE=public` answers visitors: `/v1/` and `/mcp`. The page, the pictures of presets, `/llms.txt` and `/openapi.json` have to
   come from somewhere else.
