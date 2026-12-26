@@ -12,7 +12,7 @@ import type { Log } from '../log.ts';
 /** The longest that SQS keeps a request open. */
 const OPEN_SECONDS = 20;
 /** In case a message gets lost. */
-const LOOK_ANYWAY_MS = 10 * 60_000;
+export const LOOK_ANYWAY_MS = 10 * 60_000;
 /** When it can't listen, or the service has no doorbell, it asks as often as without one. */
 export const ASK_MS = 5000;
 const TRY_AGAIN_MS = 10_000;

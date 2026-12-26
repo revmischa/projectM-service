@@ -189,6 +189,24 @@ describe('a worker on another machine', () => {
     expect(await remote.isGone(h.clock.now)).toBe(false);
   });
 
+  it('is only gone while it listens if a video has waited for it, or after a long silence', async () => {
+    const listening = new RemoteWorker(h.store, { listens: true });
+    const minutes = 60_000;
+    expect(await listening.isGone(h.clock.now)).toBe(true);
+    await worker.runOnce();
+    h.clock.now += 9 * minutes;
+    await ask();
+    expect(await remote.isGone(h.clock.now)).toBe(true);
+    expect(await listening.isGone(h.clock.now)).toBe(false);
+    expect(await listening.isGone(h.clock.now + 2 * minutes)).toBe(false);
+    expect(await listening.isGone(h.clock.now + 2 * minutes + 1)).toBe(true);
+    // It is late for that one as well, however new.
+    h.clock.now += 3 * minutes + 1000;
+    expect(await listening.isGone(h.clock.now)).toBe(true);
+    await worker.runOnce();
+    expect(await listening.isGone(h.clock.now)).toBe(false);
+  });
+
   it.each([
     { lines: [{ time: 'now', level: 'info', message: 'a' }] },
     { lines: [{ time: '2026-01-01T00:00:00Z', level: 'loud', message: 'a' }] },

@@ -4,7 +4,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import { type Log, logLineSchema, withoutDetails } from '../log.ts';
 import type { PresetCatalog } from '../presets/catalog.ts';
-import type { DoorbellLogin } from '../service/doorbell.ts';
+import { type DoorbellLogin, LOOK_ANYWAY_MS } from '../service/doorbell.ts';
 import { ServiceError } from '../service/errors.ts';
 import { logForWorker, MOST_AT_ONCE } from '../service/log-sender.ts';
 import { MAX_FRAME_CHARS } from '../service/progress.ts';
@@ -93,14 +93,19 @@ const DOORBELL_PATH = '/worker/doorbell';
 /** It may call many times a second. */
 const SAVE_SEEN_MS = 5000;
 const GONE_SECONDS = 120;
+/** For one that listens, and has nothing to do. */
+const GONE_IDLE_SECONDS = LOOK_ANYWAY_MS / 1000 + GONE_SECONDS;
 
 /** Knows when the worker on another machine was last heard of, by any copy of the service. */
 export class RemoteWorker {
   readonly #store: Store;
+  readonly #listens: boolean;
   #savedAt = Number.NEGATIVE_INFINITY;
 
-  constructor(store: Store) {
+  /** With `listens`, it is told about new videos and rarely asks. */
+  constructor(store: Store, { listens = false } = {}) {
     this.#store = store;
+    this.#listens = listens;
   }
 
   async seen(now: number): Promise<void> {
@@ -109,10 +114,17 @@ export class RemoteWorker {
     this.#savedAt = now;
   }
 
-  /** It asks for work every few seconds, and says that it still works while it renders. */
+  /**
+   * Whether nobody works on what there is to do. The worker asks for work every few seconds, and says that it
+   * still works while it renders. One that listens is only late once a video has waited for it.
+   */
   async isGone(now: number): Promise<boolean> {
     const seconds = await this.silentSeconds(now);
-    return seconds === null || seconds > GONE_SECONDS;
+    if (seconds === null) return true;
+    if (seconds <= GONE_SECONDS) return false;
+    if (!this.#listens || seconds > GONE_IDLE_SECONDS) return true;
+    const queuedAt = await this.#store.oldestQueued();
+    return queuedAt === null || now - queuedAt > GONE_SECONDS * 1000;
   }
 
   /** Null if never. */
