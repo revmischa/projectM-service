@@ -23,7 +23,7 @@ It is Postgres. There are two ways to run it:
 
 ## Deploying, stopping and restarting
 
-With a `DATABASE_URL`, start the new copy, wait until its `/health` answers 200, then send the old one SIGTERM.
+With a `DATABASE_URL`, start the new copy, wait until its `/v1/back/health` answers 200, then send the old one SIGTERM.
 With the database in `DATA_DIR`, stop the old one first. The site is gone for a few seconds then. Links to files are signed, so both copies need the
 same `LINK_SECRET`.
 
@@ -41,7 +41,7 @@ twice. During a deploy two videos can be rendering at once, one per copy.
 
 ## Health
 
-`GET /health` answers 200 or 503, and says which commit is running:
+`GET /v1/back/health` answers 200 or 503, and says which commit is running:
 
 ```json
 {
@@ -61,12 +61,13 @@ twice. During a deploy two videos can be rendering at once, one per copy.
   `MAX_STORED_GB`, until older videos expire. That is rare, since new ones are refused before it gets there.
 - `commit` comes from the `COMMIT` setting, or from git when running from a checkout.
 
-Restart the service when `/health` fails or doesn't answer for a few minutes. The process also exits if it can't
+Restart the service when `/v1/back/health` fails or doesn't answer for a few minutes. The process also exits if it can't
 start, so something has to start it again.
 
 It answers up to 120 times a minute for each address, also at the limits on downloads.
 
-Not covered: `/health` says nothing about payments, or about the disk before it is full. A render that hangs is only noticed at
+Not covered: `/v1/back/health` says nothing about payments, or about the disk before it is full. A render that hangs is
+only noticed at
 its time limit, which is hours for long 4K videos.
 
 ## Logs
@@ -141,7 +142,7 @@ SERVICE_URL=https://... WORKER_TOKEN_FILE=worker-token pnpm worker      # the ot
 - When the connection breaks, the worker tries again for ten minutes. If it can't be reached for a minute, the
   video goes to the next worker that asks for work, and is started over. SIGTERM puts it back at once.
 - It uses 4 CPU threads unless `RENDERER_CPUS` says otherwise. `RENDERER_GPU=true` uses the GPU.
-- `/health` of the service has `workerSilentSeconds`, the time since a worker last called. A worker that is off
+- `/v1/back/health` of the service has `workerSilentSeconds`, the time since a worker last called. A worker that is off
   isn't a failure of the website, so set an alert on it, or on `waitingSeconds`. With `QUEUE_URL`, an idle worker only
   calls every ten minutes.
 
@@ -233,7 +234,7 @@ looks through presets or moves around in a video may need a thousand. After that
 answer until the next minute, which a proxy in front may show as a 502. Up to 600 of them can be calls to the API, not
 counting pictures. More calls get a 429.
 
-- `/health` has a limit of its own instead, 120 a minute for each address. That is ten monitors that ask every five
+- `/v1/back/health` has a limit of its own instead, 120 a minute for each address. That is ten monitors that ask every five
   seconds.
 - Requests with the token of the worker have no limit.
 
@@ -267,7 +268,7 @@ while it is made, and it isn't rendered again. An account can have 10 of these a
 
 Uploads are refused below 5 GB, plus what the video that is being made can still take. That shrinks as it is written,
 and ends a minute after its worker was last heard of. Below 1 GB nothing is rendered: videos stay in the queue without
-losing an attempt, and go on by themselves once there is room. After two minutes of that `/health` fails, unless it is
+losing an attempt, and go on by themselves once there is room. After two minutes of that `/v1/back/health` fails, unless it is
 the service's disk and the worker is on another machine. `waitingSeconds` grows in both cases. A worker elsewhere waits
 about ten minutes with a finished video for room at the service.
 
@@ -287,8 +288,8 @@ answers, also when that is an error. Days are in UTC.
 - At the limit for everyone the answer is a 503, and at the one for an account, an address or a video it is a 429.
   A download that is under way then is cut off. After 1000 of these answers to one address, its connections are
   closed without one for the rest of the day.
-- `/health`, a worker with the right token and payments with a valid signature count toward the total, but are never
-  refused. Anything else under `/worker/` and `/webhooks/` is a request like any other.
+- `/v1/back/health`, a worker with the right token and payments with a valid signature count toward the total, but are never
+  refused. Anything else under `/v1/back/worker/` and `/v1/back/webhooks/` is a request like any other.
 - An address is what `PROXIES` makes of it, so set that right, or everyone shares one.
 - The total is saved every minute and when the service stops. It goes on from there after a restart, and two copies
   during a deploy hear of each other's part that way. The counts for accounts, addresses and videos are only in

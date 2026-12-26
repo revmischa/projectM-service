@@ -239,7 +239,7 @@ export class RemoteQueue implements Queue {
 
   #json<T extends z.ZodType>(path: string, init: RequestInit, schema: T): Promise<z.output<T>> {
     const headers = { ...init.headers, ...bearer(this.#options.token) };
-    const url = new URL(`/worker/${path}`, this.#options.url);
+    const url = new URL(`/v1/back/worker/${path}`, this.#options.url);
     return this.#sendTo(url, { ...init, headers }, ANSWER_MS, async ({ stream }) => {
       const answer = schema.safeParse(JSON.parse(await textOf(stream)));
       if (!answer.success) throw new RefusedError('The service gave an answer we do not know');

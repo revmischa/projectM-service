@@ -219,7 +219,7 @@ export class Downloads {
       const isLimited = () => !c.get('isExempt');
       const network = () => (isLimited() ? caller : 'ours');
       // Whether one is about a payment is only known after reading it.
-      const isWebhook = c.req.path.startsWith('/webhooks/');
+      const isWebhook = c.req.path.startsWith('/v1/back/webhooks/');
       if (!isWebhook && isLimited()) this.#checkRequest(caller);
       let file: SentFile | undefined;
       c.set('startDownload', (asked) => {

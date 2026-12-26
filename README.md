@@ -72,7 +72,7 @@ Credits pay for 1080p, 4K and 60 fps. `PAYMENTS=fake` sells them on a pretend pa
 default nothing is for sale. For Stripe Checkout, use a sandbox and forward its webhooks:
 
 ```shell
-stripe listen --forward-to localhost:8080/webhooks/payments   # prints the webhook secret
+stripe listen --forward-to localhost:8080/v1/back/webhooks/payments   # prints the webhook secret
 PAYMENTS=stripe STRIPE_SECRET_KEY=sk_test_... STRIPE_WEBHOOK_SECRET=whsec_... pnpm start
 ```
 

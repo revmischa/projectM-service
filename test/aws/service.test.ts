@@ -72,7 +72,7 @@ it('makes a video with its files in a bucket, and calls the worker', async () =>
   const id = await user.render();
   const { Messages } = await sqs.send(new ReceiveMessageCommand({ QueueUrl, WaitTimeSeconds: 5 }));
   expect(Messages).toHaveLength(1);
-  const asked = await fetch(`${service.url}/worker/doorbell`, {
+  const asked = await fetch(`${service.url}/v1/back/worker/doorbell`, {
     ...{ method: 'POST', headers: { authorization: `Bearer ${token}` } },
   });
   const { login } = (await asked.json()) as { login: { url: string; expiresAt: number } };

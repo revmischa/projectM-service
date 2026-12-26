@@ -60,11 +60,11 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
   API to show up. `/openapi.json` and `/llms.txt` become files of the release. The default is one of the five, so these four
   are all there can be:
 
-  | Path               | Goes to             | What                                                                      |
-  | ------------------ | ------------------- | ------------------------------------------------------------------------- |
-  | `/videos/*`        | S3                  | Finished videos. Only this rule checks signed links                       |
-  | `/v1/back/*`       | the back function   | `/webhooks/payments`, `/worker/*` and `/health` of today, which move here |
-  | `/v1/*` and `/mcp` | the public function | Everything else. These are two rules                                      |
+  | Path               | Goes to             | What                                                |
+  | ------------------ | ------------------- | --------------------------------------------------- |
+  | `/videos/*`        | S3                  | Finished videos. Only this rule checks signed links |
+  | `/v1/back/*`       | the back function   | Stripe's webhooks, the worker and the health check  |
+  | `/v1/*` and `/mcp` | the public function | Everything else. These are two rules                |
 
   Once `/v1/*` goes to the function, don't roll the page back to a release that asks for the code of presets under
   `/v1/presets/`. It wouldn't get it anymore. By then, the pictures of all presets have to be in the bucket, not only the

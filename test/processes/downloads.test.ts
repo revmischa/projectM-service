@@ -33,7 +33,7 @@ it('counts the website and videos toward the limits on downloads', async () => {
   expect([await get('/'), await get('/openapi.json'), await get(videoUrl)]).toEqual([
     429, 429, 429,
   ]);
-  expect(await get('/health')).toBe(200);
+  expect(await get('/v1/back/health')).toBe(200);
 });
 
 /** The service trusts its proxy to say which address a request is from. */
@@ -74,7 +74,12 @@ it('goes on for the others when one address asks for too much', async () => {
   const env = { MAX_DOWNLOAD_GB_PER_DAY: '0.01', PROXIES: '1', WORKER_TOKEN: token };
   const service = await startService(dir, env);
   let bytes = 0;
-  for (const path of ['/health', '/worker/none', '/webhooks/none', '/index.html']) {
+  for (const path of [
+    '/v1/back/health',
+    '/v1/back/worker/none',
+    '/v1/back/webhooks/none',
+    '/index.html',
+  ]) {
     bytes += (await askMany(service, path, '192.0.2.1', 9000)).bytes;
     const others = [await status(service, '/', '192.0.2.2')];
     others.push(await status(service, '/v1/offer', '192.0.2.2'));
@@ -82,7 +87,7 @@ it('goes on for the others when one address asks for too much', async () => {
   }
   // A fifth of the limit is its share, and then a thousand refusals.
   expect(bytes).toBeLessThan(4e6);
-  expect(await status(service, '/health', '192.0.2.3')).toBe(200);
+  expect(await status(service, '/v1/back/health', '192.0.2.3')).toBe(200);
 });
 
 it('goes on counting after a restart', async () => {
@@ -93,5 +98,5 @@ it('goes on counting after a restart', async () => {
   await before.stop('SIGTERM');
   const after = await startService(dir, env);
   expect(await status(after, '/', '192.0.2.10')).toBe(503);
-  expect(await status(after, '/health', '192.0.2.10')).toBe(200);
+  expect(await status(after, '/v1/back/health', '192.0.2.10')).toBe(200);
 });

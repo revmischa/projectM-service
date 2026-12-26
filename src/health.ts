@@ -18,7 +18,7 @@ export interface HealthSources {
  */
 export function healthRoutes(sources: HealthSources) {
   const { commit, worker, remoteWorker, store, now = Date.now } = sources;
-  return new Hono().get('/health', async (c) => {
+  return new Hono().get('/v1/back/health', async (c) => {
     let database = true;
     let waitingSeconds: number | null = null;
     let workerSilentSeconds: number | null = null;

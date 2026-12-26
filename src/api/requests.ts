@@ -42,8 +42,8 @@ export function limitRequests(options: RequestLimitOptions): MiddlewareHandler<R
   // Apart from the others, so that a monitor isn't cut off because of someone next to it.
   const countHealthCheck = requestLimit(HEALTH_CHECKS_PER_MINUTE, now);
   return async (c, next) => {
-    const isHealthCheck = c.req.path === '/health';
-    const isOurWorker = /^\/(worker|files)\//.test(c.req.path) && isWorker?.(c);
+    const isHealthCheck = c.req.path === '/v1/back/health';
+    const isOurWorker = /^\/(v1\/back\/worker|files)\//.test(c.req.path) && isWorker?.(c);
     if (isHealthCheck || isOurWorker) c.set('isExempt', true);
     if (!isOurWorker) {
       try {

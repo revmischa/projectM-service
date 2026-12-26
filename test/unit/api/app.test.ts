@@ -230,7 +230,9 @@ describe('API', () => {
     const forged = body.url.replace('%22credits%22%3A5', '%22credits%22%3A500');
     expect(forged).not.toBe(body.url);
     expect((await app.request(forged, { method: 'POST' })).status).toBe(400);
-    expect(await call('POST', '/webhooks/payments', { credits: 9 })).toMatchObject({ status: 400 });
+    expect(await call('POST', '/v1/back/webhooks/payments', { credits: 9 })).toMatchObject({
+      status: 400,
+    });
     expect((await call('GET', '/v1/account')).body.credits).toBe(6);
   });
 

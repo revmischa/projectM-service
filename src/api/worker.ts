@@ -88,8 +88,8 @@ export interface WorkerRoutesOptions {
   now?: () => number;
 }
 
-const LOG_PATH = '/worker/log';
-const DOORBELL_PATH = '/worker/doorbell';
+const LOG_PATH = '/v1/back/worker/log';
+const DOORBELL_PATH = '/v1/back/worker/doorbell';
 /** It may call many times a second. */
 const SAVE_SEEN_MS = 5000;
 const GONE_SECONDS = 120;
@@ -165,7 +165,7 @@ export function workerRoutes(
   const isWorker = hasToken(token);
   const app = new Hono();
 
-  app.use('/worker/*', async (c, next) => {
+  app.use('/v1/back/worker/*', async (c, next) => {
     if (!isWorker(c)) throw new ServiceError('unauthorized', 'Wrong worker token');
     // One that can't render still says so in its log and listens, and that is no sign of life.
     if (![LOG_PATH, DOORBELL_PATH].includes(c.req.path)) await worker.seen(now());
@@ -197,7 +197,7 @@ export function workerRoutes(
     return render;
   };
 
-  app.post('/worker/claim', limit, async (c) => {
+  app.post('/v1/back/worker/claim', limit, async (c) => {
     const { owner, presets, protocol, service, files } = await read(c, claimSchema);
     if (protocol !== PROTOCOL) {
       throw new ServiceError('conflict', 'The worker runs another version than the service');
@@ -220,12 +220,12 @@ export function workerRoutes(
     });
   });
   app.post(DOORBELL_PATH, async (c) => c.json({ login: (await doorbell?.()) ?? null }));
-  app.get('/worker/owners', async (c) => c.json({ owners: await queue.activeOwners() }));
-  app.post('/worker/renders/:id/renew', limit, async (c) => {
+  app.get('/v1/back/worker/owners', async (c) => c.json({ owners: await queue.activeOwners() }));
+  app.post('/v1/back/worker/renders/:id/renew', limit, async (c) => {
     const { owner, progress } = await read(c, renewSchema);
     return c.json({ mine: await queue.renew(id(c), owner, progress, { maxMs: MAX_RENDER_MS }) });
   });
-  app.post('/worker/renders/:id/tries', limit, async (c) => {
+  app.post('/v1/back/worker/renders/:id/tries', limit, async (c) => {
     const { owner, tryId, ...chosen } = await read(c, trySchema);
     return inTurn(async () => {
       try {
@@ -237,7 +237,7 @@ export function workerRoutes(
       }
     });
   });
-  app.post('/worker/renders/:id/finish', limit, async (c) => {
+  app.post('/v1/back/worker/renders/:id/finish', limit, async (c) => {
     const { owner } = await read(c, onlyOwner);
     const render = await store.renderOf(id(c), owner);
     if (!render?.video) return c.json({ mine: false });
@@ -247,11 +247,11 @@ export function workerRoutes(
     }
     return c.json({ mine: await queue.finish(render.id, owner, render.video) });
   });
-  app.post('/worker/renders/:id/requeue', limit, async (c) => {
+  app.post('/v1/back/worker/renders/:id/requeue', limit, async (c) => {
     const { owner, countAttempt } = await read(c, requeueSchema);
     return c.json({ mine: await queue.requeue(id(c), owner, { countAttempt }) });
   });
-  app.post('/worker/renders/:id/fail', limit, async (c) => {
+  app.post('/v1/back/worker/renders/:id/fail', limit, async (c) => {
     const { owner, code } = await read(c, failSchema);
     return c.json({ mine: await queue.fail(id(c), owner, code) });
   });
@@ -261,7 +261,7 @@ export function workerRoutes(
     withoutDetails(() => logForWorker(log, lines));
     return c.json({});
   });
-  app.get('/worker/renders/:id/upload', async (c) => {
+  app.get('/v1/back/worker/renders/:id/upload', async (c) => {
     const { uploadId } = await owned(c, c.req.query('owner') ?? '');
     const expiresAt = now() + STORE_MS;
     return c.json({ url: await storage.sourceUrl(uploadKey(uploadId), { expiresAt }) });
@@ -272,14 +272,14 @@ export function workerRoutes(
     if (!video) throw new ServiceError('conflict', 'This render has no place for a video');
     return videoKey(video);
   };
-  app.post('/worker/renders/:id/video', limit, async (c) => {
+  app.post('/v1/back/worker/renders/:id/video', limit, async (c) => {
     const { owner, bytes, id } = await read(c, transferSchema);
     const key = await videoOf(c, owner);
     return c.json(
       await storage.startTransfer(key, { bytes, expiresAt: now() + STORE_MS, ...(id && { id }) }),
     );
   });
-  app.post('/worker/renders/:id/video/sent', limit, async (c) => {
+  app.post('/v1/back/worker/renders/:id/video/sent', limit, async (c) => {
     const { owner, id, etags } = await read(c, sentSchema);
     // Lost if the storage has forgotten the parts, and wants all of them again.
     const isLost = !(await storage.finishTransfer(await videoOf(c, owner), id, etags));
