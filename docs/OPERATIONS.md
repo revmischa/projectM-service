@@ -133,7 +133,8 @@ DATABASE_URL=... pnpm tables <login of the public half> <login of the back>
 
 Here, `DATABASE_URL` has a login that may change tables. The other two have to exist. It can be run again at any time, also
 if it stopped halfway. A half doesn't start before the tables are new enough and it can read all of them. Newer tables
-than it knows are fine, so going back to the version before works too.
+than it knows are fine, so going back to the version before works too. `pnpm tables` of that version then only gives
+rights, and changes nothing else.
 
 On Lambda, the service listens where `AWS_LAMBDA_HTTP_ENDPOINT` says. With `SECRETS_PATH=/some/path`, it reads its secrets from
 the Parameter Store, as `/some/path/LINK_SECRET` and so on, and they must not be in its settings as well. The public half
@@ -427,6 +428,9 @@ After that:
   credits. Nobody else can tell whose it is, so back up the database at least every hour once people buy.
 - With files in S3, a restored database counts as another one, since it doesn't know the latest files. So they stay in
   the bucket until you [say that they can go](#files-in-s3).
+- That doesn't hold for a restore by Aurora DSQL itself, to an earlier moment or from AWS Backup, since it brings back
+  everything. The clean-up would then delete all songs and videos made since that moment. So run `DELETE FROM origins` on
+  the restored database before the back half starts.
 - Accounts, uploads and videos that people deleted since the backup are back, and nothing deletes them
   again. If the old database can still be read, back it up too, and this lists the accounts:
   `grep '"closed:' database.jsonl | grep '"moved_to":null'`. Don't keep backups for
