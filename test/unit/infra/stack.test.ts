@@ -261,6 +261,7 @@ describe('the two functions', () => {
         ...{ authType: 'IamAuth', maxEnvironments: 2, rateLimit: 100 },
       });
       expect(propsOf(dev, id).env).toMatchObject({
+        MAX_QUALITY: '1080p',
         ROLE: role,
         SECRETS_PATH: `/${secrets.slice(10)}`,
       });
