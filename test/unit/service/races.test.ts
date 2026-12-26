@@ -5,6 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { Downloads } from '../../../src/api/downloads.ts';
 import { type RenderSpec, usualVideoBytes } from '../../../src/render/spec.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import { type Database, openDatabase } from '../../../src/service/database.ts';
@@ -130,6 +131,19 @@ const balance = async (account: Account) => (await copies[0].store.account(accou
 describe('two copies at the same moment', { timeout: 60_000 * PATIENCE }, () => {
   it('make the tables once', async () => {
     expect(await copies[0].store.accountsSince('', 0)).toBe(0);
+  });
+
+  it('send no more videos in a day than fit in the total', async () => {
+    const size = 10e6;
+    const opened = await atOnce(20, async ({ store }, i) => {
+      const downloads = new Downloads({ total: 100e6 }, () => NOW, store);
+      const file = { key: `videos/${i}.mp4`, size, account: `acc${i}` };
+      return downloads.countWhole(`address ${i}`, file);
+    });
+    // The rest of the total is for the page.
+    expect(opened.done).toHaveLength(9);
+    expect(opened.errors).toEqual(repeat('busy', 11));
+    expect(await copies[0].store.addSent(Math.floor(NOW / DAY), 0)).toBe(9 * size);
   });
 
   it('let one address make only so many accounts, and give credits to one', async () => {

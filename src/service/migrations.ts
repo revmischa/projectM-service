@@ -195,4 +195,10 @@ export const MIGRATIONS = [
      name text PRIMARY KEY,
      value text NOT NULL
    )`,
+  // Downloads by video, account and address, for limits that all copies share. Each is good until then.
+  `CREATE TABLE IF NOT EXISTS download_counts (
+     name text PRIMARY KEY,
+     amount bigint NOT NULL,
+     until bigint NOT NULL
+   )`,
 ];

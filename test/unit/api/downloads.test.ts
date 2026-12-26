@@ -256,37 +256,55 @@ describe('download limits', () => {
     expect(saved).toEqual([MB, MB]);
   });
 
-  it('stop at the total of all copies, also in one that has been idle', async () => {
+  it('are counted together by all copies, however they are spread', async () => {
+    const database = await testDatabase();
+    const store = new Store(database);
     const size = 10 * MB;
-    let sum = 0;
-    const saveIn = (downloads: Downloads) => () =>
-      downloads.save(async (_day, bytes) => {
-        sum += bytes;
-        return sum;
-      });
-    // Each has read the total at its start, and knows nothing of the others since.
-    const copies = Array.from({ length: 20 }, () => {
-      const downloads = new Downloads({ total: 100 * MB }, () => clock);
-      const app = new Hono<DownloadEnv>();
-      app.onError((error, c) => c.text(error.message, 503));
-      app.use(downloads.middleware(() => 'someone'));
-      const options = { links, size: async () => size, ownerOf: async () => 'ann' };
-      const rest = { now: () => clock, downloadUrl: () => 'https://videos.example/' };
-      app.route('/', bucketFileRoutes({ ...options, ...rest, saveCounted: saveIn(downloads) }));
-      return app;
-    });
-    const link = links.sign({
-      method: 'GET',
-      key: videoKey('v'),
-      expiresAt: clock + DAY,
-      extra: 'a.mp4',
-    });
-    const statuses: number[] = [];
-    for (const app of copies) statuses.push((await app.request(link)).status);
-    expect(statuses[0]).toBe(302);
-    // Files get 90% of it.
-    expect(statuses.filter((status) => status === 302).length).toBeLessThanOrEqual(9);
-    expect(sum).toBeLessThan(100 * MB);
+    /** Opens each link in a copy of the service that has just started. */
+    const open = async (asked: { from: string; video: string }[]) => {
+      const statuses: number[] = [];
+      for (const { from, video } of asked) {
+        const app = new Hono<DownloadEnv>();
+        app.onError((error, c) =>
+          c.text(error.message, error instanceof ServiceError ? error.status : 500),
+        );
+        const downloads = new Downloads({ total: 200 * MB }, () => clock, store);
+        app.use(downloads.middleware(() => from));
+        const ownerOf = async (key: string) => /^videos\/(\w+)-/.exec(key)?.[1];
+        const downloadUrl = () => 'https://videos.example/';
+        const options = { links, size: async () => size, ownerOf, now: () => clock, downloadUrl };
+        app.route('/', bucketFileRoutes(options));
+        const link = { method: 'GET', key: videoKey(video), extra: 'a.mp4' } as const;
+        statuses.push((await app.request(links.sign({ ...link, expiresAt: clock + DAY }))).status);
+      }
+      return statuses;
+    };
+    const today = () => Math.floor(clock / DAY);
+    const sent = async () => (await store.addSent(today(), 0)) / MB;
+    const times = <T>(n: number, one: (i: number) => T) =>
+      Array.from({ length: n }, (_, i) => one(i));
+
+    // The parts that a player asks for.
+    expect(await open(times(20, () => ({ from: 'a', video: 'ann-1' })))).toEqual(
+      times(20, () => 302),
+    );
+    expect(await sent()).toBe(10);
+    // Everyone else wants it too.
+    const others = await open(times(12, (i) => ({ from: `b${i}`, video: 'ann-1' })));
+    expect(others).toEqual([...times(9, () => 302), ...times(3, () => 429)]);
+    expect(await sent()).toBe(100);
+    // Then the 90% that are for files.
+    const more = await open(times(10, (i) => ({ from: `c${i}`, video: `bob${i}-1` })));
+    expect(more).toEqual([...times(8, () => 302), ...times(2, () => 503)]);
+    expect(await sent()).toBe(180);
+
+    clock += DAY;
+    await store.forgetDownloads(clock);
+    const { rows } = await database.query('SELECT name FROM download_counts');
+    // Whether the first copies are used up counts on any day.
+    expect(rows.every(({ name }) => String(name).startsWith('first videos/'))).toBe(true);
+    expect(await open([{ from: 'c9', video: 'bob9-1' }])).toEqual([302]);
+    await store.close();
   });
 
   it('count a video from CloudFront as a whole, once for all the parts that a player asks for', async () => {
@@ -331,7 +349,7 @@ describe('download limits', () => {
     expect(await open(link, { headers: { from: 'another' } })).toBe(minutes(15));
     expect(await counted()).toBe(20);
 
-    expect(saves).toBe(10);
+    expect(saves).toBe(5);
     // Its size is free, and is all that one gets.
     const head = await app.request(link, { method: 'HEAD' });
     expect([head.status, head.headers.get('location')]).toEqual([200, null]);

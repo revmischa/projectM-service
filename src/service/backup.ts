@@ -31,6 +31,7 @@ const ROWS_AT_ONCE = 200;
 
 /** These only matter right now. */
 export const NOT_IN_BACKUPS = [
+  'download_counts',
   'locks',
   'origins',
   'pauses',

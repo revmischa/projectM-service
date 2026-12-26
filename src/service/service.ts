@@ -593,6 +593,7 @@ export class RenderService {
       addresses: () => this.#store.forgetAddresses(now - DAY_MS),
       'closed accounts': () => this.#store.finishClosing(),
       requests: () => this.#store.forgetRequests(Math.floor(now / MINUTE_MS)),
+      downloads: () => this.#store.forgetDownloads(now),
       sessions: () => this.#store.forgetSessions(now),
       progress: () => this.#store.forgetProgress(),
       checkouts: () => this.#store.forgetCheckouts(now - KEEP_CHECKOUTS_MS),

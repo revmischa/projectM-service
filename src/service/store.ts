@@ -126,6 +126,13 @@ const marks = (values: unknown[]) => values.map(() => '?').join(', ');
  * Queries are here and nowhere else. What reads something and then changes it because of that has to
  * be in a transaction, or something else may get in between.
  */
+export interface CountsChange<T> {
+  result: T;
+  changed: { name: string; amount: number; until: number }[];
+  /** What it adds to the day's total. */
+  bytes: number;
+}
+
 export class Store {
   readonly #database: Database;
   readonly #transaction = new AsyncLocalStorage<{ queries: Queries; isOver: boolean }>();
@@ -836,6 +843,40 @@ export class Store {
   }
 
   /** Returns the day's total with these. */
+  /** See `SharedCounts`. Two at the same time happen one after the other. */
+  async changeDownloads<T>(
+    { names, day, now }: { names: string[]; day: number; now: number },
+    decide: (counts: Map<string, number>, sent: number) => CountsChange<T>,
+  ): Promise<T> {
+    return this.transaction(async () => {
+      await this.lock(['downloads'], now);
+      const places = names.map(() => '?').join(', ');
+      const rows = await this.#all(
+        `SELECT name, amount FROM download_counts WHERE until > ? AND name IN (${places})`,
+        ...[now, ...names],
+      );
+      const sent = Number(
+        (await this.#get('SELECT bytes FROM sent WHERE day = ?', day))?.bytes ?? 0,
+      );
+      const known = new Map(rows.map((row) => [String(row.name), Number(row.amount)]));
+      const { result, changed, bytes } = decide(known, sent);
+      if (changed.length > 0) {
+        await this.#run(
+          `INSERT INTO download_counts (name, amount, until)
+           VALUES ${changed.map(() => '(?, ?, ?)').join(', ')}
+           ON CONFLICT (name) DO UPDATE SET amount = excluded.amount, until = excluded.until`,
+          ...changed.flatMap(({ name, amount, until }) => [name, amount, until]),
+        );
+      }
+      if (bytes > 0) await this.addSent(day, bytes);
+      return result;
+    });
+  }
+
+  async forgetDownloads(now: number): Promise<void> {
+    await this.#inParts('DELETE FROM download_counts', 'name', 'until <= ?', now);
+  }
+
   async addSent(day: number, bytes: number): Promise<number> {
     const sql = `INSERT INTO sent (day, bytes) VALUES (?, ?)
       ON CONFLICT (day) DO UPDATE SET bytes = sent.bytes + excluded.bytes RETURNING bytes`;
