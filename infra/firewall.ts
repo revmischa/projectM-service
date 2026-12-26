@@ -6,6 +6,16 @@ import type { WebACLProps } from '@alchemy.run/aws/WAFv2/WebACL';
  */
 const REQUESTS_PER_MINUTE = 900;
 
+/**
+ * Only counts. Samples would keep whole requests with the addresses of visitors for three hours, and the privacy page says
+ * that nobody does. They are on unless something says otherwise.
+ */
+export const countOnly = (name: string) => ({
+  SampledRequestsEnabled: false,
+  CloudWatchMetricsEnabled: true,
+  MetricName: name,
+});
+
 type Rule = NonNullable<WebACLProps['rules']>[number];
 type Statement = NonNullable<Rule['Statement']>;
 
@@ -46,10 +56,6 @@ export const firewallRules: Rule[] = [
         },
       },
     },
-    VisibilityConfig: {
-      SampledRequestsEnabled: true,
-      CloudWatchMetricsEnabled: true,
-      MetricName: 'requests-per-address',
-    },
+    VisibilityConfig: countOnly('requests-per-address'),
   },
 ];

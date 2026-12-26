@@ -424,6 +424,14 @@ describe('the rules of CloudFront', () => {
   });
 });
 
+it('keeps no request of a visitor in the firewall, with or without the API', () => {
+  const settings = [propsOf(prod, 'Firewall'), ...firewallRules].map(
+    (it) => it.visibilityConfig ?? it.VisibilityConfig,
+  );
+  expect(settings).toHaveLength(2);
+  for (const it of settings) expect(it).toMatchObject({ SampledRequestsEnabled: false });
+});
+
 it('limits the requests of an address, but never those of the worker', () => {
   const [rule, ...others] = JSON.parse(
     JSON.stringify(firewallRules, (key, value) =>
