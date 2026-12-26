@@ -699,7 +699,7 @@ function finished(card, render) {
   const rows = render.presets.map((preset) => {
     const keep = el('input', { type: 'checkbox', checked: true });
     keep.setAttribute('aria-label', `Keep ${preset.name}`);
-    priced(keep, render.credits);
+    priced(keep, costAgain(render));
     keep.onchange = () => {
       // A preset is replaced everywhere it is shown.
       for (const other of rows) {

@@ -562,6 +562,7 @@ it('offers no retry of a quality that is gone', async () => {
   await button('Delete').waitFor();
   expect(await button(/Replace/).count()).toBe(0);
   expect(await page.getByText('Untick what').isVisible()).toBe(false);
+  expect(await page.getByLabel(/^Keep /).first().isVisible()).toBe(false);
 });
 
 it('says that a quality is gone if the page could not know before', async () => {
