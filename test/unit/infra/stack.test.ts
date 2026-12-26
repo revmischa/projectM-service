@@ -108,6 +108,25 @@ describe('dev', () => {
     ]);
   });
 
+  it('says everything that AWS asks for when a behavior is added later', () => {
+    const { orderedCacheBehaviors } = propsOf(dev, 'Site');
+    expect(orderedCacheBehaviors.length).toBeGreaterThan(0);
+    for (const behavior of orderedCacheBehaviors) {
+      expect(behavior).toMatchObject({
+        allowedMethods: expect.any(Array),
+        cachedMethods: expect.any(Array),
+        compress: expect.any(Boolean),
+        smoothStreaming: false,
+        fieldLevelEncryptionId: '',
+        grpcConfig: { enabled: false },
+        trustedKeyGroups: expect.any(Array),
+        trustedSigners: [],
+        functionAssociations: expect.any(Array),
+        lambdaFunctionAssociations: [],
+      });
+    }
+  });
+
   it('shows videos of its own bucket, and only with a signed link', () => {
     const { orderedCacheBehaviors, origins } = propsOf(dev, 'Site');
     expect(orderedCacheBehaviors).toHaveLength(1);
