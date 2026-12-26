@@ -190,4 +190,9 @@ export const MIGRATIONS = [
      name text PRIMARY KEY,
      until bigint NOT NULL
    )`,
+  // Which database this is, for a bucket to know.
+  `CREATE TABLE IF NOT EXISTS origins (
+     name text PRIMARY KEY,
+     value text NOT NULL
+   )`,
 ];

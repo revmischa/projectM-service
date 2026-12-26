@@ -283,6 +283,7 @@ describe('download limits', () => {
     });
     const statuses: number[] = [];
     for (const app of copies) statuses.push((await app.request(link)).status);
+    expect(statuses[0]).toBe(302);
     // Files get 90% of it.
     expect(statuses.filter((status) => status === 302).length).toBeLessThanOrEqual(9);
     expect(sum).toBeLessThan(100 * MB);

@@ -290,6 +290,18 @@ export class Store {
     return row ? Number(row.seen_at) : null;
   }
 
+  /**
+   * A random name of this database. Another one has another, and so has one that was restored from a backup, which
+   * may not know the latest files.
+   */
+  async origin(): Promise<string> {
+    await this.#run(
+      "INSERT INTO origins (name, value) VALUES ('database', ?) ON CONFLICT (name) DO NOTHING",
+      randomUUID(),
+    );
+    return String((await this.#get("SELECT value FROM origins WHERE name = 'database'"))?.value);
+  }
+
   async savePause(until: number): Promise<void> {
     await this.#run(
       `INSERT INTO pauses (name, until) VALUES ('new', ?)

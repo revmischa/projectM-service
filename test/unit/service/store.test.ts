@@ -57,6 +57,15 @@ describe('transactions', () => {
   });
 });
 
+it('gives each database a name that stays', async () => {
+  const [one, another] = await Promise.all([testDatabase(), testDatabase()]);
+  const name = await new Store(one).origin();
+  expect(name).toMatch(/^[\w-]{36}$/);
+  expect(await new Store(one).origin()).toBe(name);
+  expect(await new Store(another).origin()).not.toBe(name);
+  await Promise.all([one.close(), another.close()]);
+});
+
 describe('migrations', () => {
   let database: Database;
   beforeEach(async () => {

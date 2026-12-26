@@ -20,6 +20,9 @@ import { KEY, type KnownFiles, type Storage, type Transfer } from './storage.ts'
 /** A request can have 5 GB at most, and a video 10,000 parts. After a break, one part is sent again. */
 const PART_BYTES = 64 * 1024 ** 2;
 
+/** Not a `KEY`, so nothing else takes it for a song. */
+const ORIGIN_KEY = 'uploads/.database';
+
 /** Without this, the links would ask for the checksum of an empty file, and S3 would refuse every other. */
 export const s3Client = (config: S3ClientConfig) =>
   new S3Client({ ...config, requestChecksumCalculation: 'WHEN_REQUIRED' });
@@ -164,7 +167,29 @@ export class S3Storage implements Storage {
     return true;
   }
 
-  async deleteLeftovers(knownOf: KnownFiles, changedBefore: number): Promise<void> {
+  /**
+   * To another database, all files here would look like leftovers. So the first one that cleans up leaves its name.
+   */
+  async #checkOrigin(origin: string): Promise<void> {
+    const at = { Bucket: this.#bucket, Key: ORIGIN_KEY };
+    try {
+      const put = { ...at, Body: origin, ContentType: 'text/plain', IfNoneMatch: '*' };
+      await this.#client.send(new PutObjectCommand(put));
+      return;
+    } catch (error) {
+      if (!['PreconditionFailed', 'ConditionalRequestConflict'].includes(nameOf(error))) {
+        throw error;
+      }
+    }
+    const { Body } = await this.#client.send(new GetObjectCommand(at));
+    if ((await Body?.transformToString()) === origin) return;
+    throw new Error(
+      `The files in this bucket belong to another database, so none were deleted. If that is wrong, delete ${ORIGIN_KEY}`,
+    );
+  }
+
+  async deleteLeftovers(knownOf: KnownFiles, changedBefore: number, origin: string): Promise<void> {
+    await this.#checkOrigin(origin);
     for (const Prefix of ['uploads/', 'videos/']) {
       const pages = paginateListObjectsV2(
         { client: this.#client },
