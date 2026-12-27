@@ -72,6 +72,9 @@ EOF
       ExecStart=/etc/worker/guest.sh
       Restart=on-failure
       RestartSec=30
+      # Later and later, up to an hour.
+      RestartSteps=6
+      RestartMaxDelaySec=3600
       StandardOutput=journal+console
       StandardError=journal+console
       [Install]

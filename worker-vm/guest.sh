@@ -17,7 +17,11 @@ echo "$node_sha256  /tmp/node.tar.xz" | sha256sum --check --quiet
 tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1
 rm /tmp/node.tar.xz
 
-rm -rf "$app"
+# What was being written when the power went can be left as empty files. Docker and pnpm would use those again.
+systemctl stop docker.socket docker containerd
+rm -rf "$app" /root/.local/share/pnpm /var/lib/docker /var/lib/containerd
+systemctl start containerd docker
+
 git init -q "$app"
 git -C "$app" fetch -q --depth 1 https://github.com/revmischa/projectM-service.git "$COMMIT"
 git -C "$app" checkout -q FETCH_HEAD
