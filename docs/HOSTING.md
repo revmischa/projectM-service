@@ -39,7 +39,7 @@ so `prod` has to be deployed first.
 
 A release names a folder for each part of the site, by a hash of its files. A function at CloudFront knows every address
 of the current release and finds the file for it. It answers everything else with 404 itself, so S3 isn't asked. A
-function can have 10 KB, so of the visuals in the samples it knows only how their ids start. That is enough for about 20
+function can have 10 KB, so of the visuals in the samples it knows only how their ids start. That is enough for about 21
 songs. For a stage with an API, a release has the picture and the source of every visual, and S3 says which don't exist. Switching changes only that function, takes seconds, and needs no emptying of the cache. `/release` says which
 one is live.
 
