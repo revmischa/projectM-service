@@ -398,6 +398,34 @@ it.each(['is missing', 'does not play'])('plays a sample in H.264 if HEVC %s', a
   await other.close();
 });
 
+it('goes on with the next sample when one ends', async () => {
+  const dir = join(h.dir, 'samples');
+  await mkdir(dir);
+  const samples = ['a', 'b'].map((id) => ({
+    id,
+    title: `Song ${id}`,
+    video: `${id}-1`,
+    presets: [],
+  }));
+  await writeFile(join(dir, 'index.json'), JSON.stringify({ by: { name: 'A Band' }, samples }));
+  const asked: string[] = [];
+  page.on('request', (request) => asked.push(new URL(request.url()).pathname));
+  await page.reload();
+  const lists = () => asked.filter((path) => path.endsWith('.m3u8')).length;
+  const chosen = () => page.locator('#sample-names [aria-pressed="true"]').textContent();
+  const end = () => page.locator('#sample').dispatchEvent('ended');
+  await page.getByRole('button', { name: 'Song a', exact: true }).click();
+  await expect.poll(lists).toBeGreaterThan(0);
+  expect(await chosen()).toBe('Song a');
+  await end();
+  await expect.poll(chosen).toBe('Song b');
+  await expect.poll(() => asked.some((path) => /^\/samples\/b-1.*m3u8$/.test(path))).toBe(true);
+  // Nothing follows the last one, so it stays.
+  await end();
+  expect(await chosen()).toBe('Song b');
+  problems.splice(0, Infinity, ...problems.filter((problem) => !problem.includes('404')));
+});
+
 it('shows samples and nothing to upload before it opens', async () => {
   const dir = join(h.dir, 'samples');
   await mkdir(dir);
