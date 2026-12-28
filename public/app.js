@@ -1497,6 +1497,12 @@ async function showSamples() {
   };
   showSample(samples[0]);
   follow(video, samplePresets);
+  video.addEventListener('ended', () => {
+    const next = samples[samples.indexOf(sample) + 1];
+    if (!next) return;
+    showSample(next);
+    playSample();
+  });
   $('samples').hidden = false;
   $('use-sample').onclick = () => run($('use-sample'), () => useSample(sample));
   const other = samples[Math.floor(Math.random() * samples.length)];

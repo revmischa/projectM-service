@@ -199,6 +199,7 @@ Each video is there in 4K, 1080p and 720p, and the browser switches between them
 large the video is shown. Browsers that play HEVC get that, since H.264 shows blocks when a lot moves. Most browsers do that with [hls.js](https://github.com/video-dev/hls.js), which comes from
 `node_modules`. Making them takes hours for a song of four minutes, or minutes with
 `RENDERER_GPU=true` and an NVIDIA GPU, and about 3 GB.
+When a song ends, the next one in the list plays, until the last.
 Without that folder the page leaves them out. You need the rights to publish and hand out these songs: anyone
 can download them, and make videos from them. The list looks like this:
 
