@@ -10,7 +10,7 @@ export const MAX_FUNCTION_BYTES = 10 * 1024;
  * How much of a visual's id the function knows. All the songs use hundreds of visuals, and their
  * whole ids don't fit. Another id that starts the same gets its 404 from S3.
  */
-const SOURCE_ID_LENGTH = 5;
+const SOURCE_ID_LENGTH = 4;
 
 const NOT_FOUND = `<!doctype html>
 <html lang="en">
