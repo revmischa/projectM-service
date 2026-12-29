@@ -58,10 +58,8 @@ RUN fetch-commit projectM-visualizer/projectm "$PROJECTM_COMMIT" /src/projectm \
  && cmake --build /build/projectm && cmake --install /build/projectm
 
 # Needs the plugin's master: single presets, exact frame rates, sorted preset directories and
-# rendering without an X server aren't in a release yet. This commit is master and a fix for frames that
-# get slower the longer the song. Until it is merged:
-# https://github.com/projectM-visualizer/gst-projectm/pull/48
-ARG GST_PROJECTM_COMMIT=1b740fad783533e2046ebbd237082475888dd62b
+# rendering without an X server aren't in a release yet.
+ARG GST_PROJECTM_COMMIT=905a72a20d7431b3b0a9ece75ecb5adab34d199e
 RUN fetch-commit projectM-visualizer/gst-projectm "$GST_PROJECTM_COMMIT" /src/gst-projectm \
  && cmake -S /src/gst-projectm -B /build/gst-projectm -G Ninja \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/projectm \
