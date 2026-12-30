@@ -129,6 +129,12 @@ const button = (name: string | RegExp, exact = false) => page.getByRole('button'
 const accountMenu = (tab = page) => tab.getByRole('button', { name: 'Account', exact: true });
 const accountId = () =>
   page.evaluate("fetch('/v1/session').then((r) => r.json()).then((it) => it.account?.id)");
+/** The account that the page has. */
+async function visitor() {
+  const account = await h.store.account(String(await accountId()));
+  if (!account) throw new Error('There is no account yet');
+  return account;
+}
 const videos = () => page.locator('.video');
 const shown = (nth: number) => videos().nth(nth).locator('.shown button').allTextContents();
 
@@ -1635,6 +1641,35 @@ it('says what replacing costs, and replaces a preset everywhere it is shown', as
   await button('Replace the unticked ones, 3 credits').waitFor();
   await ticks.nth(4).check();
   expect(await ticked()).toEqual([true, true, true, true, true]);
+});
+
+it('still shows a video, and all others, when one of its presets was taken out', async () => {
+  await make();
+  const [gone] = (await h.service.listRenders(await visitor(), 1))[0]?.presets ?? [];
+  const find = h.catalog.get.bind(h.catalog);
+  h.catalog.get = (id) => (id === gone ? undefined : find(id));
+  await page.reload();
+  const card = videos().first();
+  await card.getByRole('button', { name: 'Removed preset' }).first().waitFor();
+  expect(await card.innerHTML()).not.toMatch(/null|undefined/);
+});
+
+it('says so when a video can not be sent anymore today', async () => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  await make();
+  await page.route(/\/files\/videos\//, (route) => route.fulfill({ status: 503 }));
+  const said = page.getByRole('alert').getByText("can't send this video again today");
+  await page.getByRole('link', { name: 'Download' }).click();
+  await said.waitFor();
+  await page.reload();
+  const video = videos().first().locator('video');
+  await video.waitFor();
+  expect(await said.isVisible()).toBe(false);
+  await video.dispatchEvent('error');
+  await said.waitFor();
+  await expect
+    .poll(() => said.evaluate((it) => it.getBoundingClientRect().top))
+    .toBeGreaterThan(-1);
 });
 
 it('gets new links when the old ones have expired', async () => {

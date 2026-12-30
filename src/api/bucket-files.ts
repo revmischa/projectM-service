@@ -38,6 +38,7 @@ export function bucketFileRoutes(options: BucketFileOptions) {
     const headers = { 'cache-control': 'no-store' };
     // Its size is free, so that must not lead to the file.
     if (c.req.method === 'HEAD') {
+      await c.get('checkDownload')({ key, size: bytes, account });
       const about = { 'content-type': 'video/mp4', 'content-length': String(bytes) };
       return new Response(null, { headers: { ...headers, ...about } });
     }

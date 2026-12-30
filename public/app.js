@@ -266,6 +266,11 @@ async function checkout() {
   location.href = url;
 }
 
+function showProblem({ message }) {
+  show(message);
+  if (!$('account-dialog').open) $('message').scrollIntoView({ block: 'nearest' });
+}
+
 /** Runs a button's action once at a time and shows what went wrong. */
 async function run(button, action) {
   show('');
@@ -273,8 +278,7 @@ async function run(button, action) {
   try {
     await action();
   } catch (error) {
-    show(error.message);
-    if (!$('account-dialog').open) $('message').scrollIntoView({ block: 'nearest' });
+    showProblem(error);
   } finally {
     button.disabled = false;
   }
@@ -678,9 +682,23 @@ function retryButton(render, textContent, choose) {
 /** Links work for an hour, and the page can be open for longer. */
 async function freshUrl(card, render) {
   const now = await call('GET', `/v1/renders/${render.id}`);
-  if (now.videoUrl) return now.videoUrl;
+  if (now.videoUrl) {
+    await checkSending(now.videoUrl);
+    return now.videoUrl;
+  }
   drawVideo(card, now);
   throw new Error('This video has been deleted');
+}
+
+/** A player or a download would only say that it failed, and not that a limit is reached. */
+async function checkSending(url) {
+  const answer = await fetch(url, { method: 'HEAD' }).catch(() => null);
+  if (![429, 503].includes(answer?.status)) return;
+  throw new Error(
+    answer.headers.has('lambda-web-error-type')
+      ? withoutAnswer(answer)
+      : "We can't send this video again today. Try again tomorrow",
+  );
 }
 
 /** Someone can have many videos, and most of them are far down the page. */
@@ -699,6 +717,10 @@ function loadWhenNear(video, cover) {
 }
 
 function finished(card, render) {
+  const presets = render.presets.map((preset) => ({
+    ...preset,
+    name: preset.name ?? 'Removed preset',
+  }));
   const video = el('video', { src: render.videoUrl, controls: true, preload: 'none' });
   loadWhenNear(video, render.frameUrl);
   let renewedAt = 0;
@@ -707,17 +729,14 @@ function finished(card, render) {
     if (Date.now() - renewedAt < 60_000) return;
     renewedAt = Date.now();
     const { currentTime, paused } = video;
-    freshUrl(card, render).then(
-      (url) => {
-        video.src = url;
-        video.currentTime = currentTime;
-        if (!paused) video.play().catch(() => {});
-      },
-      (error) => show(error.message),
-    );
+    freshUrl(card, render).then((url) => {
+      video.src = url;
+      video.currentTime = currentTime;
+      if (!paused) video.play().catch(() => {});
+    }, showProblem);
   };
   follow(video, render.presets);
-  const rows = render.presets.map((preset) => {
+  const rows = presets.map((preset) => {
     const keep = el('input', { type: 'checkbox', checked: true });
     keep.setAttribute('aria-label', `Keep ${preset.name}`);
     priced(keep, costAgain(render));
@@ -728,7 +747,7 @@ function finished(card, render) {
       }
       retry.textContent = label();
     };
-    const jump = el('button', { type: 'button', textContent: preset.name ?? 'Removed preset' });
+    const jump = el('button', { type: 'button', textContent: preset.name });
     jump.onclick = () => {
       video.currentTime = preset.startSeconds;
       video.play();
@@ -804,7 +823,8 @@ const MAX_DESCRIPTION_BYTES = 5000;
 
 function youtubeTexts({ id, uploadId, presets }) {
   const song = songNames[uploadId]?.replace(/\.\w{2,4}$/, '') ?? 'My song';
-  const visuals = [...new Set(presets.map(({ name }) => name))];
+  // Without those that were taken out since.
+  const visuals = [...new Set(presets.map(({ name }) => name).filter((name) => name !== null))];
   let description = forYoutube(
     // With the id, a video can be found again when someone complains about it.
     `Warning: flashing lights.\n\nVisuals made with projectM on ${location.origin} (${id})\n\nPresets:`,

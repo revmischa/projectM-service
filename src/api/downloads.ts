@@ -54,6 +54,8 @@ export type DownloadEnv = RequestEnv & {
     startDownload?: (file: SentFile) => void;
     /** For a video that someone else sends. Counts all of it, and returns until when they may send it. */
     countDownload: (file: SentFile) => Promise<number>;
+    /** Throws if `countDownload` would, and counts nothing. */
+    checkDownload: (file: SentFile) => Promise<void>;
   };
 };
 
@@ -188,10 +190,18 @@ export class Downloads {
 
   /** Counts a whole video for a network, unless it has just done that. Returns until when that is good for. */
   addWhole(network: string, file: SentFile): number {
-    const now = this.#now();
-    const name = `${network} ${file.key}`;
-    const until = this.#going.get(name) ?? 0;
-    if (until - now >= LEAST_LEFT_MS) return until;
+    const goesOnUntil = this.#checkWhole(network, file);
+    if (goesOnUntil !== null) return goesOnUntil;
+    const until = this.#now() + ONE_DOWNLOAD_MS;
+    this.add(file.size, network, file);
+    this.#going.set(`${network} ${file.key}`, until);
+    return until;
+  }
+
+  /** Throws if there is no room for it. Returns until when it was counted already, or null if it wasn't. */
+  #checkWhole(network: string, file: SentFile): number | null {
+    const until = this.#going.get(`${network} ${file.key}`) ?? 0;
+    if (until - this.#now() >= LEAST_LEFT_MS) return until;
     this.check(network, file);
     // It can't be cut off later, when a limit is reached.
     if (this.#isFirstCopy(file)) this.#checkFirst(network, file, file.size);
@@ -201,9 +211,7 @@ export class Downloads {
         'We have no room to send a video this large today. Try again tomorrow',
       );
     }
-    this.add(file.size, network, file);
-    this.#going.set(name, now + ONE_DOWNLOAD_MS);
-    return now + ONE_DOWNLOAD_MS;
+    return null;
   }
 
   /** Counts it together with all other copies of the service, if they share. */
@@ -212,8 +220,19 @@ export class Downloads {
     return this.#addWholeShared(this.#shared, network, file);
   }
 
+  /** Throws if `countWhole` would. */
+  async checkWhole(network: string, file: SentFile): Promise<void> {
+    if (this.#shared) await this.#addWholeShared(this.#shared, network, file, { isCounted: false });
+    else this.#checkWhole(network, file);
+  }
+
   /** The same with what all copies have counted. They take turns, so together they can't go over a limit. */
-  async #addWholeShared(shared: SharedCounts, network: string, file: SentFile): Promise<number> {
+  async #addWholeShared(
+    shared: SharedCounts,
+    network: string,
+    file: SentFile,
+    { isCounted = true } = {},
+  ): Promise<number> {
     const now = this.#now();
     const day = Math.floor(now / DAY_MS);
     const networks = limitsFor(network, 0).map((each) => each.network);
@@ -236,6 +255,7 @@ export class Downloads {
         if (amount !== undefined) mapOf[of].set(name, amount);
       }
       const result = all.addWhole(network, file);
+      if (!isCounted) return { result, changed: [], bytes: 0 };
       const changed = counts.flatMap(({ of, name, until, saved }) => {
         const amount = mapOf[of].get(name);
         return amount === undefined || amount === known.get(saved)
@@ -277,12 +297,14 @@ export class Downloads {
       if (!isWebhook && isLimited()) this.#checkRequest(caller);
       let file: SentFile | undefined;
       c.set('startDownload', (asked) => {
-        // Asking for its size alone is free.
-        if (c.req.method === 'HEAD') return;
-        this.check(caller, asked);
+        const isAsking = c.req.method === 'HEAD';
+        if (!isAsking || asked.account !== undefined) this.check(caller, asked);
+        // That alone is free, and the page finds out this way why a video doesn't play.
+        if (isAsking) return;
         file = asked;
       });
       c.set('countDownload', (asked) => this.countWhole(caller, asked));
+      c.set('checkDownload', (asked) => this.checkWhole(caller, asked));
       await next();
       if (isWebhook && isLimited()) this.#checkRequest(caller);
       this.add(HEADER_BYTES, network());

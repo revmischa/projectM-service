@@ -360,6 +360,9 @@ describe('download limits', () => {
     // 90% of the total is for files, and a video has to fit into what is left of that.
     for (let i = 0; i < 5; i++) await open(link, { headers: { from: `visitor ${i}` } });
     expect(await open(link, { headers: { from: 'one more' } })).toContain('this large today');
+    // The page asks this way why nothing plays, and that counts as nothing.
+    const refused = { method: 'HEAD', headers: { from: 'one more' } };
+    expect((await app.request(link, refused)).status).toBe(429);
     clock += 2 * DAY;
     expect(await open()).toContain('expired');
   });
