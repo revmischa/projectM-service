@@ -1693,6 +1693,8 @@ it('fits fingers on a phone, and says nothing about dropping files', async () =>
 
 it('says so when a video can not be sent anymore today', async () => {
   await page.setViewportSize({ width: 375, height: 700 });
+  // With a cover, the page loads nothing of the video by itself.
+  h.renderer.cover = Buffer.from('ffd8ff00ffd9', 'hex');
   await make();
   await page.route(/\/files\/videos\//, (route) => route.fulfill({ status: 503 }));
   const said = page.getByRole('alert').getByText("can't send this video again today");
@@ -1707,6 +1709,15 @@ it('says so when a video can not be sent anymore today', async () => {
   await expect
     .poll(() => said.evaluate((it) => it.getBoundingClientRect().top))
     .toBeGreaterThan(-1);
+});
+
+it('says so when there were only too many requests in a minute', async () => {
+  await make();
+  await page.route(/\/files\/videos\//, (route) =>
+    route.fulfill({ status: 429, headers: { 'retry-after': '20' } }),
+  );
+  await page.getByRole('link', { name: 'Download' }).click();
+  await page.getByRole('alert').getByText('Too many requests. Wait a minute').waitFor();
 });
 
 it('gets new links when the old ones have expired', async () => {

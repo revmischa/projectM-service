@@ -307,6 +307,9 @@ it('lets one address try to sign in only so often', async () => {
     for (let i = 0; i < SIGN_INS_PER_MINUTE; i++) expect(await sign('sign-in')).toBe(400);
     const paths = ['exchange', 'passkeys', 'passkeys/options', 'sign-in', 'sign-in/options'];
     for (const path of [...paths, 'google']) expect(await sign(path)).toBe(429);
+    // The page can't tell from the status whether this is for a minute or a day.
+    const refused = await call('POST', '/v1/session/sign-in', {});
+    expect(refused.headers.get('retry-after')).toBe('60');
     expect((await call('GET', '/v1/session')).status).toBe(200);
     clock.mockReturnValue(DAY + 60_000);
     h.clock.now += 60_000;
@@ -368,7 +371,9 @@ it('counts sign-ins toward the limit of requests, and keeps them out of the API 
   const options = { service, signIn, clientIp: () => 'x', log: () => {}, requestsPerMinute: 2 };
   app = createApp(options);
   for (const status of [200, 200, 429]) {
-    expect((await call('POST', '/v1/session/sign-in/options')).status).toBe(status);
+    const answer = await call('POST', '/v1/session/sign-in/options');
+    expect(answer.status).toBe(status);
+    expect(answer.headers.has('retry-after')).toBe(status === 429);
   }
   const { paths } = (await call('GET', '/openapi.json')).body;
   expect(Object.keys(paths).filter((path) => path.includes('session'))).toEqual([]);

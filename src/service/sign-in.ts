@@ -9,7 +9,7 @@ import {
   verifyRegistrationResponse,
 } from '@simplewebauthn/server';
 import type { Log } from '../log.ts';
-import { ServiceError } from './errors.ts';
+import { MinuteLimitError, ServiceError } from './errors.ts';
 import { limitsFor } from './network.ts';
 import type { OpenIdProvider, OpenIdRequest } from './openid.ts';
 import { hash, newApiKey, type RenderService } from './service.ts';
@@ -180,7 +180,7 @@ export class SignIn {
     const minute = Math.floor(this.#now() / MINUTE_MS);
     for (const { network, limit } of limitsFor(ip, SIGN_INS_PER_MINUTE)) {
       if ((await this.#store.countRequest(`sign-in ${network}`, minute)) > limit) {
-        throw new ServiceError('rate_limited', 'Too many requests. Wait a minute');
+        throw new MinuteLimitError(this.#now());
       }
     }
   }
