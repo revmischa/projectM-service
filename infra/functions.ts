@@ -26,14 +26,14 @@ const DATA_DIR = '/var/task/data';
 const MAX_ENVIRONMENTS = 2;
 /**
  * What everyone can use up together, see the README. The beta has nothing for sale. A month has room for 30 full days,
- * and a day for watching each of its videos once.
+ * and a day for watching each of its videos once in 720p, or about half of them in 1080p.
  */
 const LIMITS = {
   STARTING_CREDITS: '5',
   MAX_RENDERS_PER_DAY: '50',
   MAX_RENDERS_PER_MONTH: '1500',
   MAX_STORED_GB: '40',
-  MAX_DOWNLOAD_GB_PER_DAY: '20',
+  MAX_DOWNLOAD_GB_PER_DAY: '10',
   MAX_QUALITY: '1080p',
 };
 

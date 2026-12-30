@@ -12,7 +12,7 @@ import { SECRETS, type Secret } from '../../../infra/secrets.ts';
 import type { Service } from '../../../infra/service.ts';
 import { functionNames, type Stage } from '../../../infra/stage.ts';
 import { costOf, LIMITS } from '../../../infra/watcher/decide.ts';
-import { usualVideoBytes } from '../../../src/render/spec.ts';
+import { type Quality, usualVideoBytes } from '../../../src/render/spec.ts';
 import { smallSite } from './cloudfront.ts';
 
 const ACCOUNT = '111122223333';
@@ -446,9 +446,12 @@ it('has limits for a day and a month that fit each other', () => {
   const perDay = Number(env.MAX_RENDERS_PER_DAY);
   // Or the site would close for the rest of a month after some busy days.
   expect(Number(env.MAX_RENDERS_PER_MONTH)).toBeGreaterThanOrEqual(perDay * 30);
-  // Each video can be watched. Videos get 90% of what is sent.
-  const videos = perDay * usualVideoBytes({ quality: env.MAX_QUALITY, fps: 30 });
-  expect(Number(env.MAX_DOWNLOAD_GB_PER_DAY) * 1e9 * 0.9).toBeGreaterThan(videos);
+  // Videos get 90% of what is sent. That is enough to watch each of a full day once if all are free ones. In the best
+  // quality it is only enough for half of them, and the others have to wait for the next day.
+  const sent = Number(env.MAX_DOWNLOAD_GB_PER_DAY) * 1e9 * 0.9;
+  const bytesOf = (quality: Quality) => perDay * usualVideoBytes({ quality, fps: 30 });
+  expect(sent).toBeGreaterThan(bytesOf('720p'));
+  expect(sent).toBeGreaterThan(bytesOf(env.MAX_QUALITY) / 2);
 });
 
 describe('the firewall', () => {
