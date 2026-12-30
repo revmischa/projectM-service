@@ -35,3 +35,15 @@ export class ServiceError extends Error {
     return STATUS[this.code];
   }
 }
+
+const MINUTE_MS = 60_000;
+
+/** For a limit that starts again with each minute. The other ones last a day, and have the same status. */
+export class MinuteLimitError extends ServiceError {
+  readonly retryAfterSeconds: number;
+
+  constructor(now: number) {
+    super('rate_limited', 'Too many requests. Wait a minute');
+    this.retryAfterSeconds = Math.ceil((MINUTE_MS - (now % MINUTE_MS)) / 1000);
+  }
+}

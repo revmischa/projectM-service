@@ -314,7 +314,7 @@ and free credits once more.
 An address can make 6000 requests a minute, whatever they are for. Opening the page takes about 20, and someone who
 looks through presets or moves around in a video may need a thousand. After that, connections are closed without an
 answer until the next minute, which a proxy in front may show as a 502. Up to 600 of them can be calls to the API, not
-counting pictures. More calls get a 429.
+counting pictures. More calls get a 429 with `Retry-After`, which the limits for a day leave out.
 
 - `/v1/back/health` has a limit of its own instead, 120 a minute for each address. That is ten monitors that ask every five
   seconds.

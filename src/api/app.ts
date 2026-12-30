@@ -6,7 +6,7 @@ import { HTTPException } from 'hono/http-exception';
 import { secureHeaders } from 'hono/secure-headers';
 import { addDetails, type Log } from '../log.ts';
 import { CREDIT_PACK, type Payments } from '../payments/payments.ts';
-import { ServiceError } from '../service/errors.ts';
+import { MinuteLimitError, ServiceError } from '../service/errors.ts';
 import type { RenderService } from '../service/service.ts';
 import type { SignIn } from '../service/sign-in.ts';
 import type { Account } from '../service/store.ts';
@@ -282,6 +282,9 @@ export function createApp(options: AppOptions) {
     if (error instanceof HangUp) return hangUp(c);
     if (error instanceof ServiceError) {
       const { code, message, details, status } = error;
+      if (error instanceof MinuteLimitError) {
+        c.header('retry-after', String(error.retryAfterSeconds));
+      }
       return c.json({ error: { code, message, ...(details ? { details } : {}) } }, status);
     }
     if (error instanceof HTTPException) {
