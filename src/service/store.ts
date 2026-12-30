@@ -1028,6 +1028,13 @@ export class Store {
     );
   }
 
+  /** Whether a song of this account took too long to decode since then. */
+  async hasSlowSong(accountId: string, since: number): Promise<boolean> {
+    const isSlow = "status = 'failed' AND error::jsonb ->> 'code' = 'slow_audio'";
+    const isTheirs = 'account_id = ? AND finished_at > ?';
+    return (await this.#count(`renders WHERE ${isTheirs} AND ${isSlow}`, accountId, since)) > 0;
+  }
+
   /** Renders that failed because we had no room for the video. */
   async rendersWithoutRoom(accountId: string, since: number): Promise<number> {
     return this.#count(

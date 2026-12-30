@@ -617,7 +617,7 @@ function drawVideo(card, render) {
   );
   if (render.status === 'failed') {
     const label = `Try other visuals${price(render.credits)}`;
-    const badFile = ['bad_audio', 'audio_too_long'].includes(render.error.code);
+    const badFile = ['bad_audio', 'slow_audio', 'audio_too_long'].includes(render.error.code);
     card.append(badFile ? otherFileButton() : retryButton(render, label, () => ({})));
   }
   if (render.videoUrl) drawKeep();

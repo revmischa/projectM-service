@@ -277,6 +277,7 @@ const is = (field: string, value: string) => `($.${field} = "${value}")`;
 export const RENDER_TROUBLE = `{ ${[
   is('message', TROUBLES.crashed),
   is('message', TROUBLES.workerGone),
+  is('message', TROUBLES.slowSong),
   `(${is('message', TROUBLES.gaveUp)} && (${[...OURS].map((code) => is('code', code)).join(' || ')}))`,
 ].join(' || ')} }`;
 
@@ -364,7 +365,7 @@ const createAlarms = (
     yield* AWS.CloudWatch.Alarm('RendersFail', {
       ...common,
       AlarmDescription:
-        'Three times in an hour, a render crashed or failed through no fault of the song.',
+        'Three times in an hour, a render went wrong, probably through no fault of the song.',
       Namespace: trouble.metricNamespace,
       MetricName: trouble.metricName,
       Statistic: 'Sum',

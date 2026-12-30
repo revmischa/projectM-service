@@ -126,7 +126,7 @@ describe('renderVideo', () => {
     await expect(renderVideo(sandbox, input)).rejects.toThrow('Docker is gone');
   });
 
-  it('blames the song if it takes too long to decode, and nothing else', async () => {
+  it('tells a song that takes too long to decode from a render that does', async () => {
     const slow = () => {
       throw new SandboxTimeoutError('slow');
     };
@@ -134,7 +134,7 @@ describe('renderVideo', () => {
     await expect(renderVideo(sandbox, input)).rejects.toMatchObject({ code: 'timeout' });
     sandbox.normalize = slow;
     const error = await renderVideo(sandbox, input).catch((it: RenderError) => it);
-    expect(error).toMatchObject({ code: 'bad_audio' });
+    expect(error).toMatchObject({ code: 'slow_audio' });
     expect(OURS.has((error as RenderError).code)).toBe(false);
   });
 
@@ -193,7 +193,7 @@ describe('renderVideo', () => {
         sandbox.render = slow;
       },
     ],
-    ['bad_audio', () => (sandbox.normalize = slow)],
+    ['slow_audio', () => (sandbox.normalize = slow)],
     ['timeout', () => (sandbox.probeVideo = slow)],
   ])('fails with %s and leaves nothing behind', async (code, arrange) => {
     arrange();

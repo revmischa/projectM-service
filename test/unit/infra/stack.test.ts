@@ -587,6 +587,7 @@ it('counts the renders that go wrong through no fault of the song, in the log of
   expect(Output.isOutput(logGroupName)).toBe(true);
   expect(filterPattern).toBe(
     '{ ($.message = "the renderer crashed, trying again") || ($.message = "worker gone during a render") || ' +
+      '($.message = "a song took too long to decode") || ' +
       '(($.message = "render gave up") && (($.code = "internal") || ($.code = "render_failed") || ($.code = "timeout"))) }',
   );
   const [{ metricName, metricNamespace, defaultValue }] = metricTransformations;

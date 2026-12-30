@@ -1,12 +1,13 @@
 import { readdir, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toOffer } from '../../../src/api/schemas.ts';
 import { RenderError } from '../../../src/render/render.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
-import { LocalQueue } from '../../../src/service/queue.ts';
+import { FAILURES, LocalQueue } from '../../../src/service/queue.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
 import { UPLOADS_PER_DAY } from '../../../src/service/tiers.ts';
+import { TROUBLES } from '../../../src/service/troubles.ts';
 import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
 import { DAY, FREE_SPEC, harness, id, inOrder, PAID_SPEC } from './harness.ts';
 
@@ -429,6 +430,28 @@ describe('createRender', () => {
     await h.worker.runOnce();
     expect((await h.service.getRender(h.account, id)).status).toBe('done');
     await expect(h.upload()).rejects.toThrow('our limit for today');
+  });
+
+  it('notes a song that takes too long to decode once an hour for each account', async () => {
+    await h.close();
+    const slow = vi.fn();
+    h = await harness({ log: (message) => message === TROUBLES.slowSong && slow() });
+    h.renderer.beforeDecoding = () => {
+      throw new RenderError('slow_audio', 'Decoding took too long');
+    };
+    for (let i = 0; i < 2; i++) {
+      const { error } = await finished();
+      expect(error).toEqual({ code: 'slow_audio', message: FAILURES.slow_audio });
+    }
+    expect(slow).toHaveBeenCalledTimes(1);
+    const { account } = await h.service.createAccount('192.0.2.7');
+    const request = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
+    await h.service.createRender({ ...h.caller, account }, request);
+    await h.worker.runOnce();
+    expect(slow).toHaveBeenCalledTimes(2);
+    h.clock.now += 60 * 60 * 1000 + 1;
+    await finished();
+    expect(slow).toHaveBeenCalledTimes(3);
   });
 
   it('limits failed videos per account and address, unless it was our fault', async () => {

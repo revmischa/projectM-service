@@ -342,14 +342,17 @@ it. So the three together stay below $3 a day. Visitors reach their limit first,
 
 ### Alarms
 
-| Alarm            | When                                                                                 |
-| ---------------- | ------------------------------------------------------------------------------------ |
-| `WatcherFails`   | It failed in two of three runs. Until it works, nothing limits the cost              |
-| `WatcherStopped` | It hasn't run for 15 minutes                                                         |
-| `NoWorker`       | No worker has listened to the queue for 15 minutes. On `dev`, that is so without one |
-| `WorkWaits`      | A message is 15 minutes old. A worker listens, but doesn't take it                   |
+| Alarm            | When                                                                                                                                            |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `WatcherFails`   | It failed in two of three runs. Until it works, nothing limits the cost                                                                         |
+| `WatcherStopped` | It hasn't run for 15 minutes                                                                                                                    |
+| `NoWorker`       | No worker has listened to the queue for 15 minutes. On `dev`, that is so without one                                                            |
+| `WorkWaits`      | A message is 15 minutes old. A worker listens, but doesn't take it                                                                              |
 | `RendersFail`    | Three times in an hour, a render crashed or failed through no fault of the song      |
-| `MailFails`      | The function that passes on mail failed. The mail is still in its bucket             |
+| `MailFails`      | The function that passes on mail failed. The mail is still in its bucket                                                                        |
+
+For `RendersFail`, songs that take too long to decode count too, but only once an hour for each account: one such song is a bad file, and
+several from different people are not.
 
 Each sends an email when it starts and when it is over, except `MailFails`, which only shows in CloudWatch. Ten alarms are free in an
 account. Both stages with the API have eleven, which is $0.10 a month.
