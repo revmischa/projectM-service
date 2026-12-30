@@ -124,8 +124,11 @@ async function prepareAudio(sandbox: Sandbox, input: RenderInput, work: string) 
   const decoded = await sandbox
     .run({ argv, mounts, timeoutMs: PREPARE_TIMEOUT_MS })
     .catch((error: unknown) => {
-      if (!(error instanceof SandboxLimitError)) throw error;
-      throw new RenderError('bad_audio', 'Decoding wrote too much', { cause: error });
+      // Even a long song takes seconds. If the machine is too slow, rendering times out as well.
+      const isSlow = error instanceof SandboxTimeoutError;
+      if (!isSlow && !(error instanceof SandboxLimitError)) throw error;
+      const message = isSlow ? 'Decoding took too long' : 'Decoding wrote too much';
+      throw new RenderError('bad_audio', message, { cause: error });
     });
   if (decoded.exitCode !== 0) {
     throw new RenderError('bad_audio', 'Could not decode any audio', { cause: decoded.stderr });
