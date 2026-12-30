@@ -570,11 +570,13 @@ export class RenderService {
           'This account has a sign-in, so only its owner can delete it, on the website';
         throw new ServiceError('website_only', message);
       }
-      const renders = await this.#store.unfinishedRenders(account.id);
-      if (renders.some(({ status }) => status === 'rendering')) {
-        throw new ServiceError('conflict', 'A video is being rendered. Try again when it is done');
+      for (const render of await this.#store.unfinishedRenders(account.id)) {
+        if (await this.#store.isBeingRendered(render, this.#now())) {
+          const message = 'A video is being rendered. Try again when it is done';
+          throw new ServiceError('conflict', message);
+        }
+        await this.#store.cancelRender(render, this.#now());
       }
-      for (const render of renders) await this.#store.cancelRender(render, this.#now());
       return this.#store.closeAccount(account.id, this.#now());
     });
     for (const id of uploads) await this.#storage.delete(uploadKey(id));
@@ -591,7 +593,7 @@ export class RenderService {
   async deleteVideo(account: Account, id: string, reason?: string): Promise<void> {
     const { isCanceled, video } = await this.#store.transaction(async () => {
       const render = await this.getRender(account, id);
-      if (render.status === 'rendering') {
+      if (await this.#store.isBeingRendered(render, this.#now())) {
         throw new ServiceError('conflict', 'It is being rendered. Try again when it is done');
       }
       const isCanceled = await this.#store.cancelRender(render, this.#now(), reason);

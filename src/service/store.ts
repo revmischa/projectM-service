@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { PaymentEvent, Purchase } from '../payments/payments.ts';
 import type { RenderSpec } from '../render/spec.ts';
 import type { Database, Queries, Row, Value } from './database.ts';
+import { ServiceError } from './errors.ts';
 import type { PresetSelection } from './selection.ts';
 
 export interface Account {
@@ -185,6 +186,10 @@ export class Store {
   async #query(sql: string, values: Value[]) {
     const transaction = this.#transaction.getStore();
     if (transaction?.isOver) throw new Error('This was not awaited in its transaction');
+    // Postgres can't store it, so nothing of ours has it.
+    if (values.some((value) => typeof value === 'string' && value.includes('\0'))) {
+      throw new ServiceError('invalid_request', 'Text can not have a null character in it');
+    }
     // Postgres numbers its values.
     let n = 0;
     const numbered = sql.replace(/\?/g, () => `$${++n}`);
@@ -973,6 +978,17 @@ export class Store {
     return (await this.#all(sql, accountId)).map(toRender);
   }
 
+  /** Not if its worker is gone. Nobody may ever go on with it then. */
+  async isBeingRendered({ id }: Render, now: number): Promise<boolean> {
+    return (
+      (await this.#count(
+        "renders WHERE id = ? AND status = 'rendering' AND lease_until >= ?",
+        id,
+        now,
+      )) > 0
+    );
+  }
+
   async activeRenders(accountId: string): Promise<number> {
     return this.#count(
       "renders WHERE account_id = ? AND status IN ('queued', 'rendering')",
@@ -1291,13 +1307,13 @@ export class Store {
     });
   }
 
-  /** Returns false if it isn't waiting anymore. */
+  /** Returns false if it is over, or a worker has it. One that was lost by its worker still waits. */
   async cancelRender(render: Render, now: number, message = 'You canceled this'): Promise<boolean> {
     return this.transaction(async () => {
       const canceled = await this.#run(
         `UPDATE renders SET status = 'failed', error = ?, finished_at = ?
-         WHERE id = ? AND status = 'queued'`,
-        ...[JSON.stringify({ code: 'canceled', message }), now, render.id],
+         WHERE id = ? AND (status = 'queued' OR (status = 'rendering' AND lease_until < ?))`,
+        ...[JSON.stringify({ code: 'canceled', message }), now, render.id, now],
       );
       if (canceled === 0) return false;
       await this.#refundRender(render.id, now);

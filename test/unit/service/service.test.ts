@@ -509,6 +509,30 @@ describe('deleting', () => {
     expect(await credits()).toBe(2);
   });
 
+  it('lets go of a video whose worker is gone', async () => {
+    const start = async () => {
+      const uploadId = await h.upload();
+      const request = { uploadId, spec: PAID_SPEC, selection: random };
+      const { id } = await h.service.createRender(h.caller, request);
+      await h.store.claimRender('gone', h.clock.now + 60_000, { now: h.clock.now });
+      return id;
+    };
+    const first = await start();
+    await expect(h.service.deleteVideo(h.account, first)).rejects.toThrow(code('conflict'));
+    h.clock.now += 60_001;
+    await h.service.deleteVideo(h.account, first);
+    expect((await h.service.getRender(h.account, first)).error?.code).toBe('canceled');
+    expect(await credits()).toBe(5);
+    // It comes back after all, and has nothing to say anymore.
+    expect(await h.store.renewLease(first, 'gone', h.clock.now + 60_000)).toBe(false);
+
+    const second = await start();
+    await expect(h.service.deleteAccount(h.account)).rejects.toThrow(code('conflict'));
+    h.clock.now += 60_001;
+    await h.service.takeDown(second, { closeAccount: true });
+    expect(await h.store.isClosed(h.account.id)).toBe(true);
+  });
+
   it('deletes an upload unless a video still needs it', async () => {
     const waiting = await request();
     const { id } = await h.service.createRender(h.caller, waiting);
