@@ -522,7 +522,9 @@ it('counts the renders that go wrong through no fault of the song, in the log of
     '{ ($.message = "the renderer crashed, trying again") || ($.message = "worker gone during a render") || ' +
       '(($.message = "render gave up") && (($.code = "internal") || ($.code = "render_failed") || ($.code = "timeout"))) }',
   );
-  const [{ metricName, metricNamespace }] = metricTransformations;
+  const [{ metricName, metricNamespace, defaultValue }] = metricTransformations;
+  // Or the alarm would not end.
+  expect(defaultValue).toBe(0);
   expect(propsOf(dev, 'RendersFail')).toMatchObject({
     ...{ Namespace: metricNamespace, MetricName: metricName, Statistic: 'Sum' },
     ...{ Period: 3600, Threshold: 3 },
