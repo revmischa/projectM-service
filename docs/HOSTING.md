@@ -150,9 +150,10 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
 - **After `pnpm site destroy dev`** nothing of `dev` costs anything, and its database, videos and secrets are gone. What only `dev` showed goes with the next
   deploy of `prod`.
 
-The plan has 100 GB and a million requests a month. AWS sends an email at 50, 80 and 100 GB. More never costs anything.
+The plan has 100 GB and a million requests a month. AWS sends an email at 50, 80 and 100 GB. More costs nothing extra.
 A first peak of up to three times as much changes nothing that month. Lasting excess is judged over two to three months, and
-can make delivery slower.
+can make delivery slower, and AWS then recommends a larger plan. Our own limit of 20 GB a day is for a busy day: used up every day,
+it would come to about 600 GB a month.
 
 ## Spending
 
@@ -317,7 +318,8 @@ used since midnight in UTC, and multiplies that with [Lambda's prices](https://a
 `trackmelt-<stage>-back`. If it can't find one of them, it has nothing to limit, so that sets off the alarm.
 
 It adds what the database has cost, at [$8 for a million DPUs](https://aws.amazon.com/rds/aurora/dsql/pricing/), to both, since AWS doesn't say which of them used
-it. So the three together stay below $3 a day. Visitors reach their limit first, and what they do can't turn off the videos.
+it. So the three together stay below $3 a day. Visitors reach their limit first. By then,
+their use of the database can have taken up to about half of the $2 for videos and payments.
 
 | When                                | Visitors, $1 a day                                 | Videos and payments, $2 a day |
 | ----------------------------------- | -------------------------------------------------- | ----------------------------- |
