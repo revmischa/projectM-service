@@ -713,6 +713,25 @@ dialog p {
   margin: 0.3rem 0 0;
 }
 
+/* Large enough for a finger. */
+@media (pointer: coarse) {
+  .shown li {
+    grid-template-columns: 1.5rem 3rem 1fr;
+    align-items: center;
+    min-height: 2.25rem;
+  }
+
+  .shown input {
+    width: 1.5rem;
+    height: 1.5rem;
+    margin: 0;
+  }
+
+  .video .actions > a:not(.button) {
+    padding: 0.6rem 0.5rem;
+  }
+}
+
 /* Keeps its place, or the row would shift. */
 .shown input[hidden] {
   display: block;

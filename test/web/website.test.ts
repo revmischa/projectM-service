@@ -484,7 +484,9 @@ it('writes the page in the code of the preset that is playing', async () => {
   await expect.poll(() => code.textContent()).toMatch(/^zoom = 1\.01 \+ bass; shader_body/);
   expect(await code.textContent()).not.toMatch(/fDecay|warp_1/);
 
-  await button('Delete').click();
+  await button('Delete', true).click();
+  expect(await videos().count()).toBe(1);
+  await button('Really delete it?').click();
   await expect.poll(() => name.textContent()).not.toBe('p7');
 });
 
@@ -1652,6 +1654,41 @@ it('still shows a video, and all others, when one of its presets was taken out',
   const card = videos().first();
   await card.getByRole('button', { name: 'Removed preset' }).first().waitFor();
   expect(await card.innerHTML()).not.toMatch(/null|undefined/);
+});
+
+it('hides one that failed once its song is gone', async () => {
+  h.renderer.before = () => {
+    throw new RenderError('render_failed', 'broken');
+  };
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  const failed = page.getByText('Rendering failed');
+  await failed.waitFor();
+  await page.reload();
+  await failed.waitFor();
+  await page.addInitScript('const later = Date.now() + 3 * 86_400_000; Date.now = () => later');
+  await page.reload();
+  await page.getByText('videos left today').waitFor();
+  await page.waitForLoadState('networkidle');
+  expect(await videos().count()).toBe(0);
+});
+
+it('fits fingers on a phone, and says nothing about dropping files', async () => {
+  const context = await browser.newContext({
+    viewport: { width: 375, height: 700 },
+    ...{ isMobile: true, hasTouch: true },
+  });
+  page = await context.newPage();
+  await page.goto(url);
+  await page.getByText('Choose a song', { exact: true }).waitFor();
+  await make();
+  for (const control of [
+    videos().first().locator('.shown input').first(),
+    page.getByRole('link', { name: 'Download' }),
+  ]) {
+    expect((await control.boundingBox())?.height).toBeGreaterThanOrEqual(24);
+  }
+  expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(375);
 });
 
 it('says so when a video can not be sent anymore today', async () => {

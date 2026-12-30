@@ -785,12 +785,18 @@ function finished(card, render) {
     });
 
   const remove = el('button', { type: 'button', className: 'quiet', textContent: 'Delete' });
-  remove.onclick = () =>
+  remove.onclick = () => {
+    // There is no way back, and on a phone it is next to other buttons.
+    if (remove.textContent === 'Delete') {
+      remove.textContent = 'Really delete it?';
+      return;
+    }
     run(remove, async () => {
       await call('DELETE', `/v1/renders/${render.id}`);
       card.remove();
       $('made').hidden = $('videos').children.length === 0;
     });
+  };
   // Browsers ignore `download` when a link leads to another host, so the link says it too.
   const toSave = (url) => `${url}&save`;
   const download = el('a', {
@@ -1312,6 +1318,12 @@ $('move-earlier').onclick = () =>
 
 // Page
 
+/** Nothing can be dropped with a finger. */
+const NO_FILE = matchMedia('(pointer: coarse)').matches
+  ? 'Choose a song'
+  : 'Choose a song, or drop it here';
+$('file-name').textContent = NO_FILE;
+
 function showFile() {
   const [file] = $('file').files;
   show('');
@@ -1321,7 +1333,7 @@ function showFile() {
     $('file').value = '';
     show(error.message);
   }
-  $('file-name').textContent = $('file').files[0]?.name ?? 'Choose a song, or drop it here';
+  $('file-name').textContent = $('file').files[0]?.name ?? NO_FILE;
 }
 
 async function showCategories() {
@@ -1403,6 +1415,13 @@ async function welcomeBack() {
   }
 }
 
+/** As long as we keep songs. After that, one that failed can't be tried again. */
+const KEEP_FAILED_MS = 3 * 24 * 60 * 60 * 1000;
+const isWorthShowing = ({ status, videoUrl, createdAt }) =>
+  status === 'failed'
+    ? Date.now() - Date.parse(createdAt) < KEEP_FAILED_MS
+    : status !== 'done' || videoUrl !== null;
+
 let begins = 0;
 /** Shows what belongs to the current account, or what a new one would get. */
 async function begin() {
@@ -1419,9 +1438,7 @@ async function begin() {
   if (!session.account) return;
   const { renders } = await call('GET', '/v1/renders');
   if (turn !== begins) return;
-  for (const render of renders) {
-    if (render.status !== 'done' || render.videoUrl) addVideo(render, false);
-  }
+  for (const render of renders) if (isWorthShowing(render)) addVideo(render, false);
 }
 
 $('file').onchange = showFile;
