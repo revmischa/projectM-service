@@ -29,9 +29,13 @@ export const countOnly = (name: string) => ({
 type Rule = NonNullable<WebACLProps['rules']>[number];
 type Statement = NonNullable<Rule['Statement']>;
 
+/**
+ * CloudFront tidies up a path to choose where it goes, and sends it on as it came. The firewall sees it as it came
+ * too, so what belongs to a rule may be anywhere in it.
+ */
 const path = (
   text: string,
-  how: 'STARTS_WITH' | 'EXACTLY',
+  how: 'CONTAINS' | 'STARTS_WITH' = 'CONTAINS',
   change: 'URL_DECODE' | 'NONE' = 'URL_DECODE',
 ): Statement => ({
   ByteMatchStatement: {
@@ -65,13 +69,13 @@ export const firewallRules: Rule[] = [
   limitPerAddress('requests-per-address', 0, LIMITS.service, {
     AndStatement: {
       Statements: [
-        { OrStatement: { Statements: [path('/v1/', 'STARTS_WITH'), path('/mcp', 'EXACTLY')] } },
-        // Only as CloudFront sees it too, or `/v1/%62ack/` would get past this and still reach the API.
+        { OrStatement: { Statements: [path('/v1/'), path('/mcp')] } },
+        // Only what the next rule surely counts.
         { NotStatement: { Statement: path('/v1/back/', 'STARTS_WITH', 'NONE') } },
       ],
     },
   }),
   // On its own, so that visitors next to the worker don't use up what it needs.
-  limitPerAddress('back-per-address', 1, LIMITS.back, path('/v1/back/', 'STARTS_WITH')),
-  limitPerAddress('videos-per-address', 2, LIMITS.videos, path('/videos/', 'STARTS_WITH')),
+  limitPerAddress('back-per-address', 1, LIMITS.back, path('/v1/back/')),
+  limitPerAddress('videos-per-address', 2, LIMITS.videos, path('/videos/')),
 ];

@@ -464,7 +464,7 @@ describe('the firewall', () => {
     const text = Buffer.from(SearchString as Uint8Array).toString();
     const isDecoded = TextTransformations?.[0]?.Type === 'URL_DECODE';
     const path = isDecoded ? decodeURIComponent(address) : address;
-    return PositionalConstraint === 'EXACTLY' ? path === text : path.startsWith(text);
+    return PositionalConstraint === 'CONTAINS' ? path.includes(text) : path.startsWith(text);
   };
   /** How many requests to this path one address gets in five minutes. */
   const limitOf = (address: string) => {
@@ -488,8 +488,13 @@ describe('the firewall', () => {
       '/videos/a.mp4',
     ];
     for (const path of paths) expect(limitOf(path), path).toBeLessThan(Number.POSITIVE_INFINITY);
-    // However it is written.
-    for (const path of ['/v1/%62ack/health', '/%76ideos/a.mp4', '/%761/offer']) {
+    // However it is written. CloudFront tidies up a path to choose who gets it, and sends it on as it came.
+    for (const path of [
+      ...['/v1/%62ack/health', '/%76ideos/a.mp4', '/%761/offer'],
+      ...['/x/../v1/offer', '/./v1/offer', '/x/../v1/back/health', '/x/../mcp', '/./videos/a.mp4'],
+      ...['//v1/offer', '//v1/back/health', '//videos/a.mp4', '/x/%2e%2e/v1/offer'],
+      ...['/v1/back/../offer', '/v1/x/../back/health', '/v1//back/health'],
+    ]) {
       expect(limitOf(path), path).toBeLessThan(Number.POSITIVE_INFINITY);
     }
     expect(limitOf('/')).toBe(Number.POSITIVE_INFINITY);
