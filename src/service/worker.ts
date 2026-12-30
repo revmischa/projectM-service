@@ -29,6 +29,7 @@ import {
 } from './queue.ts';
 import { replacePresets, resolveSelection } from './selection.ts';
 import { tierFor } from './tiers.ts';
+import { OURS, TROUBLES } from './troubles.ts';
 
 /** How often a video is tried in all, if it came out black or frozen, or once if the renderer crashed. */
 const TRIES = 3;
@@ -450,7 +451,7 @@ export class Worker {
         if (keeps && !hasCrashed) {
           hasCrashed = true;
           // Also if it works then, or nobody would see that it happens more and more.
-          log('the renderer crashed, trying again', { level: 'error', id, ...describe(error) });
+          log(TROUBLES.crashed, { level: 'error', id, ...describe(error) });
           continue;
         }
         // Someone who asked for exact presets gets those or nothing.
@@ -482,9 +483,6 @@ function toFrame(bytes: Buffer): string | undefined {
   const isJpeg = bytes.subarray(0, 3).toString('hex') === 'ffd8ff';
   return isJpeg && bytes.length <= MAX_FRAME_BYTES ? bytes.toString('base64') : undefined;
 }
-
-/** What a song or preset can't be blamed for. */
-const OURS = new Set<FailureCode>(['internal', 'render_failed', 'timeout']);
 
 function describe(error: unknown): Record<string, unknown> {
   return { error: String(error), cause: String((error as Error).cause ?? '') };

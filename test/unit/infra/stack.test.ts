@@ -95,8 +95,8 @@ describe('prod', () => {
     const site = ['Files', 'Budget', 'FilesAccess', 'Request', 'Response', 'Site'];
     const domain = ['Firewall', 'Certificate', 'SiteA', 'SiteAAAA', 'WwwA', 'WwwAAAA'];
     const mail = [
-      ...['Mail', 'MailCalls', 'MailDomain', 'MailForwarder', 'MailKey0', 'MailKey1', 'MailKey2'],
-      ...['MailRule', 'MailRules', 'MailRulesInUse', 'MailServer'],
+      ...['Mail', 'MailCalls', 'MailDomain', 'MailFails', 'MailForwarder', 'MailKey0', 'MailKey1'],
+      ...['MailKey2', 'MailRule', 'MailRules', 'MailRulesInUse', 'MailServer'],
     ];
     expect(Object.keys(prod.resources).sort()).toEqual([...site, ...domain, ...mail].sort());
     const { origins, orderedCacheBehaviors } = propsOf(prod, 'Site');
@@ -159,6 +159,13 @@ describe('mail to the contact address', () => {
     ]);
   });
 
+  it('shows in an alarm when it fails once, also without the API', () => {
+    expect(propsOf(prod, 'MailFails')).toMatchObject({
+      ...{ Namespace: 'AWS/Lambda', MetricName: 'Errors', Statistic: 'Sum', Threshold: 1 },
+      ...{ EvaluationPeriods: 1, TreatMissingData: 'notBreaching' },
+    });
+  });
+
   it('takes along each package of AWS that the function uses', () => {
     const code = readFileSync('infra/mail/main.ts', 'utf8');
     const used = [...code.matchAll(/from '(@aws-sdk\/[\w-]+)'/g)].map(([, name]) => name);
@@ -185,7 +192,7 @@ describe('dev', () => {
       ...Array(4).fill('CloudFront.OriginAccessControl'),
       ...['CloudFront.PublicKey', 'IAM.Role', 'Lambda.Function'],
       ...['Lambda.WebFunctionPermission', 'Lambda.WebFunctionPermission'],
-      ...['SNS.Subscription', 'Scheduler.Schedule'],
+      ...['Logs.MetricFilter', 'SNS.Subscription', 'Scheduler.Schedule'],
     ]);
   });
 
@@ -495,7 +502,7 @@ describe('the watcher', () => {
 
 it('sends an email for each alarm, and when it is over', () => {
   const alarms = Object.values(dev.resources).filter(({ Type }) => Type.endsWith('.Alarm'));
-  expect(alarms).toHaveLength(4);
+  expect(alarms).toHaveLength(5);
   for (const { Props } of alarms) {
     expect([Props.AlarmActions.length, Props.OKActions.length]).toEqual([1, 1]);
   }
@@ -505,4 +512,19 @@ it('sends an email for each alarm, and when it is over', () => {
     'Invocations',
     'NumberOfEmptyReceives',
   ]);
+});
+
+it('counts the renders that go wrong through no fault of the song, in the log of the back', () => {
+  const { logGroupName, filterPattern, metricTransformations } = propsOf(dev, 'RenderTrouble');
+  // The name comes from the function, so that the filter waits for its log.
+  expect(Output.isOutput(logGroupName)).toBe(true);
+  expect(filterPattern).toBe(
+    '{ ($.message = "the renderer crashed, trying again") || ($.message = "worker gone during a render") || ' +
+      '(($.message = "render gave up") && (($.code = "internal") || ($.code = "render_failed") || ($.code = "timeout"))) }',
+  );
+  const [{ metricName, metricNamespace }] = metricTransformations;
+  expect(propsOf(dev, 'RendersFail')).toMatchObject({
+    ...{ Namespace: metricNamespace, MetricName: metricName, Statistic: 'Sum' },
+    ...{ Period: 3600, Threshold: 3 },
+  });
 });

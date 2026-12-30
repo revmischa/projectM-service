@@ -3,6 +3,7 @@ import * as Output from 'alchemy/Output';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import { KEEP_UPLOAD_MS, PAID } from '../src/service/tiers.ts';
+import { OURS, TROUBLES } from '../src/service/troubles.ts';
 import { secretName, watcherStateName } from './secrets.ts';
 import type { Settings } from './settings.ts';
 import {
@@ -264,14 +265,28 @@ const createWatcher = (
     return watcher;
   });
 
-/** Ten alarms are free in an account, and each stage has four. */
+const is = (field: string, value: string) => `($.${field} = "${value}")`;
+/** A render that goes wrong through no fault of the song. The worker's log ends up in the back's, so all are there. */
+export const RENDER_TROUBLE = `{ ${[
+  is('message', TROUBLES.crashed),
+  is('message', TROUBLES.workerGone),
+  `(${is('message', TROUBLES.gaveUp)} && (${[...OURS].map((code) => is('code', code)).join(' || ')}))`,
+].join(' || ')} }`;
+
+/** Ten alarms are free in an account. Each stage has five, and the mail has one. */
 const createAlarms = (
   { stage }: Place,
   {
     topic,
     queue,
     watcher,
-  }: { topic: AWS.SNS.Topic; queue: AWS.SQS.Queue; watcher: AWS.Lambda.Function },
+    back,
+  }: {
+    topic: AWS.SNS.Topic;
+    queue: AWS.SQS.Queue;
+    watcher: AWS.Lambda.Function;
+    back: AWS.Lambda.WebFunction;
+  },
 ) =>
   Effect.gen(function* () {
     const common = {
@@ -331,6 +346,26 @@ const createAlarms = (
       ComparisonOperator: 'GreaterThanOrEqualToThreshold',
       TreatMissingData: 'notBreaching',
     });
+    const trouble = { metricName: 'RenderTrouble', metricNamespace: `${APP}/${stage}` };
+    yield* AWS.Logs.MetricFilter('RenderTrouble', {
+      logGroupName: Output.map(back.functionName, (name) => `/aws/lambda/web/${name}`),
+      filterPattern: RENDER_TROUBLE,
+      metricTransformations: [{ ...trouble, metricValue: '1' }],
+    });
+    // One can be bad luck, and the second try mostly works.
+    yield* AWS.CloudWatch.Alarm('RendersFail', {
+      ...common,
+      AlarmDescription:
+        'Three times in an hour, a render crashed or failed through no fault of the song.',
+      Namespace: trouble.metricNamespace,
+      MetricName: trouble.metricName,
+      Statistic: 'Sum',
+      Period: 60 * 60,
+      EvaluationPeriods: 1,
+      Threshold: 3,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      TreatMissingData: 'notBreaching',
+    });
   });
 
 /** What the two functions need to know before there is a site in front of them. */
@@ -371,5 +406,5 @@ export const createApi = (
       endpoint: settings.SITE_ALERT_EMAIL,
     });
     const watcher = yield* createWatcher(place, { topic, site, isOpen });
-    yield* createAlarms(place, { topic, queue, watcher });
+    yield* createAlarms(place, { topic, queue, watcher, back });
   });

@@ -9,6 +9,7 @@ import { RenderBudget } from './budget.ts';
 import type { Progress } from './progress.ts';
 import { lockOf, type Render, type RenderFailure, type Store } from './store.ts';
 import { tierFor } from './tiers.ts';
+import { TROUBLES } from './troubles.ts';
 
 /** How often a render is started when the process dies halfway, or Docker fails. */
 export const MAX_ATTEMPTS = 2;
@@ -169,8 +170,7 @@ export class LocalQueue implements Queue {
   async claim(owner: string, { alone = false } = {}) {
     const now = this.#now();
     const abandoned = await this.#store.releaseAbandoned(now, MAX_ATTEMPTS, internalError);
-    for (const { id } of abandoned)
-      this.#log('worker gone during a render', { level: 'error', id });
+    for (const { id } of abandoned) this.#log(TROUBLES.workerGone, { level: 'error', id });
     if (abandoned.length > 0) return { tookOver: true };
     // An idle worker asks all the time, and the rest is more work.
     if ((await this.#store.queuedRenders()) === 0) return {};
@@ -277,7 +277,7 @@ export class LocalQueue implements Queue {
     const failure = { code, message: FAILURES[code] + until };
     const isDone = await this.#store.failRender(render, owner, failure, now);
     const { accountId, credits, attempts } = render;
-    if (isDone) this.#log('render gave up', { id, accountId, credits, attempts, code });
+    if (isDone) this.#log(TROUBLES.gaveUp, { id, accountId, credits, attempts, code });
     return isDone;
   }
 

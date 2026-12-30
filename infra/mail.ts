@@ -99,6 +99,21 @@ export const createMail = (stage: Stage, domain: string, settings: Settings) =>
         },
       ],
     });
+    // It has nobody to tell without the API, which has the address for alerts, so it only shows in CloudWatch.
+    yield* AWS.CloudWatch.Alarm('MailFails', {
+      AlarmDescription:
+        'A mail to the contact address was not passed on. It is still in the bucket.',
+      Namespace: 'AWS/Lambda',
+      MetricName: 'Errors',
+      Dimensions: [{ Name: 'FunctionName', Value: forwarder.functionName }],
+      Statistic: 'Sum',
+      Period: 5 * 60,
+      EvaluationPeriods: 1,
+      Threshold: 1,
+      ComparisonOperator: 'GreaterThanOrEqualToThreshold',
+      TreatMissingData: 'notBreaching',
+      tags,
+    });
     const permission = yield* AWS.Lambda.Permission('MailCalls', {
       action: 'lambda:InvokeFunction',
       functionName: forwarder.functionName,
