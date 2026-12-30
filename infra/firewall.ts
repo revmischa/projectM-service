@@ -1,10 +1,20 @@
 import type { WebACLProps } from '@alchemy.run/aws/WAFv2/WebACL';
 
+/** The free plan of CloudFront counts for so long. A short rush is fine, one that goes on all day isn't. */
+const WINDOW_SECONDS = 5 * 60;
+
 /**
- * Requests of one address in a minute. The service allows 600 and answers with a reason, but each copy of it
- * counts by itself. This is for those that don't stop, and never gets as far as the service.
+ * Requests of one address in five minutes. The service allows 600 in a minute and answers with a reason, but each
+ * copy of it counts by itself, and an answer costs something too.
  */
-const REQUESTS_PER_MINUTE = 900;
+const LIMITS = {
+  /** A tab with five videos in the making sends 260 in a minute. */
+  service: 2000,
+  /** The worker sends about 30 in a minute, and Stripe and the watcher far fewer. */
+  back: 1000,
+  /** A player asks again each time someone moves around in a video. */
+  videos: 3000,
+};
 
 /**
  * Only counts. Samples would keep whole requests with the addresses of visitors for three hours, and the privacy page says
@@ -32,30 +42,36 @@ const path = (
   },
 });
 
-/** For the API. The worker, Stripe and the watcher come from few addresses and are never to be blocked. */
-export const firewallRules: Rule[] = [
-  {
-    Name: 'requests-per-address',
-    Priority: 0,
-    Action: { Block: {} },
-    Statement: {
-      RateBasedStatement: {
-        Limit: REQUESTS_PER_MINUTE,
-        EvaluationWindowSec: 60,
-        AggregateKeyType: 'IP',
-        ScopeDownStatement: {
-          AndStatement: {
-            Statements: [
-              {
-                OrStatement: { Statements: [path('/v1/', 'STARTS_WITH'), path('/mcp', 'EXACTLY')] },
-              },
-              // Only as CloudFront sees it too, or `/v1/%62ack/` would get past this and still reach the API.
-              { NotStatement: { Statement: path('/v1/back/', 'STARTS_WITH', 'NONE') } },
-            ],
-          },
-        },
-      },
+const limitPerAddress = (
+  name: string,
+  Priority: number,
+  Limit: number,
+  which: Statement,
+): Rule => ({
+  Name: name,
+  Priority,
+  Action: { Block: {} },
+  Statement: {
+    RateBasedStatement: {
+      ...{ Limit, EvaluationWindowSec: WINDOW_SECONDS, AggregateKeyType: 'IP' },
+      ScopeDownStatement: which,
     },
-    VisibilityConfig: countOnly('requests-per-address'),
   },
+  VisibilityConfig: countOnly(name),
+});
+
+/** The plan allows five. What is blocked here costs nothing, and doesn't count for the plan. */
+export const firewallRules: Rule[] = [
+  limitPerAddress('requests-per-address', 0, LIMITS.service, {
+    AndStatement: {
+      Statements: [
+        { OrStatement: { Statements: [path('/v1/', 'STARTS_WITH'), path('/mcp', 'EXACTLY')] } },
+        // Only as CloudFront sees it too, or `/v1/%62ack/` would get past this and still reach the API.
+        { NotStatement: { Statement: path('/v1/back/', 'STARTS_WITH', 'NONE') } },
+      ],
+    },
+  }),
+  // On its own, so that visitors next to the worker don't use up what it needs.
+  limitPerAddress('back-per-address', 1, LIMITS.back, path('/v1/back/', 'STARTS_WITH')),
+  limitPerAddress('videos-per-address', 2, LIMITS.videos, path('/videos/', 'STARTS_WITH')),
 ];

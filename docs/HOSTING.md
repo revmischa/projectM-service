@@ -237,10 +237,18 @@ the watcher. So a rush on the first doesn't stop videos in the making.
 
 The page may also send songs to that bucket: its content security policy names the address. Videos come from the site's own.
 
-With a domain, the firewall blocks an address after 900 requests in a minute to `/v1/*` and `/mcp`, with a plain 403. That leaves out
-`/v1/back/*`, where the worker and Stripe call. The service has a limit of its own of 600, and says why, but each copy of it counts by
-itself. `dev` has no firewall. One would be $5 a month and $1 for the rule, by the hour, and $0.60 per million requests, so
-trying the rule there for an afternoon costs cents.
+With a domain, the firewall blocks an address with a plain 403 while it sends more than this in five minutes:
+
+| Path               | Requests | Who needs them                                                               |
+| ------------------ | -------- | ---------------------------------------------------------------------------- |
+| `/v1/*` and `/mcp` | 2000     | A tab with five videos in the making sends 1300                              |
+| `/v1/back/*`       | 1000     | The worker sends about 150. Stripe, the watcher and health checks send a few |
+| `/videos/*`        | 3000     | A player asks for another part each time someone moves around in a video     |
+
+The service has a limit of its own of 600 in a minute, and says why, but each copy of it counts by itself. The three rules are part of
+the free plan, which allows five. AWS takes up to some minutes to notice, and counts only roughly. `dev` has no firewall. Outside
+the plan, [one costs](https://aws.amazon.com/waf/pricing/) $5 a month and $1 for each rule, and from February 2027 $7.30 a month whatever
+its rules. Both are by the hour, with $0.60 per million requests on top, so trying the rules there for an afternoon costs cents.
 
 `infra/functions.ts` has the settings of the service, and the limits for everyone together. `PROXIES` is 2: CloudFront adds the
 visitor to `X-Forwarded-For`, and Lambda adds CloudFront. What a visitor puts there itself comes before both and doesn't count.
