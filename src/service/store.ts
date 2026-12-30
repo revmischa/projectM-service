@@ -851,7 +851,7 @@ export class Store {
   async rendersOfSameSong(name: string): Promise<Render[]> {
     const sql = `SELECT * FROM renders WHERE upload_id = (SELECT upload_id FROM renders WHERE id = ?)
        ORDER BY created_at, id`;
-    return (await this.#all(sql, renderOfVideo(name) || name)).map(toRender);
+    return (await this.#all(sql, renderOfVideo(name))).map(toRender);
   }
 
   /** See `SharedCounts`. Two at the same time happen one after the other. */
@@ -1394,8 +1394,8 @@ export class Store {
 
 /** Between the render and the claim in the name of a video. */
 const VIDEO_OF = '--';
-/** An id can have it too, and what comes after it can't. */
-const renderOfVideo = (video: string) => video.slice(0, Math.max(0, video.lastIndexOf(VIDEO_OF)));
+/** An id can have it too, so this looks for the UUID at the end. What has none stays as it is. */
+const renderOfVideo = (video: string) => video.replace(/--[\da-f-]{36}$/, '');
 
 const DELETED_ACCOUNTS =
   "SELECT id FROM accounts WHERE key_hash LIKE 'closed:%' AND moved_to IS NULL";

@@ -133,6 +133,33 @@ describe('take-down', () => {
     expect((await order(PAID_SPEC)).status).toBe('queued');
   });
 
+  // Ids are random and can look like these.
+  describe.each(['ren_a--b', 'ren_--ab', 'ren_ab--'])('of %s', (id) => {
+    it.each<[string, (key: string) => Promise<string> | string]>([
+      ['its id', () => id],
+      ['the name of its file', (key) => key.replace('videos/', '')],
+      [
+        'a link',
+        async () => h.service.videoUrl(await h.service.getRender(h.account, id)) ?? 'no link',
+      ],
+    ])('works by %s', async (_, nameOf) => {
+      await h.store.createRender({
+        ...{ id, accountId: h.account.id, uploadId: await h.upload(), ip: 'x' },
+        ...{ spec: FREE_SPEC, selection: { ...random, seed: 1 }, credits: 0 },
+        ...{ idempotencyKey: null, requestHash: '', createdAt: h.clock.now },
+      });
+      await h.worker.runOnce();
+      const key = await h.videoOf(id);
+      expect(await h.storage.exists(key)).toBe(true);
+      expect([await h.store.isFileKnown(key), await h.store.ownerOf(key)]).toEqual([
+        true,
+        h.account.id,
+      ]);
+      expect(await post('take-down', { video: await nameOf(key) })).toMatchObject(FILE);
+      expect(await h.storage.exists(key)).toBe(false);
+    });
+  });
+
   it('closes the account as well, also one that is closed already', async () => {
     const { id } = await order();
     await h.worker.runOnce();
