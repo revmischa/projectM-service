@@ -4,14 +4,20 @@ import { z } from 'zod';
 export const ROLES = ['public', 'back'] as const;
 export type Role = (typeof ROLES)[number];
 
-/** What each may cost in a day, in dollars, before it is turned off until the next one. */
-export const LIMITS: Record<Role, number> = { public: 1, back: 3 };
+/**
+ * What each may cost in a day, in dollars, before it is turned off until the next one. The database counts for
+ * both, since AWS doesn't say who used it. So all three together stay below the sum, and visitors, who have the
+ * lower limit, can't use up what videos need.
+ */
+export const LIMITS: Record<Role, number> = { public: 1, back: 2 };
 /** Requests per second. AWS allows none lower, except for 0, which turns a function off. */
 export const RATE_LIMIT = 100;
 
 const PER_VCPU_SECOND = 0.0000276944;
 const PER_GB_SECOND = 0.0000036667;
 const PER_REQUEST = 0.0000003;
+/** Of the database. */
+const PER_DPU = 0.000008;
 
 export interface Use {
   cpuMs: number;
@@ -26,6 +32,8 @@ export const costOf = ({ cpuMs, activeMs, peakMb, requests }: Use) =>
   (cpuMs / 1000) * PER_VCPU_SECOND +
   (activeMs / 1000) * (peakMb / 1024) * PER_GB_SECOND +
   requests * PER_REQUEST;
+
+export const costOfDatabase = (dpus: number) => dpus * PER_DPU;
 
 /** In UTC, as on the bill. */
 export const dayOf = (now: Date) => now.toISOString().slice(0, 10);

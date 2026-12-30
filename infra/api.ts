@@ -205,8 +205,14 @@ const createWatcher = (
   {
     topic,
     site,
+    database,
     isOpen,
-  }: { topic: AWS.SNS.Topic; site: AWS.CloudFront.Distribution; isOpen: boolean },
+  }: {
+    topic: AWS.SNS.Topic;
+    site: AWS.CloudFront.Distribution;
+    database: AWS.DSQL.Cluster;
+    isOpen: boolean;
+  },
 ) =>
   Effect.gen(function* () {
     const { account, region } = placeOf(settings);
@@ -230,6 +236,7 @@ const createWatcher = (
         STAGE: stage,
         PUBLIC_FUNCTION: names.public,
         BACK_FUNCTION: names.back,
+        DATABASE_ID: database.clusterId,
         STATE_PARAMETER: stateName,
         TOKEN_PARAMETER: tokenName,
         ALERTS_TOPIC: topic.topicArn,
@@ -383,11 +390,13 @@ export const createApi = (
   place: Place,
   {
     site,
+    database,
     queue,
     back,
     isOpen,
   }: {
     site: AWS.CloudFront.Distribution;
+    database: AWS.DSQL.Cluster;
     queue: AWS.SQS.Queue;
     back: AWS.Lambda.WebFunction;
     isOpen: boolean;
@@ -406,6 +415,6 @@ export const createApi = (
       protocol: 'email',
       endpoint: settings.SITE_ALERT_EMAIL,
     });
-    const watcher = yield* createWatcher(place, { topic, site, isOpen });
+    const watcher = yield* createWatcher(place, { topic, site, database, isOpen });
     yield* createAlarms(place, { topic, queue, watcher, back });
   });

@@ -22,6 +22,7 @@ const env = z
     STAGE: z.string(),
     PUBLIC_FUNCTION: z.string(),
     BACK_FUNCTION: z.string(),
+    DATABASE_ID: z.string(),
     STATE_PARAMETER: z.string(),
     TOKEN_PARAMETER: z.string(),
     ALERTS_TOPIC: z.string(),
@@ -57,6 +58,32 @@ async function parameter(name: string): Promise<string | null> {
   }
 }
 
+/** One number for the whole time. Undefined if there was nothing to count. */
+async function readMetric(
+  Namespace: string,
+  MetricName: string,
+  {
+    statistic,
+    from,
+    to,
+    dimensions,
+  }: {
+    statistic: 'Sum' | 'Maximum';
+    from: Date;
+    to: Date;
+    dimensions: Record<string, string>;
+  },
+): Promise<number | undefined> {
+  const { Datapoints = [] } = await cloudWatch.send(
+    new GetMetricStatisticsCommand({
+      ...{ Namespace, MetricName, Statistics: [statistic] },
+      ...{ StartTime: from, EndTime: to, Period: (to.getTime() - from.getTime()) / 1000 },
+      Dimensions: Object.entries(dimensions).map(([Name, Value]) => ({ Name, Value })),
+    }),
+  );
+  return Datapoints[0]?.[statistic];
+}
+
 const outside: Outside = {
   async findFunction(role) {
     try {
@@ -69,17 +96,11 @@ const outside: Outside = {
   },
 
   async measure(role, from, to) {
-    const read = async (name: string, statistic: 'Sum' | 'Maximum', endpoint?: string) => {
-      const dimensions = { FunctionName: names[role], ...(endpoint && { EndpointName: endpoint }) };
-      const { Datapoints = [] } = await cloudWatch.send(
-        new GetMetricStatisticsCommand({
-          ...{ Namespace: 'AWS/Lambda/Web', MetricName: name, Statistics: [statistic] },
-          ...{ StartTime: from, EndTime: to, Period: (to.getTime() - from.getTime()) / 1000 },
-          Dimensions: Object.entries(dimensions).map(([Name, Value]) => ({ Name, Value })),
-        }),
-      );
-      return Datapoints[0]?.[statistic];
-    };
+    const read = (name: string, statistic: 'Sum' | 'Maximum', endpoint?: string) =>
+      readMetric('AWS/Lambda/Web', name, {
+        ...{ statistic, from, to },
+        dimensions: { FunctionName: names[role], ...(endpoint && { EndpointName: endpoint }) },
+      });
     const [cpuMs = 0, activeMs = 0, peakMb = ALL_MB, requests = 0] = await Promise.all([
       read('EnvironmentCPUTime', 'Sum'),
       read('EnvironmentActiveTime', 'Sum'),
@@ -87,6 +108,12 @@ const outside: Outside = {
       read('ExecutedRequests', 'Sum', ENDPOINT),
     ]);
     return { cpuMs, activeMs, peakMb, requests };
+  },
+
+  async measureDatabase(from, to) {
+    const dimensions = { ClusterId: env.DATABASE_ID };
+    const options = { statistic: 'Sum', from, to, dimensions } as const;
+    return (await readMetric('AWS/AuroraDSQL', 'TotalDPU', options)) ?? 0;
   },
 
   async setRateLimit(role, rateLimit) {

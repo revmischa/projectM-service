@@ -26,6 +26,7 @@ beforeEach(() => {
     STAGE: 'dev',
     PUBLIC_FUNCTION: 'visitors',
     BACK_FUNCTION: 'videos',
+    DATABASE_ID: 'cluster',
     STATE_PARAMETER: '/state',
     TOKEN_PARAMETER: '/token',
     ALERTS_TOPIC: 'arn:aws:sns:us-west-2:111122223333:alerts',
@@ -97,8 +98,17 @@ it('adds up the day in UTC, and turns off the function that cost too much', asyn
   expect(askedFor('UpdateWebFunctionEndpoint')).toEqual([
     { functionName: 'visitors', endpointName: 'default', throttleConfig: { rateLimit: 0 } },
   ]);
-  expect(askedFor('GetMetricStatistics')).toHaveLength(8);
-  for (const input of askedFor('GetMetricStatistics')) {
+  expect(askedFor('GetMetricStatistics')).toHaveLength(9);
+  const isDatabase = ({ Namespace }: Input) => Namespace === 'AWS/AuroraDSQL';
+  expect(askedFor('GetMetricStatistics').filter(isDatabase)).toEqual([
+    {
+      ...{ Namespace: 'AWS/AuroraDSQL', MetricName: 'TotalDPU', Statistics: ['Sum'] },
+      ...{ StartTime: new Date('2026-12-25T00:00:00Z'), Period: 86_400 },
+      EndTime: new Date('2026-12-26T00:00:00Z'),
+      Dimensions: [{ Name: 'ClusterId', Value: 'cluster' }],
+    },
+  ]);
+  for (const input of askedFor('GetMetricStatistics').filter((it) => !isDatabase(it))) {
     expect(input).toMatchObject({
       Namespace: 'AWS/Lambda/Web',
       StartTime: new Date('2026-12-25T00:00:00Z'),

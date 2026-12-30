@@ -538,7 +538,14 @@ describe('the watcher', () => {
     const { env } = propsOf(dev, 'Watcher');
     expect(env.TOKEN_PARAMETER).toBe('/trackmelt/dev/secrets/OPERATOR_TOKEN');
     expect(Object.keys(env).sort()).toEqual([
-      ...['ALERTS_TOPIC', 'BACK_FUNCTION', 'HAS_FUNCTIONS', 'PUBLIC_FUNCTION', 'SITE_URL'],
+      ...[
+        'ALERTS_TOPIC',
+        'BACK_FUNCTION',
+        'DATABASE_ID',
+        'HAS_FUNCTIONS',
+        'PUBLIC_FUNCTION',
+        'SITE_URL',
+      ],
       ...['STAGE', 'STATE_PARAMETER', 'TOKEN_PARAMETER'],
     ]);
   });

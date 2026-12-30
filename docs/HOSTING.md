@@ -316,7 +316,10 @@ aws ssm get-parameter --with-decryption --name /trackmelt/dev/secrets/WORKER_TOK
 used since midnight in UTC, and multiplies that with [Lambda's prices](https://aws.amazon.com/lambda/pricing/). It goes by the names `trackmelt-<stage>-public` and
 `trackmelt-<stage>-back`. If it can't find one of them, it has nothing to limit, so that sets off the alarm.
 
-| When                                | Visitors, $1 a day                                 | Videos and payments, $3 a day |
+It adds what the database has cost, at [$8 for a million DPUs](https://aws.amazon.com/rds/aurora/dsql/pricing/), to both, since AWS doesn't say which of them used
+it. So the three together stay below $3 a day. Visitors reach their limit first, and what they do can't turn off the videos.
+
+| When                                | Visitors, $1 a day                                 | Videos and payments, $2 a day |
 | ----------------------------------- | -------------------------------------------------- | ----------------------------- |
 | Half of it is used                  | An email, and the service stops giving free videos | An email                      |
 | All of it is used                   | Off, with an email                                 | Off, with an email            |

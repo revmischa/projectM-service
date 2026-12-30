@@ -1,6 +1,7 @@
 import type { Log } from '../../src/log.ts';
 import {
   costOf,
+  costOfDatabase,
   type Decision,
   dayOf,
   decide,
@@ -19,6 +20,8 @@ export interface Outside {
   /** Null if there is no such function. */
   findFunction(role: Role): Promise<{ rateLimit: number | undefined } | null>;
   measure(role: Role, from: Date, to: Date): Promise<Use>;
+  /** In DPUs, the unit that it is billed in. */
+  measureDatabase(from: Date, to: Date): Promise<number>;
   setRateLimit(role: Role, rateLimit: number): Promise<void>;
   /** Null before the first time. */
   readState(): Promise<unknown>;
@@ -42,7 +45,7 @@ const dollars = (amount: number) => `$${amount.toFixed(2)}`;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
- * Looks at what the two functions have cost today, and turns off what has reached its limit. That comes before
+ * Looks at what the two functions and the database have cost today, and turns off what has reached its limit. That comes before
  * everything that may fail, and needs neither of them. Whatever fails, it goes on with the rest and throws in
  * the end, so that the alarm hears of it.
  */
@@ -83,6 +86,12 @@ export async function watch(
       return { ...found, spent: costOf(use) };
     }),
   );
+  const found = await Promise.all(looks);
+  // If only this fails, the functions still have their limits.
+  const dpus = found.some(Boolean)
+    ? await attempt(() => outside.measureDatabase(startOfDay(now), until))
+    : 0;
+  const database = costOfDatabase(dpus ?? 0);
   const saved = await attempt(async () => stateSchema.parse((await outside.readState()) ?? {}));
   const state = saved ?? stateSchema.parse({});
   const before = JSON.stringify(state);
@@ -97,16 +106,18 @@ export async function watch(
 
   const steps: { role: Role; spent: number; decision: Decision; isOff: boolean }[] = [];
   for (const [i, role] of ROLES.entries()) {
-    const look = await looks[i];
+    const look = found[i];
     if (!look) continue;
-    const { rateLimit, spent } = look;
+    const { rateLimit } = look;
+    const spent = look.spent + database;
     const decision = decide(role, spent, { rateLimit, off: state.off[role], today });
     steps.push({ role, spent, decision, isOff: (decision.rateLimit ?? rateLimit) === 0 });
     if (decision.off) state.off[role] = decision.off;
     // Turning it on again may fail, and then the next run has to know why it is off.
     else if (decision.rateLimit === undefined) delete state.off[role];
   }
-  log('looked', { today, ...Object.fromEntries(steps.map(({ role, spent }) => [role, spent])) });
+  const spentBy = Object.fromEntries(steps.map(({ role, spent }) => [role, spent]));
+  log('looked', { today, ...spentBy, database });
 
   // First, or one that is off and not noted would stay off.
   if (steps.some(({ decision }) => decision.rateLimit === 0)) await attempt(save);
@@ -129,7 +140,7 @@ export async function watch(
 
   for (const { role, spent, decision } of steps) {
     if (!decision.isHalf || state.told[role] === today || !saved) continue;
-    const text = `It has cost ${dollars(spent)} today, and is turned off at ${dollars(LIMITS[role])}.`;
+    const text = `With the database, it has cost ${dollars(spent)} today, and is turned off at ${dollars(LIMITS[role])}.`;
     await attempt(async () => {
       await outside.mail(`${NAMES[role]} has used half of its limit for today`, text);
       state.told[role] = today;
@@ -163,7 +174,7 @@ function offMail(
   spent: number,
   { isDone, isNoted }: { isDone: boolean; isNoted: boolean },
 ) {
-  const cost = `It has cost ${dollars(spent)} today, and its limit is ${dollars(LIMITS[role])}.`;
+  const cost = `With the database, it has cost ${dollars(spent)} today, and its limit is ${dollars(LIMITS[role])}.`;
   if (!isDone) {
     const text = `${cost} It is tried again in five minutes. Better do it by hand: set its rate limit to 0.`;
     return { subject: `${NAMES[role]} could not be turned off`, text };

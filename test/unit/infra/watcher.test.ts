@@ -20,6 +20,8 @@ const useOf = (dollars: number): Use => ({
 class World implements Outside {
   functions: Partial<Record<Role, number | undefined>> = { public: RATE_LIMIT, back: RATE_LIMIT };
   spent: Record<Role, number> = { public: 0, back: 0 };
+  /** What the database has cost, in dollars. */
+  database = 0;
   state: State | null = null;
   mails: string[] = [];
   calls: { path: string; body?: object }[] = [];
@@ -37,6 +39,10 @@ class World implements Outside {
   async measure(role: Role) {
     this.#check(`measure ${role}`);
     return useOf(this.spent[role]);
+  }
+  async measureDatabase() {
+    this.#check('measure database');
+    return this.database / 0.000008;
   }
   async setRateLimit(role: Role, rateLimit: number) {
     this.#check(`set ${role}`);
@@ -88,11 +94,23 @@ describe('the cost', () => {
 
 describe('the limit', () => {
   it('turns off what has reached it, and nothing else', async () => {
-    world.spent = { public: 1, back: 2.9 };
+    world.spent = { public: 1, back: 1.9 };
     await run('25T10:00:00');
     expect(world.functions).toEqual({ public: 0, back: RATE_LIMIT });
     expect(world.mails).toContain('The function for visitors is turned off for today');
-    world.spent.back = 3;
+    world.spent.back = 2;
+    await run('25T10:05:00');
+    expect(world.functions).toEqual({ public: 0, back: 0 });
+  });
+
+  it('counts the database for both, so that all three together stay below the sum', async () => {
+    // Used by visitors, so it stops growing once they are turned off. Videos go on.
+    world.spent = { public: 0.4, back: 0.3 };
+    world.database = 0.6;
+    await run('25T10:00:00');
+    expect(world.functions).toEqual({ public: 0, back: RATE_LIMIT });
+    // Used by the back.
+    world.database = 1.7;
     await run('25T10:05:00');
     expect(world.functions).toEqual({ public: 0, back: 0 });
   });
@@ -188,19 +206,24 @@ describe('once the functions have to be there', () => {
 });
 
 describe('when something fails', () => {
-  it.each(['read', 'write', 'mail', 'find back', 'measure back', '/v1/back/pause'])(
-    'at %s, visitors are turned off all the same, and the alarm hears of it',
-    async (what) => {
-      world.broken.add(what);
-      world.spent.public = 1;
-      await expect(run('25T10:00:00')).rejects.toThrow(`${what} is broken`);
-      expect(world.functions.public).toBe(0);
-    },
-  );
+  it.each([
+    'read',
+    'write',
+    'mail',
+    'find back',
+    'measure back',
+    'measure database',
+    '/v1/back/pause',
+  ])('at %s, visitors are turned off all the same, and the alarm hears of it', async (what) => {
+    world.broken.add(what);
+    world.spent.public = 1;
+    await expect(run('25T10:00:00')).rejects.toThrow(`${what} is broken`);
+    expect(world.functions.public).toBe(0);
+  });
 
   it('turns off the other one if one refuses, and tries again', async () => {
     world.broken.add('set public');
-    world.spent = { public: 1, back: 3 };
+    world.spent = { public: 1, back: 2 };
     await expect(run('25T10:00:00')).rejects.toThrow('set public is broken');
     expect(world.functions).toEqual({ public: RATE_LIMIT, back: 0 });
     expect(world.mails[0]).toBe('The function for visitors could not be turned off');
@@ -216,7 +239,7 @@ describe('when something fails', () => {
     world.broken.add('read');
     await expect(run('25T10:05:00')).rejects.toThrow('read is broken');
     world.functions.back = RATE_LIMIT;
-    world.spent = { public: 0, back: 3 };
+    world.spent = { public: 0, back: 2 };
     await expect(run('26T10:00:00')).rejects.toThrow('read is broken');
     expect(world.state).toEqual(before);
     world.spent.back = 0;

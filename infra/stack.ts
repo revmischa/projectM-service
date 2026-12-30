@@ -135,6 +135,7 @@ const createService = Effect.fn(function* () {
   const videos = videosBehavior(linkKeys.groupId, SECURITY_HEADERS_POLICY, name);
   const { public: visitors, back } = functions;
   return {
+    database,
     queue,
     back,
     isOpen,
