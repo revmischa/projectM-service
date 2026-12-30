@@ -337,8 +337,11 @@ used since midnight in UTC, and multiplies that with [Lambda's prices](https://a
 | `WatcherStopped` | It hasn't run for 15 minutes                                                         |
 | `NoWorker`       | No worker has listened to the queue for 15 minutes. On `dev`, that is so without one |
 | `WorkWaits`      | A message is 15 minutes old. A worker listens, but doesn't take it                   |
+| `RendersFail`    | Three times in an hour, a render crashed or failed through no fault of the song      |
+| `MailFails`      | The function that passes on mail failed. The mail is still in its bucket             |
 
-Each sends an email when it starts and when it is over. Ten alarms are free in an account, and both stages together have eight.
+Each sends an email when it starts and when it is over, except `MailFails`, which only shows in CloudWatch. Ten alarms are free in an
+account. Both stages with the API have eleven, which is $0.10 a month.
 
 ### What it costs
 
@@ -346,7 +349,7 @@ Each sends an email when it starts and when it is over. Ten alarms are free in a
 | ----------------------------------------------------------------- | ------------------------------------------------------------ |
 | DSQL, the first 100,000 units and 1 GB of all accounts together   | $0.00, then $8 a million and $0.33 a GB                      |
 | SQS, with one worker                                              | $0.00, about 130,000 of a million free                       |
-| The watcher, its schedule, its emails and four alarms             | $0.00, within what is free                                   |
+| The watcher, its schedule, its emails and five alarms             | $0.00, within what is free                                   |
 | Two functions, without visitors                                   | $0.00 if they sleep, up to $11.60 if AWS keeps all copies up |
 | The code of the functions, 33 MB for each commit that is deployed | less than $0.01                                              |
 | Logs of the functions, kept for 30 days                           | cents                                                        |
