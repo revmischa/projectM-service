@@ -255,17 +255,22 @@ export class RenderService {
     if (!this.creditsForSale) await this.#checkPause();
     const now = this.#now();
     const since = now - DAY_MS;
+    const refusal = await this.#budget.refusal(now, { isNew: true });
+    if (refusal) throw new ServiceError('busy', refusal);
+    if (!this.creditsForSale && account.credits === 0) await this.#checkFree(account.id, ip);
     const id = newId('upl');
     await this.#store.transaction(async () => {
       await this.#store.lock([lockOf.account(account.id), ...networkLocks(ip)], now);
       await this.#checkOpen(account);
-      if (
-        (await this.#store.uploadsSince({ accountId: account.id }, since)) >= UPLOADS_PER_DAY ||
-        (await isAtStoredLimit(ip, UPLOADS_PER_DAY_PER_IP, (network) =>
-          this.#store.uploadsSince({ ip: network }, since),
-        ))
-      ) {
+      if ((await this.#store.uploadsSince({ accountId: account.id }, since)) >= UPLOADS_PER_DAY) {
         throw new ServiceError('rate_limited', `You can upload ${UPLOADS_PER_DAY} files a day`);
+      }
+      if (
+        await isAtStoredLimit(ip, UPLOADS_PER_DAY_PER_IP, (network) =>
+          this.#store.uploadsSince({ ip: network }, since),
+        )
+      ) {
+        throw tooManyNearby('files were uploaded');
       }
       await this.#store.createUpload({ id, accountId: account.id, ip, createdAt: now });
     });
@@ -405,16 +410,24 @@ export class RenderService {
     if ((await this.#store.queuedRenders()) >= MAX_QUEUED) {
       throw new ServiceError('busy', 'Too many videos are waiting. Try again in a few minutes');
     }
-    if (
-      (await this.#store.freeRendersSince({ accountId }, since)) >= FREE_RENDERS_PER_DAY ||
-      (await isAtStoredLimit(ip, FREE_RENDERS_PER_DAY_PER_IP, (network) =>
-        this.#store.freeRendersSince({ ip: network }, since),
-      ))
-    ) {
+    await this.#checkFree(accountId, ip);
+  }
+
+  /** Whether there is a free video left for this account and where it comes from. */
+  async #checkFree(accountId: string, ip: string): Promise<void> {
+    const since = this.#now() - DAY_MS;
+    if ((await this.#store.freeRendersSince({ accountId }, since)) >= FREE_RENDERS_PER_DAY) {
       throw new ServiceError(
         'rate_limited',
         `You get ${FREE_RENDERS_PER_DAY} free videos a day. Try again tomorrow or use credits`,
       );
+    }
+    if (
+      await isAtStoredLimit(ip, FREE_RENDERS_PER_DAY_PER_IP, (network) =>
+        this.#store.freeRendersSince({ ip: network }, since),
+      )
+    ) {
+      throw tooManyNearby('free videos were made');
     }
   }
 
@@ -557,11 +570,13 @@ export class RenderService {
           'This account has a sign-in, so only its owner can delete it, on the website';
         throw new ServiceError('website_only', message);
       }
-      const renders = await this.#store.unfinishedRenders(account.id);
-      if (renders.some(({ status }) => status === 'rendering')) {
-        throw new ServiceError('conflict', 'A video is being rendered. Try again when it is done');
+      for (const render of await this.#store.unfinishedRenders(account.id)) {
+        if (await this.#store.isBeingRendered(render, this.#now())) {
+          const message = 'A video is being rendered. Try again when it is done';
+          throw new ServiceError('conflict', message);
+        }
+        await this.#store.cancelRender(render, this.#now());
       }
-      for (const render of renders) await this.#store.cancelRender(render, this.#now());
       return this.#store.closeAccount(account.id, this.#now());
     });
     for (const id of uploads) await this.#storage.delete(uploadKey(id));
@@ -578,7 +593,7 @@ export class RenderService {
   async deleteVideo(account: Account, id: string, reason?: string): Promise<void> {
     const { isCanceled, video } = await this.#store.transaction(async () => {
       const render = await this.getRender(account, id);
-      if (render.status === 'rendering') {
+      if (await this.#store.isBeingRendered(render, this.#now())) {
         throw new ServiceError('conflict', 'It is being rendered. Try again when it is done');
       }
       const isCanceled = await this.#store.cancelRender(render, this.#now(), reason);
@@ -691,6 +706,10 @@ export class RenderService {
 
 const uploadMissing = () =>
   new ServiceError('not_found', 'No such upload, or it has been deleted. Upload it again');
+
+/** Many people can share an address, such as on a phone, so it may be the first try of this one. */
+const tooManyNearby = (what: string) =>
+  new ServiceError('rate_limited', `Too many ${what} from your network today. Try again tomorrow`);
 
 const networkLocks = (ip: string) => limitsFor(ip, 0).map(({ network }) => lockOf.network(network));
 

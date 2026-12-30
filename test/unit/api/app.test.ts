@@ -96,6 +96,17 @@ describe('API', () => {
     expect((await app.request(done.videoUrl)).status).toBe(404);
   });
 
+  it('refuses a null character, which the database can not take, as a mistake of the caller', async () => {
+    const answers = [
+      await call('GET', '/v1/renders/%00'),
+      await call('POST', '/v1/renders', { uploadId: 'a\0' }),
+      await call('DELETE', '/v1/uploads/%00'),
+    ];
+    for (const { status, body } of answers) {
+      expect([status, body.error.code]).toEqual([400, 'invalid_request']);
+    }
+  });
+
   it('shows the part of a video that is being made and then its cover, but only to its owner', async () => {
     const created = await call('POST', '/v1/renders', { uploadId: await upload() });
     const path = `/v1/renders/${created.body.id}`;

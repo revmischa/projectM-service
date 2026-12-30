@@ -129,6 +129,12 @@ const button = (name: string | RegExp, exact = false) => page.getByRole('button'
 const accountMenu = (tab = page) => tab.getByRole('button', { name: 'Account', exact: true });
 const accountId = () =>
   page.evaluate("fetch('/v1/session').then((r) => r.json()).then((it) => it.account?.id)");
+/** The account that the page has. */
+async function visitor() {
+  const account = await h.store.account(String(await accountId()));
+  if (!account) throw new Error('There is no account yet');
+  return account;
+}
 const videos = () => page.locator('.video');
 const shown = (nth: number) => videos().nth(nth).locator('.shown button').allTextContents();
 
@@ -478,7 +484,9 @@ it('writes the page in the code of the preset that is playing', async () => {
   await expect.poll(() => code.textContent()).toMatch(/^zoom = 1\.01 \+ bass; shader_body/);
   expect(await code.textContent()).not.toMatch(/fDecay|warp_1/);
 
-  await button('Delete').click();
+  await button('Delete', true).click();
+  expect(await videos().count()).toBe(1);
+  await button('Really delete it?').click();
   await expect.poll(() => name.textContent()).not.toBe('p7');
 });
 
@@ -1635,6 +1643,70 @@ it('says what replacing costs, and replaces a preset everywhere it is shown', as
   await button('Replace the unticked ones, 3 credits').waitFor();
   await ticks.nth(4).check();
   expect(await ticked()).toEqual([true, true, true, true, true]);
+});
+
+it('still shows a video, and all others, when one of its presets was taken out', async () => {
+  await make();
+  const [gone] = (await h.service.listRenders(await visitor(), 1))[0]?.presets ?? [];
+  const find = h.catalog.get.bind(h.catalog);
+  h.catalog.get = (id) => (id === gone ? undefined : find(id));
+  await page.reload();
+  const card = videos().first();
+  await card.getByRole('button', { name: 'Removed preset' }).first().waitFor();
+  expect(await card.innerHTML()).not.toMatch(/null|undefined/);
+});
+
+it('hides one that failed once its song is gone', async () => {
+  h.renderer.before = () => {
+    throw new RenderError('render_failed', 'broken');
+  };
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  const failed = page.getByText('Rendering failed');
+  await failed.waitFor();
+  await page.reload();
+  await failed.waitFor();
+  await page.addInitScript('const later = Date.now() + 3 * 86_400_000; Date.now = () => later');
+  await page.reload();
+  await page.getByText('videos left today').waitFor();
+  await page.waitForLoadState('networkidle');
+  expect(await videos().count()).toBe(0);
+});
+
+it('fits fingers on a phone, and says nothing about dropping files', async () => {
+  const context = await browser.newContext({
+    viewport: { width: 375, height: 700 },
+    ...{ isMobile: true, hasTouch: true },
+  });
+  page = await context.newPage();
+  await page.goto(url);
+  await page.getByText('Choose a song', { exact: true }).waitFor();
+  await make();
+  for (const control of [
+    videos().first().locator('.shown input').first(),
+    page.getByRole('link', { name: 'Download' }),
+  ]) {
+    expect((await control.boundingBox())?.height).toBeGreaterThanOrEqual(24);
+  }
+  expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(375);
+});
+
+it('says so when a video can not be sent anymore today', async () => {
+  await page.setViewportSize({ width: 375, height: 700 });
+  await make();
+  await page.route(/\/files\/videos\//, (route) => route.fulfill({ status: 503 }));
+  const said = page.getByRole('alert').getByText("can't send this video again today");
+  await page.getByRole('link', { name: 'Download' }).click();
+  await said.waitFor();
+  await page.reload();
+  const video = videos().first().locator('video');
+  await video.waitFor();
+  expect(await said.isVisible()).toBe(false);
+  await video.dispatchEvent('error');
+  await said.waitFor();
+  await expect
+    .poll(() => said.evaluate((it) => it.getBoundingClientRect().top))
+    .toBeGreaterThan(-1);
 });
 
 it('gets new links when the old ones have expired', async () => {
