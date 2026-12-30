@@ -12,6 +12,7 @@ import { SECRETS, type Secret } from '../../../infra/secrets.ts';
 import type { Service } from '../../../infra/service.ts';
 import { functionNames, type Stage } from '../../../infra/stage.ts';
 import { costOf, LIMITS } from '../../../infra/watcher/decide.ts';
+import { usualVideoBytes } from '../../../src/render/spec.ts';
 import { smallSite } from './cloudfront.ts';
 
 const ACCOUNT = '111122223333';
@@ -438,6 +439,16 @@ it('keeps no request of a visitor in the firewall, with or without the API', () 
   );
   expect(settings).toHaveLength(firewallRules.length + 1);
   for (const it of settings) expect(it).toMatchObject({ SampledRequestsEnabled: false });
+});
+
+it('has limits for a day and a month that fit each other', () => {
+  const { env } = propsOf(dev, 'Public');
+  const perDay = Number(env.MAX_RENDERS_PER_DAY);
+  // Or the site would close for the rest of a month after some busy days.
+  expect(Number(env.MAX_RENDERS_PER_MONTH)).toBeGreaterThanOrEqual(perDay * 30);
+  // Each video can be watched. Videos get 90% of what is sent.
+  const videos = perDay * usualVideoBytes({ quality: env.MAX_QUALITY, fps: 30 });
+  expect(Number(env.MAX_DOWNLOAD_GB_PER_DAY) * 1e9 * 0.9).toBeGreaterThan(videos);
 });
 
 describe('the firewall', () => {

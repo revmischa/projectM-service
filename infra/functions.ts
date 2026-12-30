@@ -24,13 +24,16 @@ const PACKAGE = './dist/api/index.mjs';
 const DATA_DIR = '/var/task/data';
 /** The lowest that AWS takes. Two that are busy all day cost what docs/HOSTING.md says, before the watcher acts. */
 const MAX_ENVIRONMENTS = 2;
-/** What everyone can use up together, see the README. The beta has nothing for sale. */
+/**
+ * What everyone can use up together, see the README. The beta has nothing for sale. A month has room for 30 full days,
+ * and a day for watching each of its videos once.
+ */
 const LIMITS = {
   STARTING_CREDITS: '5',
   MAX_RENDERS_PER_DAY: '50',
-  MAX_RENDERS_PER_MONTH: '500',
+  MAX_RENDERS_PER_MONTH: '1500',
   MAX_STORED_GB: '40',
-  MAX_DOWNLOAD_GB_PER_DAY: '10',
+  MAX_DOWNLOAD_GB_PER_DAY: '20',
   MAX_QUALITY: '1080p',
 };
 
