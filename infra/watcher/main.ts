@@ -113,7 +113,7 @@ const outside: Outside = {
   async measureDatabase(from, to) {
     const dimensions = { ClusterId: env.DATABASE_ID };
     const options = { statistic: 'Sum', from, to, dimensions } as const;
-    return (await readMetric('AWS/AuroraDSQL', 'TotalDPU', options)) ?? 0;
+    return readMetric('AWS/AuroraDSQL', 'TotalDPU', options);
   },
 
   async setRateLimit(role, rateLimit) {

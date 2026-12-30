@@ -20,8 +20,8 @@ export interface Outside {
   /** Null if there is no such function. */
   findFunction(role: Role): Promise<{ rateLimit: number | undefined } | null>;
   measure(role: Role, from: Date, to: Date): Promise<Use>;
-  /** In DPUs, the unit that it is billed in. */
-  measureDatabase(from: Date, to: Date): Promise<number>;
+  /** In DPUs, the unit that it is billed in. Undefined if AWS has no number. */
+  measureDatabase(from: Date, to: Date): Promise<number | undefined>;
   setRateLimit(role: Role, rateLimit: number): Promise<void>;
   /** Null before the first time. */
   readState(): Promise<unknown>;
@@ -35,6 +35,8 @@ const PAUSE_MS = 5000;
 const CLEAN_UP_MS = 25_000;
 /** A bit less than an hour, since runs are never on time to the second. */
 const CLEAN_UP_EVERY_MS = 58 * 60_000;
+/** Until AWS surely has the use of the database by a clean-up. */
+const MEASURED_MS = 15 * 60_000;
 const CLEAN_UP_LATE_MS = 3 * 60 * 60_000;
 
 const NAMES: Record<Role, string> = {
@@ -88,12 +90,19 @@ export async function watch(
   );
   const found = await Promise.all(looks);
   // If only this fails, the functions still have their limits.
-  const dpus = found.some(Boolean)
-    ? await attempt(() => outside.measureDatabase(startOfDay(now), until))
-    : 0;
-  const database = costOfDatabase(dpus ?? 0);
+  const measured = found.some(Boolean)
+    ? await attempt(async () => ({ dpus: await outside.measureDatabase(startOfDay(now), until) }))
+    : undefined;
+  const database = costOfDatabase(measured?.dpus ?? 0);
   const saved = await attempt(async () => stateSchema.parse((await outside.readState()) ?? {}));
   const state = saved ?? stateSchema.parse({});
+  if (measured && measured.dpus === undefined) {
+    // A clean-up always uses it. Without one today, there may be nothing to measure yet.
+    const { done = 0 } = state.cleanUp ?? {};
+    if (done >= startOfDay(now).getTime() && now.getTime() - done >= MEASURED_MS) {
+      failures.push(new Error('No use of the database is measured'));
+    }
+  }
   const before = JSON.stringify(state);
   let written = before;
   // Without knowing what was there, writing would lose it.

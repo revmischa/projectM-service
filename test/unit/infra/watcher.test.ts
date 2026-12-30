@@ -20,8 +20,8 @@ const useOf = (dollars: number): Use => ({
 class World implements Outside {
   functions: Partial<Record<Role, number | undefined>> = { public: RATE_LIMIT, back: RATE_LIMIT };
   spent: Record<Role, number> = { public: 0, back: 0 };
-  /** What the database has cost, in dollars. */
-  database = 0;
+  /** What the database has cost, in dollars. Undefined if AWS has no number. */
+  database: number | undefined = 0;
   state: State | null = null;
   mails: string[] = [];
   calls: { path: string; body?: object }[] = [];
@@ -42,7 +42,7 @@ class World implements Outside {
   }
   async measureDatabase() {
     this.#check('measure database');
-    return this.database / 0.000008;
+    return this.database === undefined ? undefined : this.database / 0.000008;
   }
   async setRateLimit(role: Role, rateLimit: number) {
     this.#check(`set ${role}`);
@@ -257,6 +257,23 @@ describe('when something fails', () => {
     world.broken.clear();
     await run('26T00:10:00');
     expect(world.functions.public).toBe(RATE_LIMIT);
+  });
+
+  it('says so if there is no number for the database some time after it was used', async () => {
+    world.database = undefined;
+    await run('25T00:05:00');
+    expect(callsTo('clean-up')).toHaveLength(1);
+    await run('25T00:15:00');
+    await expect(run('25T00:20:00')).rejects.toThrow('No use of the database is measured');
+    // The limits of the functions hold all the same.
+    world.spent.public = 1;
+    await expect(run('25T00:25:00')).rejects.toThrow('No use of the database is measured');
+    expect(world.functions.public).toBe(0);
+    world.database = 0.01;
+    await run('25T00:30:00');
+    // It hasn't been used yet on the next day.
+    world.database = undefined;
+    await run('26T00:00:01');
   });
 
   it('says so if AWS counts requests, but not what they use', async () => {

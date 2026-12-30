@@ -137,6 +137,20 @@ it('adds up the day in UTC, and turns off the function that cost too much', asyn
   expect(state).toMatchObject({ off: { public: '2026-12-25' }, paused: '2026-12-25' });
 });
 
+it('tells no number for the database from none used', async () => {
+  answers = {
+    GetWebFunctionEndpoint: () => ({ throttleConfig: { rateLimit: 100 } }),
+    GetParameter: () => ({
+      // 40 minutes ago.
+      Parameter: { Value: '{"cleanUp":{"tried":1798190400000,"done":1798190400000}}' },
+    }),
+    GetMetricStatistics: ({ Namespace }) =>
+      Namespace === 'AWS/AuroraDSQL' ? { Datapoints: [] } : {},
+  };
+  vi.setSystemTime(new Date(1798190400000 + 40 * 60_000));
+  await expect(run()).rejects.toThrow('No use of the database is measured');
+});
+
 it('takes any other answer than 200 for a failure', async () => {
   vi.stubGlobal('fetch', async () => new Response('', { status: 503 }));
   answers = {
