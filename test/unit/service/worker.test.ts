@@ -955,6 +955,7 @@ describe('the limit on renders', () => {
 
   it('lets what waits go on when there is room again', async () => {
     await limited({ perDay: 1 });
+    const uploadId = await h.upload();
     await start(PAID_SPEC);
     h.clock.now += 1;
     const spent = h.clock.now;
@@ -962,7 +963,6 @@ describe('the limit on renders', () => {
     const unlimited = new RenderService({
       ...{ store: h.store, storage: h.storage, catalog: h.catalog, now: () => h.clock.now },
     });
-    const uploadId = await h.upload();
     const request = { uploadId, spec: PAID_SPEC, selection: inB };
     const { id: second } = await unlimited.createRender(h.caller, request);
     await h.worker.runOnce();

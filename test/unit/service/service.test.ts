@@ -336,7 +336,24 @@ describe('createRender', () => {
       return h.service.createRender({ account, ip: '192.0.2.9' }, request);
     };
     for (let i = 0; i < 10; i++) await tryOne();
-    await expect(tryOne()).rejects.toThrow(code('rate_limited'));
+    // Someone who hasn't made any has to hear that it isn't about them.
+    await expect(tryOne()).rejects.toThrow('from your network today');
+  });
+
+  it('refuses a song before it is sent if no video could be made from it', async () => {
+    await h.close();
+    h = await harness({ limits: { perDay: 4 } });
+    for (let i = 0; i < 3; i++) await finished();
+    await expect(h.upload()).rejects.toThrow('You get 3 free videos a day');
+    const { account } = await h.service.createAccount('192.0.2.7');
+    const request = { uploadId: await h.upload(account), spec: FREE_SPEC, selection: random };
+    await h.service.createRender({ ...h.caller, account }, request);
+    await expect(h.upload(account)).rejects.toThrow('our limit for today');
+  });
+
+  it('takes a song from someone who still has credits when the free videos are used up', async () => {
+    for (let i = 0; i < 3; i++) await finished();
+    expect((await finished(PAID_SPEC)).status).toBe('done');
   });
 
   it('stops at the daily limit for everyone, credits or not', async () => {
@@ -417,7 +434,7 @@ describe('createRender', () => {
     for (let i = 0; i < 30; i++) await h.service.createUpload({ ...h.caller, account }, 4);
     const third = (await h.service.createAccount('192.0.2.7')).account;
     await expect(h.service.createUpload({ ...h.caller, account: third }, 4)).rejects.toThrow(
-      code('rate_limited'),
+      'from your network today',
     );
     await h.service.createUpload({ account: third, ip: '192.0.2.7' }, 4);
   });
