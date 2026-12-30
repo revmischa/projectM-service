@@ -1005,9 +1005,9 @@ export class Store {
     return this.#count('render_tries WHERE started_at >= ?', since);
   }
 
-  /** How many songs a worker has fetched. One that it fetched twice counts once. */
+  /** How many songs a worker has fetched. One that was put back counts again once a worker has it. */
   async songsSince(since: number): Promise<number> {
-    return this.#count('renders WHERE claimed_at >= ?', since);
+    return this.#count("renders WHERE claimed_at >= ? AND status <> 'queued'", since);
   }
 
   /** Renders that are sure to need another try. */

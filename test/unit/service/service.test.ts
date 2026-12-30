@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { toOffer } from '../../../src/api/schemas.ts';
 import { RenderError } from '../../../src/render/render.ts';
-import type { RenderLimits } from '../../../src/service/budget.ts';
+import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
+import { LocalQueue } from '../../../src/service/queue.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
 import { UPLOADS_PER_DAY } from '../../../src/service/tiers.ts';
 import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
@@ -407,6 +408,27 @@ describe('createRender', () => {
     for (const status of ['failed', 'failed', 'done']) {
       expect((await finished()).status).toBe(status);
     }
+  });
+
+  it('makes a video that was put back, also if its song was the last of the day', async () => {
+    await h.close();
+    h = await harness({ limits: { perDay: 2 } });
+    h.renderer.beforeDecoding = () => {
+      throw new RenderError('bad_audio', 'no audio');
+    };
+    for (let i = 0; i < 2; i++) await finished();
+    h.renderer.beforeDecoding = () => {};
+    const request = { uploadId: await h.upload(), spec: FREE_SPEC, selection: random };
+    const { id } = await h.service.createRender(h.caller, request);
+    const queue = new LocalQueue({
+      ...{ store: h.store, storage: h.storage, copies: 2, now: () => h.clock.now },
+      budget: new RenderBudget(h.store, { perDay: 2 }),
+    });
+    expect((await queue.claim('stopping')).job?.id).toBe(id);
+    await queue.requeue(id, 'stopping', { countAttempt: false });
+    await h.worker.runOnce();
+    expect((await h.service.getRender(h.account, id)).status).toBe('done');
+    await expect(h.upload()).rejects.toThrow('our limit for today');
   });
 
   it('limits failed videos per account and address, unless it was our fault', async () => {
