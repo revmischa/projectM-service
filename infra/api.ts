@@ -350,7 +350,8 @@ const createAlarms = (
     yield* AWS.Logs.MetricFilter('RenderTrouble', {
       logGroupName: Output.map(back.functionName, (name) => `/aws/lambda/web/${name}`),
       filterPattern: RENDER_TROUBLE,
-      metricTransformations: [{ ...trouble, metricValue: '1' }],
+      // Without the zeros, CloudWatch goes on with the last number it has, and the alarm stays on for hours.
+      metricTransformations: [{ ...trouble, metricValue: '1', defaultValue: 0 }],
     });
     // One can be bad luck, and the second try mostly works.
     yield* AWS.CloudWatch.Alarm('RendersFail', {
