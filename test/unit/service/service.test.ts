@@ -387,6 +387,28 @@ describe('createRender', () => {
     expect((await finished()).error?.code).toBe('bad_audio');
   });
 
+  it('looks at half as many songs again as it renders, since it has to fetch each', async () => {
+    await h.close();
+    h = await harness({ limits: { perDay: 2 } });
+    h.renderer.beforeDecoding = () => {
+      throw new RenderError('bad_audio', 'no audio');
+    };
+    const waiting = await h.upload();
+    for (let i = 0; i < 3; i++) expect((await finished()).error?.code).toBe('bad_audio');
+    const order = { uploadId: waiting, spec: FREE_SPEC, selection: random };
+    await expect(h.service.createRender(h.caller, order)).rejects.toThrow('our limit for today');
+    await expect(h.upload()).rejects.toThrow('our limit for today');
+    h.clock.now += DAY + 1;
+    // The last song of a day is made as well.
+    let songs = 0;
+    h.renderer.beforeDecoding = () => {
+      if (++songs < 3) throw new RenderError('bad_audio', 'no audio');
+    };
+    for (const status of ['failed', 'failed', 'done']) {
+      expect((await finished()).status).toBe(status);
+    }
+  });
+
   it('limits failed videos per account and address, unless it was our fault', async () => {
     const fail = (error: Error) => {
       h.renderer.before = () => {

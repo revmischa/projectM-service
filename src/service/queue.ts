@@ -223,7 +223,7 @@ export class LocalQueue implements Queue {
       const now = this.#now();
       await this.#store.lock([lockOf.renders], now);
       if (await this.#store.hasTry(id, tryId)) return true;
-      const refusal = await this.#budget.refusal(now);
+      const refusal = await this.#budget.refusal(now, { isFetched: true });
       if (refusal) throw new LimitReachedError(refusal);
       return this.#store.startTry(id, owner, chosen, now, tryId);
     });
@@ -272,7 +272,7 @@ export class LocalQueue implements Queue {
     const render = await this.#store.renderOf(id, owner);
     if (!render) return false;
     const now = this.#now();
-    const refusal = code === 'busy' ? await this.#budget.refusal(now) : null;
+    const refusal = code === 'busy' ? await this.#budget.refusal(now, { isFetched: true }) : null;
     const until = code === 'busy' ? ` ${refusal ?? 'Try again later'}` : '';
     const failure = { code, message: FAILURES[code] + until };
     const isDone = await this.#store.failRender(render, owner, failure, now);

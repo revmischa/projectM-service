@@ -2,6 +2,11 @@ import { usualVideoBytes } from '../render/spec.ts';
 import type { Store } from './store.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * A worker has to fetch a song to find out that no video can be made from it, which costs something too. So it looks
+ * at this many songs for each video that the limit for a day allows.
+ */
+const SONGS_PER_RENDER = 1.5;
 
 export interface RenderLimits {
   /** In any 24 hours. */
@@ -33,9 +38,9 @@ export class RenderBudget {
   /**
    * Tells people why nothing more can be rendered and when to try again, or returns null if there is
    * room for one more. One that `isNew` comes after all that wait or are being made, so it also needs
-   * the room that those will take.
+   * the room that those will take. One that `isFetched` has had its look at the song.
    */
-  async refusal(now: number, { isNew = false } = {}): Promise<string | null> {
+  async refusal(now: number, { isNew = false, isFetched = false } = {}): Promise<string | null> {
     const waiting = isNew ? await this.#store.rendersBeforeTry() : 0;
     const isFull = async (limit: number, since: number) =>
       limit !== Number.POSITIVE_INFINITY &&
@@ -48,7 +53,10 @@ export class RenderBudget {
       }).format(month(1));
       return `We have reached our limit for this month. Try again on ${next}`;
     }
-    if (await isFull(this.#perDay, now - DAY_MS + 1)) {
+    if (
+      (await isFull(this.#perDay, now - DAY_MS + 1)) ||
+      (!isFetched && (await this.#hasFetchedAll(now - DAY_MS + 1, isNew)))
+    ) {
       return 'We have reached our limit for today. Try again tomorrow';
     }
     if (
@@ -58,6 +66,12 @@ export class RenderBudget {
       return 'We have no room to keep more videos right now. Try again later';
     }
     return null;
+  }
+
+  async #hasFetchedAll(since: number, isNew: boolean): Promise<boolean> {
+    if (this.#perDay === Number.POSITIVE_INFINITY) return false;
+    const waiting = isNew ? await this.#store.queuedRenders() : 0;
+    return (await this.#store.songsSince(since)) + waiting >= this.#perDay * SONGS_PER_RENDER;
   }
 
   /** The same for what one account keeps. */
