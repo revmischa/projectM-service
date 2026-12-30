@@ -152,8 +152,8 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
 
 The plan has 100 GB and a million requests a month. AWS sends an email at 50, 80 and 100 GB. More costs nothing extra.
 A first peak of up to three times as much changes nothing that month. Lasting excess is judged over two to three months, and
-can make delivery slower, and AWS then recommends a larger plan. Our own limit of 20 GB a day is for a busy day: used up every day,
-it would come to about 600 GB a month.
+can make delivery slower, and AWS then recommends a larger plan. Our own limit is 10 GB a day, which used up
+every day would come to about 300 GB a month. It is enough to watch each video of a full day once in 720p, or about half of them in 1080p.
 
 ## Spending
 

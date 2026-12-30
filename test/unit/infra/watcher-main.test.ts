@@ -142,7 +142,9 @@ it('tells no number for the database from none used', async () => {
     GetWebFunctionEndpoint: () => ({ throttleConfig: { rateLimit: 100 } }),
     GetParameter: () => ({
       // 40 minutes ago.
-      Parameter: { Value: '{"cleanUp":{"tried":1798190400000,"done":1798190400000}}' },
+      Parameter: {
+        Value: '{"cleanUp":{"tried":1798190400000,"done":1798190400000,"first":1798190400000}}',
+      },
     }),
     GetMetricStatistics: ({ Namespace }) =>
       Namespace === 'AWS/AuroraDSQL' ? { Datapoints: [] } : {},

@@ -265,15 +265,22 @@ describe('when something fails', () => {
     expect(callsTo('clean-up')).toHaveLength(1);
     await run('25T00:15:00');
     await expect(run('25T00:20:00')).rejects.toThrow('No use of the database is measured');
+    // It goes on, also right after the next clean-ups.
+    for (const time of ['01:05', '01:10', '02:05', '02:10']) {
+      await expect(run(`25T${time}:00`)).rejects.toThrow('No use of the database is measured');
+    }
+    expect(callsTo('clean-up')).toHaveLength(3);
     // The limits of the functions hold all the same.
     world.spent.public = 1;
-    await expect(run('25T00:25:00')).rejects.toThrow('No use of the database is measured');
+    await expect(run('25T02:15:00')).rejects.toThrow('No use of the database is measured');
     expect(world.functions.public).toBe(0);
     world.database = 0.01;
-    await run('25T00:30:00');
+    await run('25T02:20:00');
     // It hasn't been used yet on the next day.
     world.database = undefined;
+    world.broken.add('/v1/back/clean-up');
     await run('26T00:00:01');
+    await run('26T00:30:00');
   });
 
   it('says so if AWS counts requests, but not what they use', async () => {

@@ -52,7 +52,15 @@ export const stateSchema = z.object({
   /** The service knows that it shouldn't start anything new for free. */
   paused: day.optional(),
   /** In milliseconds, except for `told`. */
-  cleanUp: z.object({ tried: z.number(), done: z.number(), told: day.optional() }).optional(),
+  cleanUp: z
+    .object({
+      tried: z.number(),
+      done: z.number(),
+      /** The first of its day that worked. */
+      first: z.number().optional(),
+      told: day.optional(),
+    })
+    .optional(),
 });
 export type State = z.output<typeof stateSchema>;
 
