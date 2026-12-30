@@ -98,8 +98,8 @@ export async function watch(
   const state = saved ?? stateSchema.parse({});
   if (measured && measured.dpus === undefined) {
     // A clean-up always uses it. Without one today, there may be nothing to measure yet.
-    const { done = 0 } = state.cleanUp ?? {};
-    if (done >= startOfDay(now).getTime() && now.getTime() - done >= MEASURED_MS) {
+    const { first = 0 } = state.cleanUp ?? {};
+    if (first >= startOfDay(now).getTime() && now.getTime() - first >= MEASURED_MS) {
       failures.push(new Error('No use of the database is measured'));
     }
   }
@@ -197,12 +197,13 @@ function offMail(
 /** Once an hour, also if it failed, or a broken one would never sleep. An email only after three hours. */
 async function cleanUp(outside: Outside, state: State, { now, log }: { now: Date; log: Log }) {
   const tried = now.getTime();
-  const { done = tried, told } = state.cleanUp ?? {};
+  const { done = tried, first = 0, told } = state.cleanUp ?? {};
   const today = dayOf(now);
-  state.cleanUp = { tried, done, ...(told && { told }) };
+  state.cleanUp = { tried, done, ...(first && { first }), ...(told && { told }) };
   try {
     await outside.call('/v1/back/clean-up', { timeoutMs: CLEAN_UP_MS });
     state.cleanUp.done = tried;
+    if (first < startOfDay(now).getTime()) state.cleanUp.first = tried;
   } catch (error) {
     log('could not clean up', { level: 'error', error: messageOf(error) });
     if (tried - done < CLEAN_UP_LATE_MS || told === today) return;
