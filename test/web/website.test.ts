@@ -1693,6 +1693,8 @@ it('fits fingers on a phone, and says nothing about dropping files', async () =>
 
 it('says so when a video can not be sent anymore today', async () => {
   await page.setViewportSize({ width: 375, height: 700 });
+  // With a cover, the page loads nothing of the video by itself.
+  h.renderer.cover = Buffer.from('ffd8ff00ffd9', 'hex');
   await make();
   await page.route(/\/files\/videos\//, (route) => route.fulfill({ status: 503 }));
   const said = page.getByRole('alert').getByText("can't send this video again today");
