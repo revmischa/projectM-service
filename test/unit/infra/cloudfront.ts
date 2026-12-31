@@ -125,12 +125,8 @@ const flat = (headers: Answer['headers']) =>
   Object.fromEntries(Object.entries(headers).map(([name, { value }]) => [name, value]));
 
 /** Answers like CloudFront with our two functions and a bucket. */
-export function serve(
-  release: Release,
-  files: ReadonlyMap<string, string>,
-  fileOrigins: string[] = [],
-) {
-  const codes = [requestFunction(release), responseFunction(fileOrigins)];
+export function serve(release: Release, files: ReadonlyMap<string, string>) {
+  const codes = [requestFunction(release), responseFunction()];
   const [onRequest, onResponse] = codes.map(load);
   return async (address: string, init?: RequestInit): Promise<Response> => {
     const { protocol, hostname, pathname } = new URL(address);

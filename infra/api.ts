@@ -82,25 +82,31 @@ export const BEHAVIOR_DEFAULTS = {
   lambdaFunctionAssociations: [],
 };
 
-/** Only with a link that the service signed. */
+export const ALL_METHODS = [
+  ...(['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'POST', 'DELETE'] as const),
+];
+
+/** Videos, and songs that people send. Both only with a link that the service signed. */
 export const videosBehavior = (
   groupId: AWS.CloudFront.KeyGroup['keyGroupId'],
   responseHeadersPolicyId: string,
-  /** `infra/edge/name.js` */
-  nameFunction: AWS.CloudFront.Function,
+  /** `infra/edge/customer.js` and `infra/edge/name.js` */
+  { asked, name }: { asked: AWS.CloudFront.Function; name: AWS.CloudFront.Function },
 ) => ({
   ...BEHAVIOR_DEFAULTS,
   pathPattern: '/videos/*',
   targetOriginId: 'customers',
   viewerProtocolPolicy: 'redirect-to-https' as const,
-  allowedMethods: ['GET' as const, 'HEAD' as const],
+  // It's these or none with PUT. `asked` refuses the others.
+  allowedMethods: ALL_METHODS,
   cachedMethods: ['GET' as const, 'HEAD' as const],
   compress: false,
   cachePolicyId: NEVER_CACHE,
   // No policy for what goes on to S3, so that is nothing of the visitor's: no cookies, and not the query either.
   responseHeadersPolicyId,
   functionAssociations: [
-    { eventType: 'viewer-response' as const, functionArn: nameFunction.functionArn },
+    { eventType: 'viewer-request' as const, functionArn: asked.functionArn },
+    { eventType: 'viewer-response' as const, functionArn: name.functionArn },
   ],
   trustedKeyGroups: [groupId],
 });
@@ -125,22 +131,12 @@ const createCustomerBucket = ({ stage, settings }: Place, site: AWS.CloudFront.D
       blockPublicPolicy: true,
       restrictPublicBuckets: true,
     },
-    // Not the songs. Only the worker gets those, with a link of its own from S3.
+    // Songs can be sent, and not read. Only the worker gets those, with a link of its own from S3.
     policy: [
       { ...cloudFront, Sid: 'SiteReads', Action: ['s3:GetObject'], Resource: [`${arn}/videos/*`] },
+      { ...cloudFront, Sid: 'SiteSends', Action: ['s3:PutObject'], Resource: [`${arn}/uploads/*`] },
       // Without this, S3 answers 403 for a video that is gone.
       { ...cloudFront, Sid: 'SiteLists', Action: ['s3:ListBucket'], Resource: [arn] },
-    ],
-    // The page sends songs straight to S3. Each needs a link that is signed for its name and size.
-    cors: [
-      {
-        AllowedOrigins: [
-          Output.map(site.domainName, (address) => siteUrl(address, STAGES[stage].domain)),
-        ],
-        AllowedMethods: ['PUT'],
-        AllowedHeaders: ['content-type'],
-        MaxAgeSeconds: 3600,
-      },
     ],
     // None may delete `database-name`, where the service notes whose files these are. Without it, another database
     // could take them for leftovers.

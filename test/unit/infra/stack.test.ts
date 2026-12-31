@@ -107,7 +107,8 @@ describe('prod', () => {
     expect(propsOf(prod, 'Files').cors).toBeUndefined();
     expect(propsOf(prod, 'Firewall').rules).toEqual([]);
     expect(propsOf(prod, 'Response').code).not.toContain('connect-src');
-    expect(propsOf(dev, 'Response').code).toContain(propsOf(dev, 'Customers').bucketName);
+    // Songs go to the site's own address, so the page needs no other.
+    expect(propsOf(dev, 'Response').code).not.toContain('connect-src');
   });
 });
 
@@ -189,7 +190,7 @@ describe('dev', () => {
   it('has tags on all that can have them, so that its cost can be seen', () => {
     const without = Object.entries(dev.resources).filter(([, { Props }]) => !Props.tags);
     expect(without.map(([, { Type }]) => Type.replace('AWS.', '')).sort()).toEqual([
-      ...Array(3).fill('CloudFront.Function'),
+      ...Array(4).fill('CloudFront.Function'),
       'CloudFront.KeyGroup',
       ...Array(4).fill('CloudFront.OriginAccessControl'),
       ...['CloudFront.PublicKey', 'IAM.Role', 'Lambda.Function'],
@@ -224,18 +225,24 @@ describe('dev', () => {
     expect(videos.trustedKeyGroups).toHaveLength(1);
     // S3 gets nothing of the visitor's, and the function puts the name of the file into the answer.
     expect(videos.originRequestPolicyId).toBeUndefined();
-    expect(videos.functionAssociations).toMatchObject([{ eventType: 'viewer-response' }]);
+    expect(
+      videos.functionAssociations.map(({ eventType }: { eventType: string }) => eventType),
+    ).toEqual(['viewer-request', 'viewer-response']);
+    expect(propsOf(dev, 'CustomerRequest').code).toContain('Method Not Allowed');
     expect(propsOf(dev, 'VideoName').code).toContain('content-disposition');
     const { bucketName, policy, cors, publicAccessBlock } = propsOf(dev, 'Customers');
     expect(Object.values(publicAccessBlock)).toEqual([true, true, true, true]);
     expect(origins[1].domainName).toBe(`${bucketName}.s3.us-west-2.amazonaws.com`);
     expect(bucketName).not.toBe(propsOf(prod, 'Files').bucketName);
-    // Songs of customers are not on the site.
-    expect(policy.flatMap(({ Resource }: Statement) => Resource)).toEqual([
-      `arn:aws:s3:::${bucketName}/videos/*`,
-      `arn:aws:s3:::${bucketName}`,
+    // Songs of customers can be sent there, and not read.
+    const rights = policy.map(({ Action, Resource }: Statement) => [Action, Resource].flat());
+    expect(rights).toEqual([
+      ['s3:GetObject', `arn:aws:s3:::${bucketName}/videos/*`],
+      ['s3:PutObject', `arn:aws:s3:::${bucketName}/uploads/*`],
+      ['s3:ListBucket', `arn:aws:s3:::${bucketName}`],
     ]);
-    expect(cors[0].AllowedMethods).toEqual(['PUT']);
+    // No page sends anything to S3 itself.
+    expect(cors).toBeUndefined();
   });
 
   it('keeps files longer than the service does, and deletes what it forgot', () => {
@@ -259,9 +266,16 @@ describe('dev', () => {
   it("doesn't let CloudFront read that note, or a song", () => {
     const { bucketName, policy } = propsOf(dev, 'Customers');
     const readable = policy
-      .filter(({ Action }: Statement) => Action.some((action) => !/^s3:ListBucket$/.test(action)))
+      .filter(({ Action }: Statement) =>
+        Action.some((it) => !/^s3:(ListBucket|PutObject)$/.test(it)),
+      )
       .flatMap(({ Resource }: Statement) => Resource);
     expect(readable).toEqual([`arn:aws:s3:::${bucketName}/videos/*`]);
+    // Whoever could write the note could make another database delete everything.
+    const writable = policy
+      .filter(({ Action }: Statement) => Action.includes('s3:PutObject'))
+      .flatMap(({ Resource }: Statement) => Resource);
+    expect(writable).toEqual([`arn:aws:s3:::${bucketName}/uploads/*`]);
   });
 
   it('lets the worker listen on one queue, and do nothing else', () => {
@@ -305,7 +319,6 @@ describe('the two functions', () => {
       `s3:GetObject ${bucket}/uploads/*`,
       `s3:GetObject ${bucket}/videos/*`,
       `s3:ListBucket ${bucket}`,
-      `s3:PutObject ${bucket}/uploads/*`,
       'sqs:SendMessage trackmelt-dev-work',
       `ssm:GetParameter ${secrets}/DOWNLOADS_PRIVATE_KEY`,
       `ssm:GetParameter ${secrets}/LINK_SECRET`,
@@ -469,12 +482,12 @@ describe('the firewall', () => {
     const path = isDecoded ? decodeURIComponent(address) : address;
     return PositionalConstraint === 'CONTAINS' ? path.includes(text) : path.startsWith(text);
   };
-  /** How many requests to this path one address gets in five minutes. */
-  const limitOf = (address: string) => {
+  /** How many requests to this path one address gets in five minutes, or everybody together. */
+  const limitOf = (address: string, by: 'IP' | 'CUSTOM_KEYS' = 'IP') => {
     const limits = firewallRules.flatMap(({ Statement }) => {
       const { ScopeDownStatement, Limit, EvaluationWindowSec, AggregateKeyType } =
         Statement?.RateBasedStatement ?? {};
-      expect(AggregateKeyType).toBe('IP');
+      if (AggregateKeyType !== by) return [];
       if (!Limit || !EvaluationWindowSec || !matches(ScopeDownStatement, address)) return [];
       return [(Limit * 300) / EvaluationWindowSec];
     });
@@ -503,6 +516,17 @@ describe('the firewall', () => {
     expect(limitOf('/')).toBe(Number.POSITIVE_INFINITY);
     // The plan allows five.
     expect(firewallRules.length).toBeLessThanOrEqual(5);
+  });
+
+  it('limits how often each link to send a song is used, from everywhere together', () => {
+    const rule = firewallRules.find(({ Name }) => Name === 'uses-per-upload');
+    expect(rule?.Statement?.RateBasedStatement?.CustomKeys).toMatchObject([
+      { UriPath: { TextTransformations: [{ Type: 'URL_DECODE' }, { Type: 'NORMALIZE_PATH' }] } },
+    ]);
+    for (const path of ['/videos/upload/upl_a', '/videos/%75pload/upl_a']) {
+      expect(limitOf(path, 'CUSTOM_KEYS')).toBe(10);
+    }
+    expect(limitOf('/videos/a.mp4', 'CUSTOM_KEYS')).toBe(Number.POSITIVE_INFINITY);
   });
 
   it('leaves room for people, and for the worker, which sends about 30 a minute', () => {

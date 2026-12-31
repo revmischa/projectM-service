@@ -31,8 +31,12 @@ export interface S3StorageOptions {
   /** From `s3Client`. */
   client: S3Client;
   bucket: string;
-  /** Downloads don't come from S3, where they cost more, but from what is in front of it. */
+  /**
+   * People never get a link to S3, where downloads cost more, and each request that a link is used for. These lead to
+   * what is in front of it.
+   */
   downloadUrl: Storage['downloadUrl'];
+  uploadUrl: Storage['uploadUrl'];
   partBytes?: number;
   now?: () => number;
 }
@@ -43,15 +47,17 @@ export interface S3StorageOptions {
  */
 export class S3Storage implements Storage {
   readonly downloadUrl: Storage['downloadUrl'];
+  readonly uploadUrl: Storage['uploadUrl'];
   readonly #client: S3Client;
   readonly #bucket: string;
   readonly #partBytes: number;
   readonly #now: () => number;
 
-  constructor({ client, bucket, downloadUrl, partBytes, now }: S3StorageOptions) {
+  constructor({ client, bucket, downloadUrl, uploadUrl, partBytes, now }: S3StorageOptions) {
     this.#client = client;
     this.#bucket = bucket;
     this.downloadUrl = downloadUrl;
+    this.uploadUrl = uploadUrl;
     this.#partBytes = partBytes ?? PART_BYTES;
     this.#now = now ?? Date.now;
   }
@@ -64,12 +70,6 @@ export class S3Storage implements Storage {
   #until(expiresAt: number) {
     const now = this.#now();
     return { signingDate: new Date(now), expiresIn: Math.floor((expiresAt - now) / 1000) };
-  }
-
-  /** The size is a part of the signature, so S3 refuses any other. */
-  async uploadUrl(key: string, { bytes, expiresAt }: { bytes: number; expiresAt: number }) {
-    const put = new PutObjectCommand({ ...this.#at(key), ContentLength: bytes });
-    return getSignedUrl(this.#client, put, this.#until(expiresAt));
   }
 
   async sourceUrl(key: string, { expiresAt }: { expiresAt: number }) {

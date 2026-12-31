@@ -1,5 +1,5 @@
 import { getSignedUrl } from '@aws-sdk/cloudfront-signer';
-import { dispositionOf, type Storage } from './storage.ts';
+import { dispositionOf, KEY, type Storage } from './storage.ts';
 
 export interface CloudFrontOptions {
   /** Where the bucket's files are, such as https://videos.example. */
@@ -21,5 +21,20 @@ export function cloudFrontLinks(settings: CloudFrontOptions): Storage['downloadU
     const url = new URL(`${key}?response-content-disposition=${disposition}`, base);
     const dateLessThan = new Date(options.expiresAt).toISOString();
     return getSignedUrl({ url: url.href, keyPairId, privateKey, dateLessThan });
+  };
+}
+
+/**
+ * Links to send a song. They are below `/videos/`, so that the same rule of CloudFront is for both. The signature covers
+ * the size, and `infra/edge/customer.js` lets nothing through that has another.
+ */
+export function cloudFrontUploads(settings: CloudFrontOptions): Storage['uploadUrl'] {
+  const { url: base, keyPairId, privateKey } = settings;
+  return async (key, { bytes, expiresAt }) => {
+    const [, id] = /^uploads\/(.+)$/.exec(key) ?? [];
+    if (!id || !KEY.test(key)) throw new Error(`Bad key for an upload: ${key}`);
+    const { href: url } = new URL(`videos/upload/${id}?bytes=${bytes}`, base);
+    const dateLessThan = new Date(expiresAt).toISOString();
+    return getSignedUrl({ url, keyPairId, privateKey, dateLessThan });
   };
 }

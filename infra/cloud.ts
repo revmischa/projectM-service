@@ -20,7 +20,6 @@ import {
 import type { Service } from './service.ts';
 import {
   APP,
-  fileOriginsOf,
   filesBucketName,
   functionNames,
   LOGINS,
@@ -372,9 +371,7 @@ export class AwsSite implements Site {
   async inspect(release: Release) {
     const { domain } = STAGES[this.stage];
     const { address } = await this.#site();
-    const { AWS_ACCOUNT_ID: account = '', AWS_REGION: region = '' } = this.#env;
-    const fileOrigins = fileOriginsOf(this.stage, { account, region });
-    const target = { url: siteUrl(address, domain), domain, release, fileOrigins };
+    const target = { url: siteUrl(address, domain), domain, release };
     const isLive = await waitForRelease(target);
     const problems = isLive ? await findProblems(target) : [`It doesn't show ${release.id}`];
     return { url: target.url, problems };

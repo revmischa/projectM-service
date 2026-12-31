@@ -28,6 +28,8 @@ export const MAX_QUEUED = 200;
 export const MAX_UPLOAD_BYTES = 200 * 1024 * 1024;
 export const UPLOADS_PER_DAY = 30;
 export const UPLOADS_PER_DAY_PER_IP = 60;
+/** How many links of an account may work at the same time. Each could be used more than once. */
+export const UPLOAD_LINKS_AT_ONCE = 3;
 export const KEEP_UPLOAD_MS = 3 * DAY_MS;
 /** For uploads that no video was made from. Longer than the link to upload works. */
 export const KEEP_UNUSED_UPLOAD_MS = 2 * 60 * 60 * 1000;

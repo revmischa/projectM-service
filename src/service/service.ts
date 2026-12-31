@@ -23,6 +23,7 @@ import {
   MAX_UPLOAD_BYTES,
   NO_ROOM_PER_DAY,
   tierFor,
+  UPLOAD_LINKS_AT_ONCE,
   UPLOADS_PER_DAY,
   UPLOADS_PER_DAY_PER_IP,
 } from './tiers.ts';
@@ -72,6 +73,8 @@ export interface RenderServiceOptions {
   maxQuality?: Quality;
   budget?: RenderBudget;
   creditsForSale?: boolean;
+  /** Whether we pay for each request to the storage, also if it refuses the file. */
+  isUploadBilled?: boolean;
   /** Closes a payment page, so that nobody can pay there anymore. */
   expireCheckout?: ((checkout: string) => Promise<void>) | undefined;
   log?: Log;
@@ -100,6 +103,7 @@ export class RenderService {
   /** What can be ordered, the best last. */
   readonly qualities: readonly Quality[];
   readonly #budget: RenderBudget;
+  readonly #isUploadBilled: boolean;
   readonly #expireCheckout: (checkout: string) => Promise<void>;
   readonly #log: Log;
   readonly #isPaused: () => Promise<boolean>;
@@ -115,6 +119,7 @@ export class RenderService {
     this.#startingCredits = options.startingCredits ?? 0;
     this.qualities = qualitiesUpTo(options.maxQuality ?? '4k');
     this.#budget = options.budget ?? new RenderBudget(options.store);
+    this.#isUploadBilled = options.isUploadBilled ?? false;
     this.#expireCheckout = options.expireCheckout ?? (async () => {});
     this.#log = options.log ?? (() => {});
     this.#isPaused = options.isPaused ?? (async () => false);
@@ -250,6 +255,17 @@ export class RenderService {
     throw new ServiceError('conflict', 'This account was deleted, or moved into another one');
   }
 
+  /** Someone could use each link again and again until it ends. */
+  async #checkLinks(accountId: string, now: number): Promise<void> {
+    const refusal = await this.#budget.uploadRefusal(now);
+    if (refusal) throw new ServiceError('busy', refusal);
+    const live = await this.#store.uploadsSince({ accountId }, now - UPLOAD_LINK_MS);
+    if (live < UPLOAD_LINKS_AT_ONCE) return;
+    const minutes = UPLOAD_LINK_MS / 60_000;
+    const message = `You can upload ${UPLOAD_LINKS_AT_ONCE} songs in ${minutes} minutes. Wait a bit, then try again`;
+    throw new ServiceError('rate_limited', message);
+  }
+
   /** For a file of exactly this size. */
   async createUpload({ account, ip }: Pick<Caller, 'account' | 'ip'>, bytes: number) {
     if (bytes > MAX_UPLOAD_BYTES) {
@@ -265,8 +281,10 @@ export class RenderService {
     if (!this.creditsForSale && account.credits === 0) await this.#checkFree(account.id, ip);
     const id = newId('upl');
     await this.#store.transaction(async () => {
-      await this.#store.lock([lockOf.account(account.id), ...networkLocks(ip)], now);
+      const locks = [lockOf.account(account.id), ...networkLocks(ip), lockOf.uploads];
+      await this.#store.lock(locks, now);
       await this.#checkOpen(account);
+      if (this.#isUploadBilled) await this.#checkLinks(account.id, now);
       if ((await this.#store.uploadsSince({ accountId: account.id }, since)) >= UPLOADS_PER_DAY) {
         throw new ServiceError('rate_limited', `You can upload ${UPLOADS_PER_DAY} files a day`);
       }

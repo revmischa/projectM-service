@@ -107,6 +107,8 @@ const routes = {
     method: 'post',
     path: '/v1/uploads',
     summary: 'Get a URL to upload an audio file to',
+    description:
+      'PUT the file there as the raw body, with its size as `Content-Length`. It is refused with another size, or in chunks',
     security,
     request: body(createUploadSchema),
     responses: { 201: json(uploadSchema, 'Where to PUT the file'), ...errors },

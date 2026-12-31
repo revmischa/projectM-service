@@ -34,6 +34,7 @@ Send JSON with \`Content-Type: application/json\`. Anything we don't know in it 
    To use the credits of a person's own account, ask them for a key. They can create one at the bottom of the website.
 2. \`POST /v1/uploads\` with \`{"bytes": 5242880}\`, the exact size of the audio file, returns \`id\` and
    \`url\`. \`PUT\` the file to \`url\` as the raw body.
+   Send that size as \`Content-Length\`, as most tools do by themselves, and not in chunks.
    Up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB, any common format. The link works for ${minutes(UPLOAD_LINK_MS / 1000)}. An upload that
    has started by then may take longer.
 3. \`POST /v1/renders\` with \`{"uploadId": "..."}\` returns a render.

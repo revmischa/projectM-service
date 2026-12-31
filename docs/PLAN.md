@@ -43,7 +43,7 @@ browser / agent ──► CloudFront ──┬──► S3: the page, presets, s
         │                                    │                                │
         │                         "new work" ▼          takes it, says how far it is
         │                                   SQS ──► worker on the desktop ────┘
-        └── uploads, straight to S3 ◄───────────────┘ with signed URLs
+        └── uploads, through CloudFront to S3 ◄─────┘ the worker goes to S3, with signed URLs
 ```
 
 - **What counts is in the database**: credits, the queue, and who works on what. A message, an environment of a function or

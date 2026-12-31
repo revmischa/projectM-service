@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CreateBucketCommand, type S3Client } from '@aws-sdk/client-s3';
+import { CreateBucketCommand, PutObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 import { S3Storage, s3Client } from '../../src/storage/s3.ts';
 import { type StandIn, startStandIn } from './stand-in.ts';
@@ -29,28 +29,25 @@ afterAll(async () => {
 beforeEach(async () => {
   bucket = `test-${randomUUID()}`;
   await client.send(new CreateBucketCommand({ Bucket: bucket }));
-  storage = new S3Storage({ client, bucket, downloadUrl: () => '', partBytes: 5 * MB });
+  storage = new S3Storage({
+    ...{ client, bucket, partBytes: 5 * MB },
+    ...{ downloadUrl: () => '', uploadUrl: async () => '' },
+  });
 });
 
 const inAnHour = () => ({ expiresAt: Date.now() + HOUR });
 const put = async (key: string, body: string) => {
-  const url = await storage.uploadUrl(key, { bytes: body.length, ...inAnHour() });
-  expect((await fetch(url, { method: 'PUT', body })).ok).toBe(true);
+  await client.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: body }));
 };
 
-it('gives links to send a song and to get it', async () => {
-  const link = await storage.uploadUrl('uploads/a', { bytes: 4, ...inAnHour() });
-  const asked = new URL(link).searchParams;
-  expect(asked.get('X-Amz-SignedHeaders')).toBe('content-length;host');
-  expect(Number(asked.get('X-Amz-Expires'))).toBeCloseTo(HOUR / 1000, -1);
-  // Browsers can't send a checksum of a file that isn't known when the link is made.
-  expect(link).not.toContain('checksum');
-
+it('gives the worker a link to a song', async () => {
   expect(await storage.exists('uploads/a')).toBe(false);
   await put('uploads/a', 'song');
   expect(await storage.exists('uploads/a')).toBe(true);
   expect(await storage.size('uploads/a')).toBe(4);
-  const source = await fetch(await storage.sourceUrl('uploads/a', inAnHour()));
+  const link = await storage.sourceUrl('uploads/a', inAnHour());
+  expect(Number(new URL(link).searchParams.get('X-Amz-Expires'))).toBeCloseTo(HOUR / 1000, -1);
+  const source = await fetch(link);
   expect(await source.text()).toBe('song');
 });
 

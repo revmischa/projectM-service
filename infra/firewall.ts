@@ -14,6 +14,8 @@ const LIMITS = {
   back: 1000,
   /** A player asks again each time someone moves around in a video. */
   videos: 3000,
+  /** For each link to send a song, from everywhere together. One is enough, and the others are for a bad connection. */
+  upload: 10,
 };
 
 /**
@@ -78,4 +80,28 @@ export const firewallRules: Rule[] = [
   // On its own, so that visitors next to the worker don't use up what it needs.
   limitPerAddress('back-per-address', 1, LIMITS.back, path('/v1/back/')),
   limitPerAddress('videos-per-address', 2, LIMITS.videos, path('/videos/')),
+  // S3 charges for each request that a link is used for. Each link has a path of its own.
+  {
+    Name: 'uses-per-upload',
+    Priority: 3,
+    Action: { Block: {} },
+    Statement: {
+      RateBasedStatement: {
+        ...{ Limit: LIMITS.upload, EvaluationWindowSec: WINDOW_SECONDS },
+        AggregateKeyType: 'CUSTOM_KEYS',
+        CustomKeys: [
+          {
+            UriPath: {
+              TextTransformations: [
+                { Priority: 0, Type: 'URL_DECODE' },
+                { Priority: 1, Type: 'NORMALIZE_PATH' },
+              ],
+            },
+          },
+        ],
+        ScopeDownStatement: path('/videos/upload/'),
+      },
+    },
+    VisibilityConfig: countOnly('uses-per-upload'),
+  },
 ];

@@ -48,11 +48,6 @@ export const customerBucketName = (
   stage: Stage,
   { account, region }: { account: string; region: string },
 ) => `${APP}-customers-${stage}-${account}-${region}`;
-/** Where the page of a stage sends songs. None if it takes no songs yet. */
-export const fileOriginsOf = (stage: Stage, place: { account: string; region: string }) =>
-  STAGES[stage].hasApi
-    ? [`https://${customerBucketName(stage, place)}.s3.${place.region}.amazonaws.com`]
-    : [];
 /** The two Web Functions. The watcher goes by these names, so they have to be made with them. */
 export const functionNames = (stage: Stage) => ({
   public: `${APP}-${stage}-public`,

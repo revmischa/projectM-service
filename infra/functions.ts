@@ -2,7 +2,7 @@ import * as AWS from '@alchemy.run/aws';
 import * as Output from 'alchemy/Output';
 import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
-import { BEHAVIOR_DEFAULTS } from './api.ts';
+import { ALL_METHODS, BEHAVIOR_DEFAULTS } from './api.ts';
 import { SECRETS_OF, secretName, secretsPath } from './secrets.ts';
 import type { Settings } from './settings.ts';
 import {
@@ -68,7 +68,8 @@ export function rightsOf(
   const files =
     role === 'public'
       ? [
-          allow(['s3:GetObject', 's3:PutObject', 's3:DeleteObject'], `${bucket}/uploads/*`),
+          // CloudFront puts songs there.
+          allow(['s3:GetObject', 's3:DeleteObject'], `${bucket}/uploads/*`),
           // Only the worker makes videos, with links from the back.
           allow(['s3:GetObject', 's3:DeleteObject'], `${bucket}/videos/*`),
         ]
@@ -177,15 +178,7 @@ export const functionBehaviors = (
   pathPattern,
   targetOriginId,
   viewerProtocolPolicy: 'https-only' as const,
-  allowedMethods: ['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'POST', 'DELETE'] as (
-    | 'GET'
-    | 'HEAD'
-    | 'OPTIONS'
-    | 'PUT'
-    | 'PATCH'
-    | 'POST'
-    | 'DELETE'
-  )[],
+  allowedMethods: ALL_METHODS,
   cachedMethods: ['GET' as const, 'HEAD' as const],
   // CloudFront can't, for what it doesn't keep.
   compress: false,

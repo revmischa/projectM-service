@@ -353,6 +353,25 @@ describe('createRender', () => {
     await expect(h.upload(account)).rejects.toThrow('our limit for today');
   });
 
+  it('limits the links to send songs where each use of one costs something', async () => {
+    await h.close();
+    h = await harness({ limits: { perDay: 4 }, isUploadBilled: true });
+    const people = await inOrder([1, 2, 3], (n) => h.service.createAccount(`192.0.2.${n}`));
+    const ask = (n: number) =>
+      h.service.createUpload({ account: people[n]?.account ?? h.account, ip: `192.0.2.${n}` }, 4);
+    const together = await Promise.allSettled(Array.from({ length: 5 }, () => ask(0)));
+    expect(together.filter(({ status }) => status === 'fulfilled')).toHaveLength(3);
+    await expect(ask(0)).rejects.toThrow('You can upload 3 songs in 15 minutes');
+    h.clock.now += 15 * 60_000;
+    await ask(0);
+    await ask(1);
+    // Half as many again as there are videos in a day, for everybody together.
+    await ask(1);
+    await expect(ask(2)).rejects.toThrow('our limit for today');
+    h.clock.now += DAY;
+    await ask(2);
+  });
+
   it('takes a song from someone who still has credits when the free videos are used up', async () => {
     for (let i = 0; i < 3; i++) await finished();
     expect((await finished(PAID_SPEC)).status).toBe('done');
