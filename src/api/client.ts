@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import type { Context } from 'hono';
-import { ServiceError } from '../service/errors.ts';
+import { MinuteLimitError } from '../service/errors.ts';
 import { joinNetworks, limitsFor, networksOf } from '../service/network.ts';
 
 const MINUTE_MS = 60_000;
@@ -65,7 +65,7 @@ export function requestLimit(perMinute: number, now: () => number = Date.now) {
       const count = (counts.get(network) ?? 0) + 1;
       counts.set(network, count);
       if (count > limit) {
-        throw new ServiceError('rate_limited', 'Too many requests. Wait a minute');
+        throw new MinuteLimitError(now());
       }
     }
   };

@@ -694,6 +694,8 @@ async function freshUrl(card, render) {
 async function checkSending(url) {
   const answer = await fetch(url, { method: 'HEAD' }).catch(() => null);
   if (![429, 503].includes(answer?.status)) return;
+  // Only the limit for a minute says when to try again. There is no text in an answer to HEAD.
+  if (answer.headers.has('retry-after')) throw new Error('Too many requests. Wait a minute');
   throw new Error(
     answer.headers.has('lambda-web-error-type')
       ? withoutAnswer(answer)
