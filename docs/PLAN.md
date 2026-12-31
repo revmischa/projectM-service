@@ -366,7 +366,7 @@ So far there is one result, from the same desktop, on 8 CPU threads and at the p
 |             | Free         | Paid                      |
 | ----------- | ------------ | ------------------------- |
 | Quality     | 720p, 30 fps | 1080p or 4K, 30 or 60 fps |
-| Length      | 6 minutes    | 20 minutes                |
+| Length      | 6 minutes    | 15 minutes                |
 | Renders     | 3 a day      | by credit                 |
 | Videos kept | 3 days       | 30 days                   |
 
@@ -377,7 +377,7 @@ together, and count each time something is rendered, so a busy day or month can'
 In the code 1080p costs 1 credit and 4K costs 3, and 5 credits are $5. Those are placeholders until the
 benchmark is done. Whatever the price, sell credits in packs: card fees have a fixed part of around 30
 cents, which would eat a third of a $1 sale. A failed render gives the credits back. The price should
-also depend on the length: 20 minutes cost five times as much to render as 4.
+also depend on the length: 15 minutes cost almost four times as much to render as 4.
 
 ## Presets, filters and retries
 
@@ -464,7 +464,8 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
 - **Free renders** are limited per account and per IP address, with one at a time per account and a
   cap on the queue. Failed ones have a limit of their own. An IPv6 address counts as its /56 network, with a
   wider limit for the /48 around it.
-  Accounts are free to make, so before the preview creating one needs a Turnstile check.
+  Accounts are free to make, so creating one gets a Turnstile check early in the preview, and at once if a few
+  people use up the videos of a day. Until then the limits for everyone hold the cost.
 - **Addresses** are stored as a keyed hash and cleared after a day, which is as far as the limits look
   back. File names never leave the browser.
 - **Sessions** are cookies that scripts can't read. A request that changes something has to come from our own
@@ -503,7 +504,7 @@ API doesn't insist, since scripts and browsers without passkeys can buy too.
    - [Logs and costs](#logs-and-costs), from the first render on, so that there are numbers to set prices with.
    - On the desktop, a user of its own, rootless Docker and a disk of fixed size. No songs of strangers before that.
    - A setting for the highest quality on offer.
-   - A budget alert, an alarm that turns the function off, and a Turnstile check on new accounts.
+   - A budget alert, and an alarm that turns the function off. A Turnstile check on new accounts can follow in the first days.
    - A test of the loops and samples for flashes and patterns with a proper tool.
    - A test of signing in with real passkeys and Google.
 8. **Making a video, done well**, before uploads open:
