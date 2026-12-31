@@ -6,6 +6,9 @@ const $ = (id) => document.getElementById(id);
 const isOpen = !('soon' in document.documentElement.dataset);
 const PAGE = 60;
 const FIRST_POLL_MS = 1500;
+/** For a video that only waits. There can be several, and the firewall counts what each asks. */
+const QUEUED_POLL_MS = 5000;
+const AFTER_ERROR_MS = 7500;
 
 /** Builds an element. Text goes in as text, so preset names can't inject markup. */
 function el(tag, props = {}, ...children) {
@@ -612,7 +615,7 @@ function drawVideo(card, render) {
           ...notifyButton(),
         ]
       : [el('p', { className: 'hint', textContent: statusText(render) })]),
-    ...(render.status === 'queued' ? [cancelButton(render)] : []),
+    ...(render.status === 'queued' ? [cancelButton(card, render)] : []),
     ...(render.videoUrl ? finished(card, render) : []),
   );
   if (render.status === 'failed') {
@@ -631,16 +634,19 @@ async function watch(card, progress, render) {
   let now = render;
   let wait = FIRST_POLL_MS;
   while (now.status === render.status) {
-    await new Promise((resolve) => setTimeout(resolve, wait));
+    await new Promise((resolve) => {
+      card.askNow = resolve;
+      setTimeout(resolve, wait);
+    });
     if (!card.isConnected) return;
     try {
       now = await call('GET', `/v1/renders/${render.id}`);
       progress.update(now);
       showInTitle(now, progress);
-      wait = FIRST_POLL_MS;
+      wait = now.status === 'queued' ? QUEUED_POLL_MS : FIRST_POLL_MS;
     } catch {
       // Probably a dropped connection. Keep trying, but slower.
-      wait = FIRST_POLL_MS * 5;
+      wait = AFTER_ERROR_MS;
     }
   }
   drawVideo(card, now);
@@ -650,10 +656,14 @@ async function watch(card, progress, render) {
   if (!isWorking(now)) await showAccount().catch(() => {});
 }
 
-function cancelButton(render) {
+function cancelButton(card, render) {
   const button = el('button', { type: 'button', className: 'quiet', textContent: 'Cancel' });
-  // The next poll shows that it was canceled.
-  button.onclick = () => run(button, () => call('DELETE', `/v1/renders/${render.id}`));
+  button.onclick = () =>
+    run(button, async () => {
+      await call('DELETE', `/v1/renders/${render.id}`);
+      // The answer shows that it was canceled.
+      card.askNow?.();
+    });
   return button;
 }
 

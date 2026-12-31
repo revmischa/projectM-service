@@ -1761,6 +1761,34 @@ it('gets new links when the old ones have expired', async () => {
   expect(asked).toBe(0);
 });
 
+it('asks less often about a video that waits than about one in the making', async () => {
+  const asked: number[] = [];
+  page.on('request', (request) => {
+    if (/\/v1\/renders\/ren_/.test(request.url())) asked.push(Date.now());
+  });
+  const gaps = () => asked.slice(1).map((at, i) => at - (asked[i] ?? 0));
+  const { claimRender } = h.store;
+  h.store.claimRender = async () => undefined;
+  const isDone = Promise.withResolvers<void>();
+  h.renderer.during = () => isDone.promise;
+  await page.locator('#file').setInputFiles(song);
+  await button('Make the video').click();
+  await expect.poll(() => asked.length, { timeout: 15_000 }).toBe(3);
+  for (const gap of gaps()) expect(gap).toBeGreaterThan(4500);
+  // It shows at once that it was canceled, and not with the next answer.
+  await button('Cancel').click();
+  await page.getByText('You canceled this').waitFor({ timeout: 2000 });
+
+  h.store.claimRender = claimRender;
+  await button('Make the video').click();
+  await page.getByRole('progressbar').waitFor({ timeout: 15_000 });
+  asked.length = 0;
+  await expect.poll(() => asked.length, { timeout: 15_000 }).toBe(4);
+  for (const gap of gaps()) expect(gap).toBeLessThan(3000);
+  isDone.resolve();
+  await page.getByRole('link', { name: 'Download' }).waitFor();
+});
+
 it('keeps the focus on Cancel while it waits', async () => {
   h.store.claimRender = async () => undefined;
   await page.locator('#file').setInputFiles(song);

@@ -1,7 +1,7 @@
 import type { WebACLProps } from '@alchemy.run/aws/WAFv2/WebACL';
 
 /**
- * Requests of one address in five minutes, for the whole site. A tab with five videos in the making sends 1300, the
+ * Requests of one address in five minutes, for the whole site. A tab with five videos in the making sends 450, the
  * worker 150, and a player one each time someone moves around in a video.
  */
 const REQUESTS_PER_ADDRESS = 3000;
