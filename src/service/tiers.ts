@@ -11,7 +11,8 @@ export interface Tier {
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const FREE: Tier = { maxDurationSeconds: 6 * 60, keepVideoMs: 3 * DAY_MS, maxActive: 1 };
-export const PAID: Tier = { maxDurationSeconds: 20 * 60, keepVideoMs: 30 * DAY_MS, maxActive: 5 };
+/** A link to watch a video works for 15 minutes, and a longer one would need a new link while it plays. */
+export const PAID: Tier = { maxDurationSeconds: 15 * 60, keepVideoMs: 30 * DAY_MS, maxActive: 5 };
 
 export const FREE_RENDERS_PER_DAY = 3;
 /** Accounts cost nothing to make, so free renders are also counted by IP address. */

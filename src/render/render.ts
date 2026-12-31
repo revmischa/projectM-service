@@ -242,7 +242,7 @@ async function isPlainFile(path: string): Promise<boolean> {
 
 /**
  * Around four times what eight CPU threads need, so only a hang gets here. A GPU is much faster at the
- * long ones. The most is for a song of 20 minutes in 4K, which would otherwise get most of a day.
+ * long ones. The most is for a song of 15 minutes in 4K60, which would otherwise get most of a day.
  */
 export function renderTimeoutMs(
   { quality, fps }: RenderSpec,

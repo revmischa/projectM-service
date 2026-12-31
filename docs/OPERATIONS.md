@@ -341,7 +341,7 @@ Files the service writes can only be read by the user it runs as.
 
 ## Disk space
 
-A 20 minute video in 4K60 can take 9 GB, and twice that in `DATA_DIR/work` while it is being made. The renderer
+A 15 minute video in 4K60 can take 7 GB, and twice that in `DATA_DIR/work` while it is being made. The renderer
 is stopped when a file gets over 12 GB, or all its files together over 24 GB. That is checked once a second and doesn't see
 deleted files that are still open, so only a disk of a fixed size is a real limit. Use a disk of its own for
 `DATA_DIR`, so that a full one doesn't stop the machine, and set an alert on the free space.

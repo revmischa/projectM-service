@@ -522,7 +522,7 @@ describe('createRender', () => {
   });
 
   it('takes only so many videos a day from someone that it has no room for', async () => {
-    // Enough for a song, and for no video of 20 minutes.
+    // Enough for a song, and for no video as long as this.
     h.disk.free = 6e9;
     h.renderer.durationSeconds = 1200;
     for (let i = 0; i < 10; i++) {
