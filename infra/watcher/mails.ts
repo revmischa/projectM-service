@@ -36,10 +36,13 @@ export interface Off {
 
 export function offMail(role: Role, { spent, name, isDone, isNoted, isBackOff }: Off): Mail {
   const cost = spentText(role, spent);
+  const turnOn = `To do after midnight UTC, if it is still off: ${byHand(name, RATE_LIMIT)}`;
   if (!isDone) {
+    // Without a note, the next day doesn't turn it on again.
+    const later = isNoted ? '' : `\n\n${turnOn}`;
     return {
       subject: 'PLEASE ACT: over its cost limit, and still running',
-      text: `To do now: ${byHand(name, 0)} That stops the cost.\n\n${cost} Turning it off by itself failed. It tries again every five minutes.`,
+      text: `To do now: ${byHand(name, 0)} That stops the cost.${later}\n\n${cost} Turning it off by itself failed. It tries again every five minutes.`,
     };
   }
   const goesOn =
@@ -48,7 +51,7 @@ export function offMail(role: Role, { spent, name, isDone, isNoted, isBackOff }:
   if (!isNoted) {
     return {
       subject: 'PLEASE ACT TOMORROW: turned off, and may not come back by itself',
-      text: `To do after midnight UTC, if it is still off: ${byHand(name, RATE_LIMIT)}\n\n${happened}`,
+      text: `${turnOn}\n\n${happened}`,
     };
   }
   return {

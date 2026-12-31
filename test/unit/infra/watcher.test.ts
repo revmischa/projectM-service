@@ -237,9 +237,21 @@ describe('when something fails', () => {
     // What to do comes first.
     expect(world.texts[0]).toMatch(/^To do now: .*function visitors.* to 0\./);
     expect(world.texts[1]).toContain('No videos are being made');
+    // That is noted, so it comes back by itself.
+    expect(world.texts[0]).not.toContain('after midnight');
     world.broken.clear();
     await run('25T10:05:00');
     expect(world.functions.public).toBe(0);
+  });
+
+  it('says that it has to be turned on by hand if nobody will know why it is off', async () => {
+    world.broken = new Set(['set public', 'read']);
+    world.spent.public = 1;
+    await expect(run('25T10:00:00')).rejects.toThrow('set public is broken');
+    expect(world.mails).toEqual([expect.stringMatching(/^PLEASE ACT/)]);
+    expect(world.texts[0]).toMatch(
+      /^To do now: .* to 0\..*\n\nTo do after midnight UTC.* to 100\./,
+    );
   });
 
   it('never writes over what it could not read', async () => {

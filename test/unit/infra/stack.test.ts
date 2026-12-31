@@ -579,6 +579,12 @@ it('sends an email for each alarm, and when it is over', () => {
     // AWS takes no more.
     expect(Props.AlarmDescription.length).toBeLessThanOrEqual(1024);
   }
+  // Someone may have turned off everything by hand, and only they can turn it on again.
+  for (const id of ['WatcherFails', 'WatcherStopped']) {
+    expect(propsOf(dev, id).AlarmDescription).toMatch(
+      /If it says OK, it is over\. If you set the rate limits to 0, set both back to 100/,
+    );
+  }
   // Without data there is nobody who listens, or nothing that watches.
   const silent = alarms.filter(({ Props }) => Props.TreatMissingData === 'breaching');
   expect(silent.map(({ Props }) => Props.MetricName).sort()).toEqual([
