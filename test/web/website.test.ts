@@ -1720,6 +1720,18 @@ it('says so when there were only too many requests in a minute', async () => {
   await page.getByRole('alert').getByText('Too many requests. Wait a minute').waitFor();
 });
 
+it('says that the service is off, also if the answer to a download says when to try again', async () => {
+  await make();
+  await page.route(/\/files\/videos\//, (route) =>
+    route.fulfill({ status: 503, headers: { ...off, 'retry-after': '20' } }),
+  );
+  await page.getByRole('link', { name: 'Download' }).click();
+  await page
+    .getByRole('alert')
+    .getByText(/taking a break/)
+    .waitFor();
+});
+
 it('gets new links when the old ones have expired', async () => {
   await make();
   const video = videos().first().locator('video');
