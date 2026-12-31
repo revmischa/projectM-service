@@ -187,6 +187,11 @@ describe('dev', () => {
     expect(dev.resources.Files).toBeUndefined();
   });
 
+  it('has the same firewall as prod will have, so that its rules can be tried', () => {
+    expect(propsOf(dev, 'Firewall').rules).toEqual(firewallRules);
+    expect(propsOf(dev, 'Site').webAclId).toBeDefined();
+  });
+
   it('has tags on all that can have them, so that its cost can be seen', () => {
     const without = Object.entries(dev.resources).filter(([, { Props }]) => !Props.tags);
     expect(without.map(([, { Type }]) => Type.replace('AWS.', '')).sort()).toEqual([
@@ -243,6 +248,27 @@ describe('dev', () => {
     ]);
     // No page sends anything to S3 itself.
     expect(cors).toBeUndefined();
+  });
+
+  it('counts each song that arrives, and lets only this bucket do so', () => {
+    const { bucketName } = propsOf(dev, 'Customers');
+    const [bound] = dev.bindings.Customers as unknown as {
+      data: { notificationConfiguration: { QueueConfigurations: unknown[] } };
+    }[];
+    expect(bound?.data.notificationConfiguration.QueueConfigurations).toMatchObject([
+      {
+        Events: ['s3:ObjectCreated:*'],
+        Filter: { Key: { FilterRules: [{ Name: 'prefix', Value: 'uploads/' }] } },
+      },
+    ]);
+    const { queueName, policy } = propsOf(dev, 'Uploads');
+    expect(propsOf(dev, 'Watcher').env.UPLOADS_QUEUE).toBe(queueName);
+    expect(policy.Statement).toMatchObject([
+      {
+        ...{ Principal: { Service: 's3.amazonaws.com' }, Action: ['sqs:SendMessage'] },
+        Condition: { ArnEquals: { 'aws:SourceArn': `arn:aws:s3:::${bucketName}` } },
+      },
+    ]);
   });
 
   it('keeps files longer than the service does, and deletes what it forgot', () => {
@@ -589,7 +615,7 @@ describe('the watcher', () => {
         'PUBLIC_FUNCTION',
         'SITE_URL',
       ],
-      ...['STAGE', 'STATE_PARAMETER', 'TOKEN_PARAMETER'],
+      ...['STAGE', 'STATE_PARAMETER', 'TOKEN_PARAMETER', 'UPLOADS_QUEUE'],
     ]);
   });
 });

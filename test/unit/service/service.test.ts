@@ -6,7 +6,12 @@ import { RenderError } from '../../../src/render/render.ts';
 import { RenderBudget, type RenderLimits } from '../../../src/service/budget.ts';
 import { FAILURES, LocalQueue } from '../../../src/service/queue.ts';
 import type { PresetSelection } from '../../../src/service/selection.ts';
-import { UPLOADS_PER_DAY } from '../../../src/service/tiers.ts';
+import {
+  BILLED_UPLOADS_PER_DAY,
+  BILLED_UPLOADS_PER_DAY_PER_IP,
+  UPLOADS_PER_DAY,
+  UPLOADS_PER_DAY_PER_IP,
+} from '../../../src/service/tiers.ts';
 import { TROUBLES } from '../../../src/service/troubles.ts';
 import { uploadKey, videoKey } from '../../../src/storage/storage.ts';
 import { DAY, FREE_SPEC, harness, id, inOrder, PAID_SPEC } from './harness.ts';
@@ -372,6 +377,24 @@ describe('createRender', () => {
     await ask(2);
   });
 
+  it("doesn't let a few use up what everybody together may upload there", async () => {
+    await h.close();
+    h = await harness({ limits: { perDay: 50 }, isUploadBilled: true });
+    const sent: number[] = [];
+    for (const n of [1, 2, 3]) {
+      const { account } = await h.service.createAccount('192.0.2.8');
+      sent[n - 1] = 0;
+      for (let i = 0; i < 12; i++) {
+        // Or only three links would work at once.
+        h.clock.now += 6 * 60_000;
+        const asked = h.service.createUpload({ account, ip: '192.0.2.8' }, 4);
+        if (await asked.then(Boolean, () => false)) sent[n - 1] = (sent[n - 1] ?? 0) + 1;
+      }
+    }
+    expect(sent).toEqual([BILLED_UPLOADS_PER_DAY, BILLED_UPLOADS_PER_DAY, 0]);
+    expect(BILLED_UPLOADS_PER_DAY_PER_IP).toBe(20);
+  });
+
   it('takes a song from someone who still has credits when the free videos are used up', async () => {
     for (let i = 0; i < 3; i++) await finished();
     expect((await finished(PAID_SPEC)).status).toBe('done');
@@ -514,10 +537,12 @@ describe('createRender', () => {
   });
 
   it('limits uploads per account and per IP address', async () => {
-    for (let i = 0; i < 30; i++) await h.service.createUpload(h.caller, 4);
+    expect(UPLOADS_PER_DAY_PER_IP).toBe(2 * UPLOADS_PER_DAY);
+    for (let i = 0; i < UPLOADS_PER_DAY; i++) await h.service.createUpload(h.caller, 4);
     await expect(h.service.createUpload(h.caller, 4)).rejects.toThrow(code('rate_limited'));
     const { account } = await h.service.createAccount('192.0.2.7');
-    for (let i = 0; i < 30; i++) await h.service.createUpload({ ...h.caller, account }, 4);
+    for (let i = 0; i < UPLOADS_PER_DAY; i++)
+      await h.service.createUpload({ ...h.caller, account }, 4);
     const third = (await h.service.createAccount('192.0.2.7')).account;
     await expect(h.service.createUpload({ ...h.caller, account: third }, 4)).rejects.toThrow(
       'from your network today',

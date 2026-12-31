@@ -12,6 +12,8 @@ import { newSeed, type PresetSelection, replacePresets, resolveSelection } from 
 import { type Account, lockOf, type Render, type Store } from './store.ts';
 import {
   ACCOUNTS_PER_DAY_PER_IP,
+  BILLED_UPLOADS_PER_DAY,
+  BILLED_UPLOADS_PER_DAY_PER_IP,
   creditCost,
   FAILED_RENDERS_PER_DAY,
   FAILED_RENDERS_PER_DAY_PER_IP,
@@ -285,11 +287,14 @@ export class RenderService {
       await this.#store.lock(locks, now);
       await this.#checkOpen(account);
       if (this.#isUploadBilled) await this.#checkLinks(account.id, now);
-      if ((await this.#store.uploadsSince({ accountId: account.id }, since)) >= UPLOADS_PER_DAY) {
-        throw new ServiceError('rate_limited', `You can upload ${UPLOADS_PER_DAY} files a day`);
+      const [perAccount, perNetwork] = this.#isUploadBilled
+        ? [BILLED_UPLOADS_PER_DAY, BILLED_UPLOADS_PER_DAY_PER_IP]
+        : [UPLOADS_PER_DAY, UPLOADS_PER_DAY_PER_IP];
+      if ((await this.#store.uploadsSince({ accountId: account.id }, since)) >= perAccount) {
+        throw new ServiceError('rate_limited', `You can upload ${perAccount} files a day`);
       }
       if (
-        await isAtStoredLimit(ip, UPLOADS_PER_DAY_PER_IP, (network) =>
+        await isAtStoredLimit(ip, perNetwork, (network) =>
           this.#store.uploadsSince({ ip: network }, since),
         )
       ) {

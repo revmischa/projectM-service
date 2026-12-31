@@ -123,6 +123,9 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
    aws pricing-plan-manager create-subscription --region us-east-1 --plan-family CloudFront --plan-tier FREE \
      --resource-arns "$DISTRIBUTION" "$FIREWALL" "arn:aws:route53:::hostedzone/$ZONE"
    ```
+
+   For `dev`, leave out the hosted zone. AWS doesn't delete a distribution that has a plan, so before `pnpm site destroy dev`, end
+   it with `aws pricing-plan-manager cancel-subscription`. A free one ends at once.
 5. Switch on the tags, see [Spending](#spending).
 
 ## Costs
@@ -142,9 +145,9 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
   on the plan. `dev` adds only what `prod` doesn't have.
 - **The key** gets new material each year. That adds $1 a month after the first year, and $1 after the second, up to $3.
 - **Before the plan**, the firewall also costs $0.60 per million requests.
-- **Without the plan**, as `dev` always is, CloudFront has 1 TB, 10 million requests and 2 million runs of functions a month
+- **Without the plan**, CloudFront has 1 TB, 10 million requests and 2 million runs of functions a month
   for free, for the whole account. Each request runs up to two functions. After that it is from $0.085 per GB, $1 per
-  million requests and $0.10 per million runs, and **nothing stops it**. So the address of `dev` isn't for the public.
+  million requests and $0.10 per million runs, and **nothing stops it**. So put `dev` on a free plan too, and still don't give its address to the public.
 - **Requests to S3** come from CloudFront, once for each file and place that asks, and never for an address that the release
   doesn't have.
 - **After `pnpm site destroy dev`** nothing of `dev` costs anything, and its database, videos and secrets are gone. What only `dev` showed goes with the next
@@ -236,7 +239,7 @@ the watcher. So a rush on the first doesn't stop videos in the making.
 | Alerts                        | A topic that sends emails. **AWS sends one with a link first, and nothing else arrives before somebody opens that**                                                                                                                                                                                                            |
 | Watcher                       | Turns the service off before it costs too much, see [below](#the-limit-on-cost)                                                                                                                                                                                                                                                |
 
-With a domain, the firewall blocks an address with a plain 403 while it sends more than this in five minutes:
+With the API, the firewall blocks an address with a plain 403 while it sends more than this in five minutes:
 
 | Path               | Requests | Who needs them                                                               |
 | ------------------ | -------- | ---------------------------------------------------------------------------- |
@@ -247,9 +250,9 @@ With a domain, the firewall blocks an address with a plain 403 while it sends mo
 It also blocks each link to send a song after 10 requests in five minutes, wherever they come from. S3 charges for each one.
 
 The service has a limit of its own of 600 in a minute, and says why, but each copy of it counts by itself. The four rules are part of
-the free plan, which allows five. AWS takes up to some minutes to notice, and counts only roughly. `dev` has no firewall. Outside
+the free plan, which allows five. AWS takes up to some minutes to notice, and counts only roughly. Outside
 the plan, [one costs](https://aws.amazon.com/waf/pricing/) $5 a month and $1 for each rule, and from February 2027 $7.30 a month whatever
-its rules. Both are by the hour, with $0.60 per million requests on top, so trying the rules there for an afternoon costs cents.
+its rules. Both are by the hour, with $0.60 per million requests on top, so `dev` costs cents until it is on the plan.
 
 `infra/functions.ts` has the settings of the service, and the limits for everyone together. `PROXIES` is 2: CloudFront adds the
 visitor to `X-Forwarded-For`, and Lambda adds CloudFront. What a visitor puts there itself comes before both and doesn't count.
@@ -320,6 +323,9 @@ used since midnight in UTC, and multiplies that with [Lambda's prices](https://a
 It adds what the database has cost, at [$8 for a million DPUs](https://aws.amazon.com/rds/aurora/dsql/pricing/), to both, since AWS doesn't say which of them used
 it. So the three together stay below $3 a day. Visitors reach their limit first. By then,
 their use of the database can have taken up to about half of the $2 for videos and payments.
+
+To the visitors, it also adds each song that arrives in the bucket. A link can be used more than once, and S3 has no free count of its
+requests. So S3 sends a message to the queue `trackmelt-<stage>-uploads` for each one. Nobody reads it, but AWS counts what it gets.
 
 | When                                | Visitors, $1 a day                                 | Videos and payments, $2 a day |
 | ----------------------------------- | -------------------------------------------------- | ----------------------------- |

@@ -3,7 +3,8 @@
 //
 // Nothing here is decoded or tidied up. The firewall counts by path, so each link has to have only one way to write it.
 
-const READ_ONLY = ['host', 'content-length', 'via'];
+// A function can't take these out.
+const READ_ONLY = ['host', 'content-length', 'via', 'cdn-loop'];
 
 function refuse(statusCode, statusDescription) {
   return { statusCode, statusDescription, headers: { 'cache-control': { value: 'no-store' } } };

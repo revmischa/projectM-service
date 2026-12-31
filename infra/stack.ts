@@ -160,7 +160,7 @@ const site = Effect.gen(function* () {
   const response = yield* AWS.CloudFront.Function('Response', {
     code: responseFunction(),
   });
-  const firewall = domain ? yield* createFirewall : undefined;
+  const firewall = yield* createFirewall;
   const certificate = domain ? yield* createCertificate(domain) : undefined;
   const api = hasApi ? yield* createService() : undefined;
 
@@ -193,7 +193,7 @@ const site = Effect.gen(function* () {
       ],
     },
     httpVersion: 'http2and3',
-    ...(firewall ? { webAclId: firewall.webAclArn } : {}),
+    webAclId: firewall.webAclArn,
     viewerCertificate: certificate
       ? {
           acmCertificateArn: certificate.certificateArn,
@@ -222,7 +222,7 @@ const site = Effect.gen(function* () {
     functions: [request.functionName, response.functionName],
     // For the plan, see docs/HOSTING.md.
     distribution: distribution.distributionArn,
-    ...(firewall ? { firewall: firewall.webAclArn } : {}),
+    firewall: firewall.webAclArn,
     ...(api ? { api: api.outputs } : {}),
   };
 });

@@ -55,6 +55,8 @@ export const functionNames = (stage: Stage) => ({
 });
 
 export const queueName = (stage: Stage) => `${APP}-${stage}-work`;
+/** Nobody reads it. AWS counts what it gets, which is one message for each song that arrives. */
+export const uploadsQueueName = (stage: Stage) => `${APP}-${stage}-uploads`;
 /** The role that lets the worker listen to the queue. */
 export const listenerName = (stage: Stage) => `${APP}-${stage}-listener`;
 export const listenerArn = (stage: Stage, account: string) =>

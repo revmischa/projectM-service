@@ -16,6 +16,7 @@ import {
   type Stage,
   siteUrl,
   tagsFor,
+  uploadsQueueName,
 } from './stage.ts';
 import { RATE_LIMIT } from './watcher/decide.ts';
 import { siteName } from './watcher/mails.ts';
@@ -170,6 +171,50 @@ const createQueue = (stage: Stage) =>
     tags: tagsFor(stage, 'api'),
   });
 
+/**
+ * S3 has no free count of requests. A link can be used more than once, so the watcher counts these messages.
+ */
+const countUploads = ({ stage, settings }: Place, bucket: AWS.S3.Bucket) =>
+  Effect.gen(function* () {
+    const { account, region } = placeOf(settings);
+    const name = uploadsQueueName(stage);
+    const queue = yield* AWS.SQS.Queue('Uploads', {
+      queueName: name,
+      // The shortest that there is.
+      messageRetentionPeriod: '1 minute',
+      sqsManagedSseEnabled: true,
+      policy: {
+        Version: '2012-10-17',
+        Statement: [
+          {
+            Effect: 'Allow',
+            Principal: { Service: 's3.amazonaws.com' },
+            Action: ['sqs:SendMessage'],
+            Resource: [`arn:aws:sqs:${region}:${account}:${name}`],
+            Condition: {
+              StringEquals: { 'aws:SourceAccount': account },
+              ArnEquals: {
+                'aws:SourceArn': `arn:aws:s3:::${customerBucketName(stage, { account, region })}`,
+              },
+            },
+          },
+        ],
+      },
+      tags: tagsFor(stage, 'api'),
+    });
+    yield* bucket.bind('CountUploads', {
+      notificationConfiguration: {
+        QueueConfigurations: [
+          {
+            QueueArn: queue.queueArn,
+            Events: ['s3:ObjectCreated:*'],
+            Filter: { Key: { FilterRules: [{ Name: 'prefix', Value: 'uploads/' }] } },
+          },
+        ],
+      },
+    });
+  });
+
 /** The back function gives this to the worker, for an hour each time, and nobody else can. */
 const createListener = ({ stage, settings }: Place, back: AWS.Lambda.WebFunction) => {
   const { account, region } = placeOf(settings);
@@ -235,6 +280,7 @@ const createWatcher = (
         PUBLIC_FUNCTION: names.public,
         BACK_FUNCTION: names.back,
         DATABASE_ID: database.clusterId,
+        UPLOADS_QUEUE: uploadsQueueName(stage),
         STATE_PARAMETER: stateName,
         TOKEN_PARAMETER: tokenName,
         ALERTS_TOPIC: topic.topicArn,
@@ -426,7 +472,7 @@ export const createApi = (
 ) =>
   Effect.gen(function* () {
     const { stage, settings } = place;
-    yield* createCustomerBucket(place, site);
+    yield* countUploads(place, yield* createCustomerBucket(place, site));
     yield* createListener(place, back);
     const topic = yield* AWS.SNS.Topic('Alerts', {
       topicName: `${APP}-${stage}-alerts`,

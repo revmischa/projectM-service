@@ -205,13 +205,14 @@ describe('a signed link', () => {
   it('takes nothing to S3 that could make it refuse the file', () => {
     const asked = {
       ...{ ...length('4'), host: { value: 'site.example' }, via: { value: '2.0 x' } },
+      ...{ 'cdn-loop': { value: 'x' } },
       ...{ 'if-none-match': { value: '*' }, 'if-match': { value: 'a' } },
       ...{ 'content-md5': { value: 'a' }, 'x-amz-acl': { value: 'public-read' } },
       ...{ 'x-amz-checksum-crc32': { value: 'a' }, expect: { value: '100-continue' } },
       ...{ 'content-type': { value: 'audio/mpeg' }, cookie: { value: 'a=b' } },
     };
     const { headers } = pass('PUT', UPLOAD, size('4'), asked);
-    expect(Object.keys(headers).sort()).toEqual(['content-length', 'host', 'via']);
+    expect(Object.keys(headers).sort()).toEqual(['cdn-loop', 'content-length', 'host', 'via']);
   });
 
   it('is what the service makes', async () => {
