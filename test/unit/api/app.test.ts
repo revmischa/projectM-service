@@ -222,7 +222,7 @@ describe('API', () => {
         ...[{ quality: '4k', fps: 60, credits: 3 }],
       ],
       freeRendersPerDay: 3,
-      maxSeconds: { free: 360, paid: 1200 },
+      maxSeconds: { free: 360, paid: 900 },
       maxUploadBytes: 200 * 1024 * 1024,
     });
     h.clock.now += DAY + 1;

@@ -560,7 +560,7 @@ it('offers what costs credits only to those who have some when nothing is for sa
   h.clock.now += 365 * 24 * 60 * 60 * 1000;
   await page.reload();
   await page.getByText('Credits: 1').waitFor();
-  await page.getByText('Up to 6 minutes, or 20 with credits').waitFor();
+  await page.getByText('Up to 6 minutes, or 15 with credits').waitFor();
   expect(await page.getByLabel('1080p, 1 credit').isDisabled()).toBe(false);
   await page.getByText('4K costs more credits than you have').waitFor();
   expect(await page.getByLabel('4K, 3 credits').isDisabled()).toBe(true);
@@ -648,7 +648,7 @@ it('says that a quality is gone if the page could not know before', async () => 
 });
 
 it('offers to choose another file when this one is too big, too long or not a song', async () => {
-  await page.getByText('Up to 6 minutes, or 20 with credits').waitFor();
+  await page.getByText('Up to 6 minutes, or 15 with credits').waitFor();
   await page.evaluate(`(() => {
     const files = new DataTransfer();
     const file = new File(['song'], 'big.wav');
@@ -666,7 +666,7 @@ it('offers to choose another file when this one is too big, too long or not a so
   };
   await page.locator('#file').setInputFiles(song);
   await button('Make the video').click();
-  await page.getByText('It can be up to 6 minutes, or 20 with credits').waitFor();
+  await page.getByText('It can be up to 6 minutes, or 15 with credits').waitFor();
   expect(await button('Try other visuals').count()).toBe(0);
   const chooser = page.waitForEvent('filechooser');
   await button('Choose another file').click();
@@ -700,7 +700,7 @@ it('refuses a song that is too long before it uploads it', async () => {
   const long = { name: 'long.wav', mimeType: 'audio/wav', buffer: wav(400) };
   await page.locator('#file').setInputFiles(long);
   await button('Make the video').click();
-  await page.getByText('long.wav is 6:40 long. Choose a song of up to 6 minutes, or 20').waitFor();
+  await page.getByText('long.wav is 6:40 long. Choose a song of up to 6 minutes, or 15').waitFor();
   expect(uploads).toEqual([]);
 
   await buy();

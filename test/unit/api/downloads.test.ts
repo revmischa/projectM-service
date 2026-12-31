@@ -204,7 +204,7 @@ describe('download limits', () => {
       for (let i = 0; i < 5; i++) send(page);
       for (const key of ['a', 'b', 'c']) send(size, { key, size, account: 'ann' });
     }
-    // And a bought one of 20 minutes in 4K60, to watch and to save.
+    // And a bought one, larger than the longest in 4K60, to watch and to save.
     const long = { key: 'd', size: 9 * GB, account: 'ann' };
     downloads.check('home', long);
     downloads.add(4 * GB, 'home', long);
