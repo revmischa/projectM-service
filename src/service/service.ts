@@ -38,7 +38,7 @@ export const LINK_MS = 60 * 60 * 1000;
  * How long someone has to start an upload. That is what gets checked, so a large file on a slow connection may take
  * longer to arrive. The page starts right away, and the rest is for an agent that asks a person for the file.
  */
-export const UPLOAD_LINK_MS = 15 * 60 * 1000;
+export const UPLOAD_LINK_MS = 5 * 60 * 1000;
 /** Stripe closes a payment page after a day. */
 const KEEP_CHECKOUTS_MS = DAY_MS;
 /** Stripe can send a message again for up to 30 days. */

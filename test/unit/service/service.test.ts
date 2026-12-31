@@ -366,8 +366,8 @@ describe('createRender', () => {
       h.service.createUpload({ account: people[n]?.account ?? h.account, ip: `192.0.2.${n}` }, 4);
     const together = await Promise.allSettled(Array.from({ length: 5 }, () => ask(0)));
     expect(together.filter(({ status }) => status === 'fulfilled')).toHaveLength(3);
-    await expect(ask(0)).rejects.toThrow('You can upload 3 songs in 15 minutes');
-    h.clock.now += 15 * 60_000;
+    await expect(ask(0)).rejects.toThrow('You can upload 3 songs in 5 minutes');
+    h.clock.now += 5 * 60_000;
     await ask(0);
     await ask(1);
     // Half as many again as there are videos in a day, for everybody together.
@@ -386,7 +386,7 @@ describe('createRender', () => {
       sent[n - 1] = 0;
       for (let i = 0; i < 12; i++) {
         // Or only three links would work at once.
-        h.clock.now += 6 * 60_000;
+        h.clock.now += 2 * 60_000;
         const asked = h.service.createUpload({ account, ip: '192.0.2.8' }, 4);
         if (await asked.then(Boolean, () => false)) sent[n - 1] = (sent[n - 1] ?? 0) + 1;
       }

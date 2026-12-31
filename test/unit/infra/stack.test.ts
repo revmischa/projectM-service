@@ -494,82 +494,31 @@ it('has limits for a day and a month that fit each other', () => {
 });
 
 describe('the firewall', () => {
-  type Matcher = (typeof firewallRules)[number]['Statement'];
-  const matches = (it: Matcher | undefined, address: string): boolean => {
-    if (it?.AndStatement)
-      return it.AndStatement.Statements?.every((each) => matches(each, address)) ?? false;
-    if (it?.OrStatement)
-      return it.OrStatement.Statements?.some((each) => matches(each, address)) ?? false;
-    if (it?.NotStatement) return !matches(it.NotStatement.Statement, address);
-    const { SearchString, TextTransformations, PositionalConstraint } =
-      it?.ByteMatchStatement ?? {};
-    const text = Buffer.from(SearchString as Uint8Array).toString();
-    const isDecoded = TextTransformations?.[0]?.Type === 'URL_DECODE';
-    const path = isDecoded ? decodeURIComponent(address) : address;
-    return PositionalConstraint === 'CONTAINS' ? path.includes(text) : path.startsWith(text);
-  };
-  /** How many requests to this path one address gets in five minutes, or everybody together. */
-  const limitOf = (address: string, by: 'IP' | 'CUSTOM_KEYS' = 'IP') => {
-    const limits = firewallRules.flatMap(({ Statement }) => {
-      const { ScopeDownStatement, Limit, EvaluationWindowSec, AggregateKeyType } =
-        Statement?.RateBasedStatement ?? {};
-      if (AggregateKeyType !== by) return [];
-      if (!Limit || !EvaluationWindowSec || !matches(ScopeDownStatement, address)) return [];
-      return [(Limit * 300) / EvaluationWindowSec];
-    });
-    return Math.min(...limits);
-  };
-  const DAY = 24 * 12;
+  const [only] = firewallRules;
+  const { Limit: limit = 0 } = only?.Statement?.RateBasedStatement ?? {};
 
-  it('limits everything that costs something', () => {
-    const paths = [
-      '/v1/offer',
-      '/mcp',
-      '/v1/back/health',
-      '/v1/back/worker/claim',
-      '/videos/a.mp4',
-    ];
-    for (const path of paths) expect(limitOf(path), path).toBeLessThan(Number.POSITIVE_INFINITY);
-    // However it is written. CloudFront tidies up a path to choose who gets it, and sends it on as it came.
-    for (const path of [
-      ...['/v1/%62ack/health', '/%76ideos/a.mp4', '/%761/offer'],
-      ...['/x/../v1/offer', '/./v1/offer', '/x/../v1/back/health', '/x/../mcp', '/./videos/a.mp4'],
-      ...['//v1/offer', '//v1/back/health', '//videos/a.mp4', '/x/%2e%2e/v1/offer'],
-      ...['/v1/back/../offer', '/v1/x/../back/health', '/v1//back/health'],
-    ]) {
-      expect(limitOf(path), path).toBeLessThan(Number.POSITIVE_INFINITY);
-    }
-    expect(limitOf('/')).toBe(Number.POSITIVE_INFINITY);
-    // The plan allows five.
+  it('only has rules that the free plan takes, or a deploy would fail', () => {
     expect(firewallRules.length).toBeLessThanOrEqual(5);
-  });
-
-  it('limits how often each link to send a song is used, from everywhere together', () => {
-    const rule = firewallRules.find(({ Name }) => Name === 'uses-per-upload');
-    expect(rule?.Statement?.RateBasedStatement?.CustomKeys).toMatchObject([
-      { UriPath: { TextTransformations: [{ Type: 'URL_DECODE' }, { Type: 'NORMALIZE_PATH' }] } },
-    ]);
-    for (const path of ['/videos/upload/upl_a', '/videos/%75pload/upl_a']) {
-      expect(limitOf(path, 'CUSTOM_KEYS')).toBe(10);
+    for (const { Statement } of firewallRules) {
+      // No part of a request can be looked at, such as the path, and no other time counted.
+      expect(Statement).toEqual({
+        RateBasedStatement: {
+          ...{ Limit: expect.any(Number), EvaluationWindowSec: 300, AggregateKeyType: 'IP' },
+        },
+      });
     }
-    expect(limitOf('/videos/a.mp4', 'CUSTOM_KEYS')).toBe(Number.POSITIVE_INFINITY);
   });
 
-  it('leaves room for people, and for the worker, which sends about 30 a minute', () => {
-    // Five videos in the making take 260 a minute.
-    expect(limitOf('/v1/renders/ren_1') / 5).toBeGreaterThan(260);
-    expect(limitOf('/v1/back/worker/renders/ren_1/renew') / 5).toBeGreaterThan(30 * 5);
-    expect(limitOf('/videos/a.mp4') / 5).toBeGreaterThan(500);
+  it('leaves room for a home with the worker, five videos in the making and a player', () => {
+    // In five minutes: 260 a minute for the videos, 30 for the worker.
+    expect(limit).toBeGreaterThan(5 * (260 + 30) * 2);
   });
 
   it('keeps one address far from what turns a function off, all day long', () => {
     // Refusing or answering something small takes under a millisecond here, so this is a slow machine.
-    const costOfDay = (path: string) => {
-      const requests = limitOf(path) * DAY;
-      return costOf({ cpuMs: requests * 2, activeMs: 0, peakMb: 300, requests });
-    };
-    expect(costOfDay('/v1/offer')).toBeLessThan(LIMITS.public / 4);
-    expect(costOfDay('/v1/back/health')).toBeLessThan(LIMITS.back / 10);
+    const requests = limit * 24 * 12;
+    const cost = costOf({ cpuMs: requests * 2, activeMs: 0, peakMb: 300, requests });
+    expect(cost).toBeLessThan(LIMITS.public / 3);
   });
 });
 

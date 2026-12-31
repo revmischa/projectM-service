@@ -495,7 +495,7 @@ describe('API', () => {
     const text = await guide();
     expect(text).toContain('/openapi.json');
     expect(text).toContain('720p at 60 fps for 1 credit,');
-    expect(text).toContain('The link works for 15 minutes.');
+    expect(text).toContain('The link works for 5 minutes.');
     expect(text).toContain('works for\n   60 minutes');
     expect(text).toContain('downloaded 10 times a day');
     expect(text).toContain('not for sale');

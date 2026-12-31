@@ -1,7 +1,7 @@
 // Runs at CloudFront before it asks the bucket for customers. A signed link is good for any method, so this only lets
 // a link to a video be read, and a link for an upload be used to send a file of the size that was signed.
 //
-// Nothing here is decoded or tidied up. The firewall counts by path, so each link has to have only one way to write it.
+// Nothing here is decoded or tidied up, so that no other way to write a path gets to the bucket.
 
 // A function can't take these out.
 const READ_ONLY = ['host', 'content-length', 'via', 'cdn-loop'];
