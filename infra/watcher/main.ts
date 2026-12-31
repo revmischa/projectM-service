@@ -15,6 +15,7 @@ import {
 import { z } from 'zod';
 import { createLog } from '../../src/log.ts';
 import type { Role } from './decide.ts';
+import { siteName } from './mails.ts';
 import { type Outside, watch } from './watch.ts';
 
 const env = z
@@ -132,8 +133,8 @@ const outside: Outside = {
     await ssm.send(new PutParameterCommand({ ...put, Value }));
   },
 
-  async mail(subject, text) {
-    const Subject = `Trackmelt ${env.STAGE}: ${subject}`;
+  async mail({ subject, text }) {
+    const Subject = `${siteName(env.STAGE)}: ${subject}`;
     await sns.send(new PublishCommand({ TopicArn: env.ALERTS_TOPIC, Subject, Message: text }));
   },
 
@@ -156,4 +157,4 @@ const outside: Outside = {
 };
 
 export default () =>
-  watch(outside, { now: new Date(), log: createLog(), isExpected: env.HAS_FUNCTIONS });
+  watch(outside, { now: new Date(), log: createLog(), isExpected: env.HAS_FUNCTIONS, names });

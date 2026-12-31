@@ -7,6 +7,7 @@ import {
   type State,
   type Use,
 } from '../../../infra/watcher/decide.ts';
+import type { Mail } from '../../../infra/watcher/mails.ts';
 import { type Outside, watch } from '../../../infra/watcher/watch.ts';
 
 const NOTHING: Use = { cpuMs: 0, activeMs: 0, peakMb: 300, requests: 0 };
@@ -24,6 +25,7 @@ class World implements Outside {
   database: number | undefined = 0;
   state: State | null = null;
   mails: string[] = [];
+  texts: string[] = [];
   calls: { path: string; body?: object }[] = [];
   /** Everything that changes something, in order. */
   steps: string[] = [];
@@ -58,10 +60,11 @@ class World implements Outside {
     this.steps.push('write');
     this.state = structuredClone(state);
   }
-  async mail(subject: string) {
+  async mail({ subject, text }: Mail) {
     this.#check('mail');
     this.steps.push('mail');
     this.mails.push(subject);
+    this.texts.push(text);
   }
   async call(path: string, { body }: { body?: object }) {
     this.steps.push(path);
@@ -75,7 +78,10 @@ beforeEach(() => {
   world = new World();
 });
 const run = (time: string, isExpected = false) =>
-  watch(world, { now: new Date(`2026-12-${time}Z`), log: () => undefined, isExpected });
+  watch(world, {
+    ...{ now: new Date(`2026-12-${time}Z`), log: () => undefined, isExpected },
+    names: { public: 'visitors', back: 'videos' },
+  });
 const callsTo = (path: string) => world.calls.filter((call) => call.path === `/v1/back/${path}`);
 
 describe('the cost', () => {
@@ -97,10 +103,12 @@ describe('the limit', () => {
     world.spent = { public: 1, back: 1.9 };
     await run('25T10:00:00');
     expect(world.functions).toEqual({ public: 0, back: RATE_LIMIT });
-    expect(world.mails).toContain('The function for visitors is turned off for today');
+    expect(world.mails).toContain('closed to visitors until midnight UTC');
+    expect(world.texts[0]).toContain('still made');
     world.spent.back = 2;
     await run('25T10:05:00');
     expect(world.functions).toEqual({ public: 0, back: 0 });
+    expect(world.mails.at(-1)).toBe('no new videos until midnight UTC');
   });
 
   it('counts the database for both, so that all three together stay below the sum', async () => {
@@ -124,7 +132,8 @@ describe('the limit', () => {
     await run('26T00:00:01');
     expect(world.functions.public).toBe(RATE_LIMIT);
     expect(world.state?.off).toEqual({});
-    expect(world.mails.at(-1)).toBe('The function for visitors is on again');
+    expect(world.mails.at(-1)).toBe('open to visitors again');
+    expect(world.texts.at(-1)).toContain('nothing to do');
   });
 
   it('counts again after a deploy has turned the function on', async () => {
@@ -167,9 +176,7 @@ describe('the limit', () => {
     world.spent.back = LIMITS.back / 2;
     for (const time of ['25T10:00:00', '25T10:05:00', '26T10:00:00']) await run(time);
     expect(world.functions.back).toBe(RATE_LIMIT);
-    expect(world.mails).toEqual(
-      Array(2).fill('The function for videos and payments has used half of its limit for today'),
-    );
+    expect(world.mails).toEqual(Array(2).fill("half of today's cost limit is used (videos)"));
   });
 });
 
@@ -226,7 +233,10 @@ describe('when something fails', () => {
     world.spent = { public: 1, back: 2 };
     await expect(run('25T10:00:00')).rejects.toThrow('set public is broken');
     expect(world.functions).toEqual({ public: RATE_LIMIT, back: 0 });
-    expect(world.mails[0]).toBe('The function for visitors could not be turned off');
+    expect(world.mails[0]).toMatch(/^PLEASE ACT/);
+    // What to do comes first.
+    expect(world.texts[0]).toMatch(/^To do now: .*function visitors.* to 0\./);
+    expect(world.texts[1]).toContain('No videos are being made');
     world.broken.clear();
     await run('25T10:05:00');
     expect(world.functions.public).toBe(0);
@@ -242,6 +252,8 @@ describe('when something fails', () => {
     world.spent = { public: 0, back: 2 };
     await expect(run('26T10:00:00')).rejects.toThrow('read is broken');
     expect(world.state).toEqual(before);
+    expect(world.mails.at(-1)).toMatch(/^PLEASE ACT TOMORROW/);
+    expect(world.texts.at(-1)).toMatch(/^To do after midnight UTC.*function videos.* to 100\./);
     world.spent.back = 0;
     world.broken.clear();
     await run('26T10:05:00');
@@ -336,7 +348,7 @@ describe('cleaning up', () => {
     for (const hour of ['11', '12']) await run(`25T${hour}:00:00`);
     expect(world.mails).toEqual([]);
     for (const hour of ['13', '14', '15']) await run(`25T${hour}:00:00`);
-    expect(world.mails).toEqual(['Old files and accounts are not being cleaned up']);
+    expect(world.mails).toEqual(['old files and accounts are not being cleaned up']);
     expect(callsTo('clean-up')).toHaveLength(6);
   });
 });

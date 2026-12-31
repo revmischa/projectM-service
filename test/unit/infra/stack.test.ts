@@ -575,6 +575,9 @@ it('sends an email for each alarm, and when it is over', () => {
   expect(alarms).toHaveLength(5);
   for (const { Props } of alarms) {
     expect([Props.AlarmActions.length, Props.OKActions.length]).toEqual([1, 1]);
+    expect(Props.AlarmDescription).toMatch(/^Trackmelt test site: .* If this mail says ALARM: /);
+    // AWS takes no more.
+    expect(Props.AlarmDescription.length).toBeLessThanOrEqual(1024);
   }
   // Without data there is nobody who listens, or nothing that watches.
   const silent = alarms.filter(({ Props }) => Props.TreatMissingData === 'breaching');
