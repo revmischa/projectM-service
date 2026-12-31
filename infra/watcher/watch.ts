@@ -13,6 +13,7 @@ import {
   startOfDay,
   stateSchema,
   type Use,
+  withDay,
 } from './decide.ts';
 import { cleanUpMail, halfMail, type Mail, offMail, onMail } from './mails.ts';
 
@@ -119,14 +120,20 @@ export async function watch(
     written = text;
   };
 
+  const staysOff = () => state.offDays.length > 1;
   const steps: { role: Role; spent: number; decision: Decision; isOff: boolean }[] = [];
   for (const [i, role] of ROLES.entries()) {
     const look = found[i];
     if (!look) continue;
     const { rateLimit } = look;
     const spent = look.spent + database + (role === 'public' ? uploads : 0);
-    const decision = decide(role, spent, { rateLimit, off: state.off[role], today });
+    const off = state.off[role];
+    // Someone turned them on by hand, so the count starts again.
+    if (role === 'public' && rateLimit !== 0 && off !== today && staysOff()) state.offDays = [];
+    const how = { rateLimit, off, today, staysOff: role === 'public' && staysOff() };
+    const decision = decide(role, spent, how);
     steps.push({ role, spent, decision, isOff: (decision.rateLimit ?? rateLimit) === 0 });
+    if (decision.off === today && role === 'public') state.offDays = withDay(state.offDays, today);
     if (decision.off) state.off[role] = decision.off;
     // Turning it on again may fail, and then the next run has to know why it is off.
     else if (decision.rateLimit === undefined) delete state.off[role];
@@ -147,7 +154,8 @@ export async function watch(
     log('set the limit', { role, rateLimit, isDone });
     if (rateLimit === 0) {
       const isBackOff = steps.some((step) => step.role === 'back' && step.isOff);
-      const how = { isDone, isNoted, isBackOff };
+      const isLast = role === 'public' && staysOff();
+      const how = { isDone, isNoted, isBackOff, staysOff: isLast };
       await attempt(() => outside.mail(offMail(role, { spent, name: names[role], ...how })));
       state.told[role] = today;
     } else if (isDone) {

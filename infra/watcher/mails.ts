@@ -32,14 +32,19 @@ export interface Off {
   /** Whether the next day will know that it was turned off here. */
   isNoted: boolean;
   isBackOff: boolean;
+  /** Whether it was off on another day not long ago, so that a new day doesn't turn it on. */
+  staysOff: boolean;
 }
 
-export function offMail(role: Role, { spent, name, isDone, isNoted, isBackOff }: Off): Mail {
+export function offMail(
+  role: Role,
+  { spent, name, isDone, isNoted, isBackOff, staysOff }: Off,
+): Mail {
   const cost = spentText(role, spent);
   const turnOn = `To do after midnight UTC, if it is still off: ${byHand(name, RATE_LIMIT)}`;
   if (!isDone) {
     // Without a note, the next day doesn't turn it on again.
-    const later = isNoted ? '' : `\n\n${turnOn}`;
+    const later = isNoted && !staysOff ? '' : `\n\n${turnOn}`;
     return {
       subject: 'PLEASE ACT: over its cost limit, and still running',
       text: `To do now: ${byHand(name, 0)} That stops the cost.${later}\n\n${cost} Turning it off by itself failed. It tries again every five minutes.`,
@@ -48,6 +53,12 @@ export function offMail(role: Role, { spent, name, isDone, isNoted, isBackOff }:
   const goesOn =
     role === 'public' && !isBackOff ? ' Videos that were already ordered are still made.' : '';
   const happened = `${cost} So it was turned off for the rest of the day. ${STOPPED[role]} ${WORKS}${goesOn}`;
+  if (staysOff) {
+    return {
+      subject: 'PLEASE ACT: closed to visitors, and stays closed',
+      text: `It does not come back by itself this time, since it reached its cost limit on another day in the last 30 days too. Someone may be doing this on purpose, so look at who came before you open it.\n\nTo open it, after midnight UTC: ${byHand(name, RATE_LIMIT)}\n\n${happened}`,
+    };
+  }
   if (!isNoted) {
     return {
       subject: 'PLEASE ACT TOMORROW: turned off, and may not come back by itself',

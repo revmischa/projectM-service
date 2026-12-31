@@ -46,10 +46,24 @@ export const endOfDay = (now: Date) => new Date(startOfDay(now).getTime() + 24 *
 const day = z.string().regex(/^\d{4}-\d\d-\d\d$/);
 const byRole = z.partialRecord(z.enum(ROLES), day).default({});
 
+/** Visitors come back by themselves after the first day of so many, and not after the second. */
+const DAYS_COUNTED = 30;
+
+/** The days on which it was turned off, with this one. Older ones no longer count. */
+export function withDay(days: readonly string[], today: string): string[] {
+  const oldest = dayOf(new Date(Date.parse(today) - (DAYS_COUNTED - 1) * 24 * 60 * 60 * 1000));
+  return [...new Set([...days.filter((it) => it >= oldest), today])];
+}
+
 /** What has to be known at the next run. Each day is the one that it was last done on. */
 export const stateSchema = z.object({
   /** Turned off here. One that somebody else turned off stays off. */
   off: byRole,
+  /**
+   * The days on which visitors were turned off here, since someone last turned them on by hand. With two, only a
+   * person can turn them on.
+   */
+  offDays: z.array(day).default([]),
   /** An email said that half of the limit is used. */
   told: byRole,
   /** The service knows that it shouldn't start anything new for free. */
@@ -87,7 +101,14 @@ export function decide(
     rateLimit,
     off,
     today,
-  }: { rateLimit: number | undefined; off: string | undefined; today: string },
+    staysOff,
+  }: {
+    rateLimit: number | undefined;
+    off: string | undefined;
+    today: string;
+    /** Whether a new day doesn't turn it on again. */
+    staysOff: boolean;
+  },
 ): Decision {
   const isHalf = spent >= LIMITS[role] / 2;
   if (spent >= LIMITS[role]) {
@@ -97,5 +118,7 @@ export function decide(
   }
   if (!off) return { isHalf };
   if (off === today) return { isHalf, off };
+  // From then on it is like one that somebody else turned off.
+  if (staysOff) return { isHalf };
   return rateLimit === 0 ? { isHalf, rateLimit: RATE_LIMIT } : { isHalf };
 }
