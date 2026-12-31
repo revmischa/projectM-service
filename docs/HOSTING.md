@@ -327,13 +327,15 @@ requests. So S3 sends a message to the queue `trackmelt-<stage>-uploads` for eac
 | ----------------------------------- | -------------------------------------------------- | ----------------------------- |
 | Half of it is used                  | An email, and the service stops giving free videos | An email                      |
 | All of it is used                   | Off, with an email                                 | Off, with an email            |
-| The first run after midnight in UTC | On again                                           | On again                      |
+| The first run after midnight in UTC | On again, but only once in 30 days                 | On again                      |
 
 - **Off** is a `rateLimit` of 0, and the function then answers 503. It needs nothing of the service for that, and does it
   before everything else.
 - **How long it takes**, tried on `dev` with a tiny limit: visitors got a 503 one second after the watcher had decided, and the page and
   the back went on. Before that come up to five minutes until its next run, and AWS's numbers are some minutes old. So a day
   can cost more than the limit.
+- **The second time in 30 days**, visitors stay off until a person looks at it and turns them on: in AWS Lambda, set the rate limit of the
+  endpoint of `trackmelt-<stage>-public` to 100. The email says so. The count then starts again. Videos and payments always come back.
 - **On again** took five seconds from the watcher's run to the first answer. Over a real midnight, visitors were back within five
   minutes, with nobody doing anything.
 - **Memory counts at its peak** of the day. AWS bills what is used at each moment, so the bill is a bit lower.

@@ -6,6 +6,7 @@ import {
   type Role,
   type State,
   type Use,
+  withDay,
 } from '../../../infra/watcher/decide.ts';
 import type { Mail } from '../../../infra/watcher/mails.ts';
 import { type Outside, watch } from '../../../infra/watcher/watch.ts';
@@ -150,6 +151,83 @@ describe('the limit', () => {
     expect(world.mails.at(-1)).toBe('open to visitors again');
     expect(world.texts.at(-1)).toContain('nothing to do');
   });
+
+  /** Reaches the limit on this day, and is quiet again on the next one. */
+  const closeOn = async (day: number) => {
+    const at = (n: number, time: string) => `${String(n).padStart(2, '0')}T${time}`;
+    world.spent.public = 1;
+    await run(at(day, '10:00:00'));
+    expect(world.functions.public).toBe(0);
+    world.spent.public = 0;
+    await run(at(day + 1, '00:04:00'));
+    await run(at(day + 1, '00:09:00'));
+  };
+
+  it.each([
+    ['in a row', 11],
+    ['with a gap', 18],
+  ])('keeps visitors off after two days %s, until someone turns them on', async (_, second) => {
+    await closeOn(10);
+    expect(world.functions.public).toBe(RATE_LIMIT);
+    await closeOn(second);
+    expect(world.functions.public).toBe(0);
+    expect(world.mails.filter((it) => /stays closed/.test(it))).toHaveLength(1);
+    expect(world.texts.at(-1)).toMatch(
+      /does not come back by itself.*function visitors.* to 100\./s,
+    );
+    await run('28T10:00:00');
+    expect(world.functions.public).toBe(0);
+
+    // By hand. It stays on, and the count starts again.
+    world.functions.public = RATE_LIMIT;
+    for (const time of ['28T10:05:00', '28T10:10:00', '29T00:05:00']) await run(time);
+    expect(world.functions.public).toBe(RATE_LIMIT);
+    await closeOn(29);
+    expect(world.functions.public).toBe(RATE_LIMIT);
+  });
+
+  it('starts the count again also if someone turns them on before the next run of a new day', async () => {
+    await closeOn(10);
+    world.spent.public = 1;
+    await run('12T10:00:00');
+    world.functions.public = RATE_LIMIT;
+    world.spent.public = 0;
+    await run('13T00:04:00');
+    expect(world.state).toMatchObject({ off: {}, offDays: [] });
+    expect(world.functions.public).toBe(RATE_LIMIT);
+  });
+
+  it('forgets a day after 30 of them', () => {
+    expect(withDay(['2026-11-26'], '2026-12-25')).toEqual(['2026-11-26', '2026-12-25']);
+    expect(withDay(['2026-11-25'], '2026-12-25')).toEqual(['2026-12-25']);
+    expect(withDay(['2026-12-25'], '2026-12-25')).toEqual(['2026-12-25']);
+  });
+
+  it('lets the back come back each day, so that videos and payments go on', async () => {
+    for (const day of [10, 11, 12]) {
+      world.spent.back = 2;
+      await run(`${day}T10:00:00`);
+      expect(world.functions.back).toBe(0);
+      world.spent.back = 0;
+      await run(`${day + 1}T00:04:00`);
+      expect(world.functions.back).toBe(RATE_LIMIT);
+    }
+  });
+
+  it.each(['read', 'write'])(
+    'stays off if the second day can not be noted, at %s',
+    async (what) => {
+      await closeOn(10);
+      world.broken.add(what);
+      world.spent.public = 1;
+      await expect(run('12T10:00:00')).rejects.toThrow(`${what} is broken`);
+      expect(world.functions.public).toBe(0);
+      world.broken.clear();
+      world.spent.public = 0;
+      for (const time of ['13T00:04:00', '13T00:09:00', '14T00:04:00']) await run(time);
+      expect(world.functions.public).toBe(0);
+    },
+  );
 
   it('counts again after a deploy has turned the function on', async () => {
     world.spent.public = 1;
