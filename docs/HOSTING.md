@@ -332,7 +332,8 @@ their use of the database can have taken up to about half of the $2 for videos a
 - **How long it takes**, tried on `dev` with a tiny limit: visitors got a 503 one second after the watcher had decided, and the page and
   the back went on. Before that come up to five minutes until its next run, and AWS's numbers are some minutes old. So a day
   can cost more than the limit.
-- **On again** took five seconds from the watcher's run to the first answer.
+- **On again** took five seconds from the watcher's run to the first answer. Over a real midnight, visitors were back within five
+  minutes, with nobody doing anything.
 - **Memory counts at its peak** of the day. AWS bills what is used at each moment, so the bill is a bit lower.
 - **A deploy** leaves a function off that is turned off. If one is turned on by hand on a day that is used up, the next run turns it
   off again.
