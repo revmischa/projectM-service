@@ -5,14 +5,13 @@ How to keep [trackmelt.com](https://trackmelt.com) up. [Hosting](../HOSTING.md) 
 
 ## What runs
 
-| Part                                   | Where                                          | Since      |
-| -------------------------------------- | ---------------------------------------------- | ---------- |
-| The page, loops and 16 sample songs    | CloudFront on the free plan, files in S3       | 2026-12-25 |
-| A test stage with the same files       | CloudFront, at an address that isn't given out | 2026-12-25 |
-| Uploads, accounts, payments, rendering | Not online yet, see the [plan](../PLAN.md)     |            |
-
-There is no server and no database online, and nobody has an account. So the page can be down or wrong, but nothing that
-belongs to a customer can be lost.
+| Part                                | Where                                          | Since      |
+| ----------------------------------- | ---------------------------------------------- | ---------- |
+| The page, loops and 21 sample songs | CloudFront on the free plan, files in S3       | 2026-12-25 |
+| A test stage with the same files    | CloudFront, at an address that isn't given out | 2026-12-25 |
+| Accounts, uploads and videos        | Two functions, a database and a bucket at AWS  | 2026-12-31 |
+| Rendering                           | A virtual machine on the owner's desktop       | 2026-12-31 |
+| Payments                            | Not online yet, see the [plan](../PLAN.md)     |            |
 
 ## Access
 
@@ -51,6 +50,33 @@ software.
 
 Go by the exit code of a deploy. Its last lines can look fine when the check failed.
 
+## Opening the service
+
+Merge the change that sets `hasApi` for `prod` only after the owner's yes. From then on, every deploy of `prod` opens it. The owner
+is needed for steps 2 and 3, so they should be at the desktop.
+
+1. `pnpm site preview prod`, then `pnpm site deploy prod`. The first deploy with the service runs twice: it makes the database and the
+   functions, and then sends visitors to them. In between, the page is open already, and what it asks for isn't there yet. By the parts
+   it took on `dev`, that is some minutes.
+2. AWS sends an email to `SITE_ALERT_EMAIL`. Until somebody opens its link, no alert arrives. Then send a test alert.
+3. Set up the worker for `prod`, see [Operations](../OPERATIONS.md#rendering-on-another-machine). Its token exists since step 1. Put it
+   from the Parameter Store into a file that only its owner can read, and nowhere else.
+4. Look at the limits, the firewall, the watcher's log after its first clean-up, a sign-in, and one video from start to end. Only then
+   tell anyone.
+
+## Closing it again
+
+1. Turn visitors off: in AWS Lambda, set the rate limit of the endpoint of `trackmelt-prod-public` to 0. The watcher and later deploys
+   leave it so.
+2. `pnpm site rollback prod` shows the release before. Right after the opening, that is the page that says it opens soon. After later
+   deploys, it is an open page whose requests fail.
+3. Videos that wait are still made. To stop those too, do the same with `trackmelt-prod-back`.
+
+Deploying the code from before isn't a way: it would delete the database and the bucket, so Alchemy refuses. If the opening itself fails,
+both functions are off, and the open page stays. A rollback then tries both functions once more, and turns them off again if they still fail.
+
+To open it, set the rate limits back to 100 and deploy.
+
 ## When something is wrong
 
 | What                               | Do                                                                                                                                                                                                        |
@@ -62,7 +88,3 @@ Go by the exit code of a deploy. Its last lines can look fine when the check fai
 | A deploy stopped halfway           | Run it again. It sends what is missing                                                                                                                                                                    |
 | The free plan is nearly used up    | Tell the owner. Nothing gets charged, but delivery can get slower                                                                                                                                         |
 | `dev` says its state is not here   | Find the folder of `SITE_STATE_DIR`. Without it, `dev` has to be deleted by hand. `prod` isn't affected                                                                                                   |
-
-## Open
-
-- Terms, privacy and an address for takedowns, before uploads open.
