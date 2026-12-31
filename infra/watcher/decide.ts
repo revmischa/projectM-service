@@ -18,6 +18,8 @@ const PER_GB_SECOND = 0.0000036667;
 const PER_REQUEST = 0.0000003;
 /** Of the database. */
 const PER_DPU = 0.000008;
+/** What S3 charges for a file, and SQS for the message that it is there. */
+const PER_UPLOAD = 0.000005 + 0.0000004;
 
 export interface Use {
   cpuMs: number;
@@ -34,6 +36,7 @@ export const costOf = ({ cpuMs, activeMs, peakMb, requests }: Use) =>
   requests * PER_REQUEST;
 
 export const costOfDatabase = (dpus: number) => dpus * PER_DPU;
+export const costOfUploads = (files: number) => files * PER_UPLOAD;
 
 /** In UTC, as on the bill. */
 export const dayOf = (now: Date) => now.toISOString().slice(0, 10);

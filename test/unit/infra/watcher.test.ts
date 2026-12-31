@@ -23,6 +23,8 @@ class World implements Outside {
   spent: Record<Role, number> = { public: 0, back: 0 };
   /** What the database has cost, in dollars. Undefined if AWS has no number. */
   database: number | undefined = 0;
+  /** Songs that arrived in the bucket. */
+  uploads = 0;
   state: State | null = null;
   mails: string[] = [];
   texts: string[] = [];
@@ -45,6 +47,10 @@ class World implements Outside {
   async measureDatabase() {
     this.#check('measure database');
     return this.database === undefined ? undefined : this.database / 0.000008;
+  }
+  async countUploads() {
+    this.#check('count uploads');
+    return this.uploads;
   }
   async setRateLimit(role: Role, rateLimit: number) {
     this.#check(`set ${role}`);
@@ -121,6 +127,15 @@ describe('the limit', () => {
     world.database = 1.7;
     await run('25T10:05:00');
     expect(world.functions).toEqual({ public: 0, back: 0 });
+  });
+
+  it('counts songs that arrive for visitors, also if a link is used again and again', async () => {
+    world.uploads = 180_000;
+    await run('25T10:00:00');
+    expect(world.functions).toEqual({ public: RATE_LIMIT, back: RATE_LIMIT });
+    world.uploads = 190_000;
+    await run('25T10:05:00');
+    expect(world.functions).toEqual({ public: 0, back: RATE_LIMIT });
   });
 
   it('ends with the day, in UTC', async () => {
@@ -220,6 +235,7 @@ describe('when something fails', () => {
     'find back',
     'measure back',
     'measure database',
+    'count uploads',
     '/v1/back/pause',
   ])('at %s, visitors are turned off all the same, and the alarm hears of it', async (what) => {
     world.broken.add(what);
@@ -252,6 +268,14 @@ describe('when something fails', () => {
     expect(world.texts[0]).toMatch(
       /^To do now: .* to 0\..*\n\nTo do after midnight UTC.* to 100\./,
     );
+  });
+
+  it("doesn't promise that it comes back if that could not be noted", async () => {
+    world.broken.add('write');
+    world.spent.public = 1;
+    await expect(run('25T10:00:00')).rejects.toThrow('write is broken');
+    expect(world.functions.public).toBe(0);
+    expect(world.mails[0]).toMatch(/^PLEASE ACT TOMORROW/);
   });
 
   it('never writes over what it could not read', async () => {

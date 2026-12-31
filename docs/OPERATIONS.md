@@ -231,7 +231,7 @@ service never sees them. Downloads go through CloudFront. This has only run agai
 | Setting                 | What                                                                                  |
 | ----------------------- | ------------------------------------------------------------------------------------- |
 | `S3_BUCKET`             | Name of the bucket. The region and the login come from the usual settings of AWS      |
-| `DOWNLOADS_URL`         | Where CloudFront has the bucket. Files are at `/videos/`                              |
+| `DOWNLOADS_URL`         | Where CloudFront has the bucket. Videos are at `/videos/`, and songs are sent there   |
 | `DOWNLOADS_KEY_ID`      | Id of the public key in the key group of that rule                                    |
 | `DOWNLOADS_PRIVATE_KEY` | The private one in PEM                                                                |
 | `QUEUE_URL`             | An SQS queue, so that the worker is told about new videos. It otherwise asks for them |
@@ -242,9 +242,16 @@ whole video and then sends the visitor on to a link that works for 15 minutes. A
 video in that time are one download, also if only a part of it is played. Someone could use the second link more often
 in those 15 minutes, and that isn't counted.
 
+Songs go through CloudFront too, with a signed link to `/videos/upload/<id>?bytes=<size>` that works for 5 minutes.
+`infra/edge/customer.js` has to run there before each request. It only takes a `PUT` of exactly that size, and puts the
+file at `uploads/<id>` in the bucket. Without it, a link to a video could be used to replace it. So the bucket has to let
+CloudFront write there. If `DOWNLOADS_URL` isn't the address of the page, it also has to answer what browsers ask before
+they send a file somewhere else (CORS). S3 charges for each request, also for a file that it refuses, so an account gets
+three links in 5 minutes, and everybody together half as many again as `MAX_RENDERS_PER_DAY`.
+
 **A public service with a bucket needs its CloudFront distribution on the flat-rate plan.** There, more traffic costs
 nothing extra. Without the plan, it is charged by the GB with no upper limit, see [Hosting](HOSTING.md). The service
-can't tell which one it is. The `dev` stage never has the plan, so don't open the service to the public there.
+can't tell which one it is.
 
 Start with a new database. The service doesn't move files, so songs and videos from before would be missing.
 

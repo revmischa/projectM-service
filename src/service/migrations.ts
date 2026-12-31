@@ -203,4 +203,6 @@ export const MIGRATIONS = [
    )`,
   // For the limit on songs that are fetched.
   'CREATE INDEX IF NOT EXISTS renders_by_claim ON renders (claimed_at)',
+  // For the limit on what everybody together may upload.
+  'CREATE INDEX IF NOT EXISTS uploads_by_time ON uploads (created_at)',
 ];

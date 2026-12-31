@@ -96,6 +96,7 @@ export async function startServer(
     startingCredits: config.startingCredits,
     maxQuality: config.maxQuality,
     creditsForSale: config.payments !== 'off',
+    isUploadBilled: !!bucket,
     expireCheckout: stripe && ((checkout) => stripe.expireCheckout(checkout)),
     isPaused: async () => (await remoteWorker?.isGone(Date.now())) ?? false,
     ...(doorbell ? { ring: doorbell.ring } : {}),
@@ -130,7 +131,7 @@ export async function startServer(
       role: config.role,
     },
     ...(payments ? { payments } : {}),
-    ...(bucket ? { fileOrigins: bucket.origins } : {}),
+    ...(bucket ? { fileOrigins: [bucket.origin] } : {}),
     ...(token ? { isWorker: hasToken(token) } : {}),
     ...(operatorToken ? { isOperator: hasToken(operatorToken) } : {}),
   });
@@ -167,7 +168,7 @@ export async function startServer(
       workerRoutes(
         {
           ...{ queue, store, storage, catalog, token, log },
-          filesUrl: bucket?.origins[0] ?? config.publicUrl,
+          filesUrl: bucket?.workerOrigin ?? config.publicUrl,
           ...(doorbell ? { doorbell: doorbell.login } : {}),
         },
         remoteWorker,

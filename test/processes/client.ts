@@ -73,9 +73,13 @@ async function writePresets(dataDir: string) {
   await writeFile(join(dataDir, 'presets/index.json'), JSON.stringify(presets));
 }
 
+const putSong = async (link: string) => {
+  await fetch(link, { method: 'PUT', body: 'song' });
+};
+
 /** Someone using the API. Give it another service to go on there. */
-export function client(first: ServiceProcess, apiKey = '') {
-  const it = { service: first, apiKey };
+export function client(first: ServiceProcess, sendSong: (link: string) => Promise<void> = putSong) {
+  const it = { service: first, apiKey: '' };
   const call = async (method: string, path: string, body?: unknown) => {
     const response = await fetch(new URL(path, it.service.url), {
       method,
@@ -93,7 +97,7 @@ export function client(first: ServiceProcess, apiKey = '') {
     /** Asks for a 4K video, which costs 3 credits, and returns its id. */
     render: async (): Promise<string> => {
       const upload = (await call('POST', '/v1/uploads', { bytes: 4 })).body;
-      await fetch(upload.url, { method: 'PUT', body: 'song' });
+      await sendSong(upload.url);
       const { status, body } = await call('POST', '/v1/renders', {
         ...{ uploadId: upload.id, quality: '4k' },
       });

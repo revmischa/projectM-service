@@ -16,6 +16,7 @@ import {
   type Stage,
   siteUrl,
   tagsFor,
+  uploadsQueueName,
 } from './stage.ts';
 import { RATE_LIMIT } from './watcher/decide.ts';
 import { siteName } from './watcher/mails.ts';
@@ -82,25 +83,31 @@ export const BEHAVIOR_DEFAULTS = {
   lambdaFunctionAssociations: [],
 };
 
-/** Only with a link that the service signed. */
+export const ALL_METHODS = [
+  ...(['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'POST', 'DELETE'] as const),
+];
+
+/** Videos, and songs that people send. Both only with a link that the service signed. */
 export const videosBehavior = (
   groupId: AWS.CloudFront.KeyGroup['keyGroupId'],
   responseHeadersPolicyId: string,
-  /** `infra/edge/name.js` */
-  nameFunction: AWS.CloudFront.Function,
+  /** `infra/edge/customer.js` and `infra/edge/name.js` */
+  { asked, name }: { asked: AWS.CloudFront.Function; name: AWS.CloudFront.Function },
 ) => ({
   ...BEHAVIOR_DEFAULTS,
   pathPattern: '/videos/*',
   targetOriginId: 'customers',
   viewerProtocolPolicy: 'redirect-to-https' as const,
-  allowedMethods: ['GET' as const, 'HEAD' as const],
+  // It's these or none with PUT. `asked` refuses the others.
+  allowedMethods: ALL_METHODS,
   cachedMethods: ['GET' as const, 'HEAD' as const],
   compress: false,
   cachePolicyId: NEVER_CACHE,
   // No policy for what goes on to S3, so that is nothing of the visitor's: no cookies, and not the query either.
   responseHeadersPolicyId,
   functionAssociations: [
-    { eventType: 'viewer-response' as const, functionArn: nameFunction.functionArn },
+    { eventType: 'viewer-request' as const, functionArn: asked.functionArn },
+    { eventType: 'viewer-response' as const, functionArn: name.functionArn },
   ],
   trustedKeyGroups: [groupId],
 });
@@ -125,22 +132,12 @@ const createCustomerBucket = ({ stage, settings }: Place, site: AWS.CloudFront.D
       blockPublicPolicy: true,
       restrictPublicBuckets: true,
     },
-    // Not the songs. Only the worker gets those, with a link of its own from S3.
+    // Songs can be sent, and not read. Only the worker gets those, with a link of its own from S3.
     policy: [
       { ...cloudFront, Sid: 'SiteReads', Action: ['s3:GetObject'], Resource: [`${arn}/videos/*`] },
+      { ...cloudFront, Sid: 'SiteSends', Action: ['s3:PutObject'], Resource: [`${arn}/uploads/*`] },
       // Without this, S3 answers 403 for a video that is gone.
       { ...cloudFront, Sid: 'SiteLists', Action: ['s3:ListBucket'], Resource: [arn] },
-    ],
-    // The page sends songs straight to S3. Each needs a link that is signed for its name and size.
-    cors: [
-      {
-        AllowedOrigins: [
-          Output.map(site.domainName, (address) => siteUrl(address, STAGES[stage].domain)),
-        ],
-        AllowedMethods: ['PUT'],
-        AllowedHeaders: ['content-type'],
-        MaxAgeSeconds: 3600,
-      },
     ],
     // None may delete `database-name`, where the service notes whose files these are. Without it, another database
     // could take them for leftovers.
@@ -172,6 +169,50 @@ const createQueue = (stage: Stage) =>
     messageRetentionPeriod: '1 hour',
     sqsManagedSseEnabled: true,
     tags: tagsFor(stage, 'api'),
+  });
+
+/**
+ * S3 has no free count of requests. A link can be used more than once, so the watcher counts these messages.
+ */
+const countUploads = ({ stage, settings }: Place, bucket: AWS.S3.Bucket) =>
+  Effect.gen(function* () {
+    const { account, region } = placeOf(settings);
+    const name = uploadsQueueName(stage);
+    const queue = yield* AWS.SQS.Queue('Uploads', {
+      queueName: name,
+      // The shortest that there is.
+      messageRetentionPeriod: '1 minute',
+      sqsManagedSseEnabled: true,
+      policy: {
+        Version: '2012-10-17',
+        Statement: [
+          {
+            Effect: 'Allow',
+            Principal: { Service: 's3.amazonaws.com' },
+            Action: ['sqs:SendMessage'],
+            Resource: [`arn:aws:sqs:${region}:${account}:${name}`],
+            Condition: {
+              StringEquals: { 'aws:SourceAccount': account },
+              ArnEquals: {
+                'aws:SourceArn': `arn:aws:s3:::${customerBucketName(stage, { account, region })}`,
+              },
+            },
+          },
+        ],
+      },
+      tags: tagsFor(stage, 'api'),
+    });
+    yield* bucket.bind('CountUploads', {
+      notificationConfiguration: {
+        QueueConfigurations: [
+          {
+            QueueArn: queue.queueArn,
+            Events: ['s3:ObjectCreated:*'],
+            Filter: { Key: { FilterRules: [{ Name: 'prefix', Value: 'uploads/' }] } },
+          },
+        ],
+      },
+    });
   });
 
 /** The back function gives this to the worker, for an hour each time, and nobody else can. */
@@ -239,6 +280,7 @@ const createWatcher = (
         PUBLIC_FUNCTION: names.public,
         BACK_FUNCTION: names.back,
         DATABASE_ID: database.clusterId,
+        UPLOADS_QUEUE: uploadsQueueName(stage),
         STATE_PARAMETER: stateName,
         TOKEN_PARAMETER: tokenName,
         ALERTS_TOPIC: topic.topicArn,
@@ -430,7 +472,7 @@ export const createApi = (
 ) =>
   Effect.gen(function* () {
     const { stage, settings } = place;
-    yield* createCustomerBucket(place, site);
+    yield* countUploads(place, yield* createCustomerBucket(place, site));
     yield* createListener(place, back);
     const topic = yield* AWS.SNS.Topic('Alerts', {
       topicName: `${APP}-${stage}-alerts`,

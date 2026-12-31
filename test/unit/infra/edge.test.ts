@@ -1,9 +1,14 @@
-import { createHash, generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { nameFunction, requestFunction, responseFunction } from '../../../infra/edge.ts';
+import {
+  customerFunction,
+  nameFunction,
+  requestFunction,
+  responseFunction,
+} from '../../../infra/edge.ts';
 import { SECURITY_HEADERS } from '../../../infra/headers.ts';
 import { createRelease } from '../../../infra/release.ts';
-import { cloudFrontLinks } from '../../../src/storage/cloudfront.ts';
+import { cloudFrontLinks, cloudFrontUploads } from '../../../src/storage/cloudfront.ts';
 import { findUnsupported, LOOP, load } from './cloudfront.ts';
 
 const release = createRelease({
@@ -24,6 +29,7 @@ it('only uses what CloudFront says that its runtime has', () => {
   expect(findUnsupported(requestFunction(release))).toEqual([]);
   expect(findUnsupported(responseFunction())).toEqual([]);
   expect(findUnsupported(nameFunction())).toEqual([]);
+  expect(findUnsupported(customerFunction())).toEqual([]);
   const others = {
     'function handler({ request }) { return request; }': 'ObjectPattern',
     'function handler(event) { const { a } = event; return a; }': 'ObjectPattern',
@@ -124,6 +130,105 @@ it('answers everything else itself, so that S3 is never asked for it', () => {
 it('sends www to the address without it', () => {
   const { statusCode, headers } = ask('/icon.svg', 'www.trackmelt.com');
   expect([statusCode, headers.location?.value]).toEqual([301, 'https://trackmelt.com/icon.svg']);
+});
+
+describe('a signed link', () => {
+  const ID = `upl_${'aB3-_'.repeat(5).slice(0, 24)}`;
+  const UPLOAD = `/videos/upload/${ID}`;
+  const VIDEO = '/videos/a1--b2.mp4';
+  type Value = { value: string; multiValue?: { value: string }[] };
+  const size = (value: string) => ({ bytes: { value } });
+  const length = (value: string) => ({ 'content-length': { value } });
+  const pass = (
+    method: string,
+    uri: string,
+    querystring: Record<string, Value> = {},
+    headers: Record<string, Value> = {},
+  ) => load(customerFunction())({ request: { method, uri, querystring, headers } });
+  const METHODS = ['GET', 'HEAD', 'OPTIONS', 'PUT', 'PATCH', 'POST', 'DELETE'];
+
+  it('to a video can only be used to read it', () => {
+    for (const method of METHODS) {
+      const { uri, statusCode } = pass(method, VIDEO, size('4'), length('4'));
+      const isRead = ['GET', 'HEAD'].includes(method);
+      expect([method, uri, statusCode]).toEqual([
+        method,
+        isRead ? VIDEO : undefined,
+        isRead ? undefined : 405,
+      ]);
+    }
+  });
+
+  it('for an upload can only be used to send a file', () => {
+    for (const method of METHODS) {
+      const { uri, statusCode } = pass(method, UPLOAD, size('4'), length('4'));
+      const isPut = method === 'PUT';
+      expect([method, uri, statusCode]).toEqual([
+        method,
+        isPut ? `/uploads/${ID}` : undefined,
+        isPut ? undefined : 405,
+      ]);
+    }
+  });
+
+  it('for an upload is only good for the size that was signed', async () => {
+    const twice = { value: '4', multiValue: [{ value: '4' }, { value: '5' }] };
+    const chunked = { 'transfer-encoding': { value: 'chunked' } };
+    const answers = [
+      pass('PUT', UPLOAD, size('4'), length('5')),
+      pass('PUT', UPLOAD, size('4'), length('04')),
+      pass('PUT', UPLOAD, {}, length('4')),
+      pass('PUT', UPLOAD, { bytes: twice }, length('4')),
+      pass('PUT', UPLOAD, size('4')),
+      pass('PUT', UPLOAD, size('4'), chunked),
+      pass('PUT', UPLOAD, size('4'), { ...length('4'), ...chunked }),
+      pass('PUT', UPLOAD, size('4'), { 'content-length': twice }),
+    ];
+    expect(answers.map(({ statusCode }) => statusCode)).toEqual([
+      ...[403, 403, 403, 403],
+      ...[411, 411, 411, 411],
+    ]);
+  });
+
+  it('for an upload can only be written in one way', () => {
+    const others = [
+      ...[`${UPLOAD}/`, `/${UPLOAD}`, `/videos//upload/${ID}`, `/videos/./upload/${ID}`],
+      ...[`/videos/x/../upload/${ID}`, `/videos/%75pload/${ID}`, `/videos/upload%2f${ID}`],
+      ...[`/VIDEOS/upload/${ID}`, `${UPLOAD}%00`, `${UPLOAD}\n`, `${UPLOAD}x`, UPLOAD.slice(0, -1)],
+      ...['/videos/upload/', '/videos/upload/../../database-name', `/uploads/${ID}`],
+    ];
+    for (const uri of others) {
+      expect([uri, pass('PUT', uri, size('4'), length('4')).statusCode]).toEqual([uri, 405]);
+    }
+  });
+
+  it('takes nothing to S3 that could make it refuse the file', () => {
+    const asked = {
+      ...{ ...length('4'), host: { value: 'site.example' }, via: { value: '2.0 x' } },
+      ...{ 'cdn-loop': { value: 'x' } },
+      ...{ 'if-none-match': { value: '*' }, 'if-match': { value: 'a' } },
+      ...{ 'content-md5': { value: 'a' }, 'x-amz-acl': { value: 'public-read' } },
+      ...{ 'x-amz-checksum-crc32': { value: 'a' }, expect: { value: '100-continue' } },
+      ...{ 'content-type': { value: 'audio/mpeg' }, cookie: { value: 'a=b' } },
+    };
+    const { headers } = pass('PUT', UPLOAD, size('4'), asked);
+    expect(Object.keys(headers).sort()).toEqual(['cdn-loop', 'content-length', 'host', 'via']);
+  });
+
+  it('is what the service makes', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const linkTo = cloudFrontUploads({ url: 'https://x.example', keyPairId: 'K1', privateKey });
+    const id = `upl_${randomBytes(18).toString('base64url')}`;
+    const { pathname, searchParams } = new URL(
+      await linkTo(`uploads/${id}`, { bytes: 4, expiresAt: Date.now() + 60_000 }),
+    );
+    const query = Object.fromEntries([...searchParams].map(([k, value]) => [k, { value }]));
+    expect(pass('PUT', pathname, query, length('4')).uri).toBe(`/uploads/${id}`);
+  });
 });
 
 describe('the name of a video', () => {

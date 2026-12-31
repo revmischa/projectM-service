@@ -27,6 +27,7 @@ beforeEach(() => {
     PUBLIC_FUNCTION: 'visitors',
     BACK_FUNCTION: 'videos',
     DATABASE_ID: 'cluster',
+    UPLOADS_QUEUE: 'songs',
     STATE_PARAMETER: '/state',
     TOKEN_PARAMETER: '/token',
     ALERTS_TOPIC: 'arn:aws:sns:us-west-2:111122223333:alerts',
@@ -98,7 +99,14 @@ it('adds up the day in UTC, and turns off the function that cost too much', asyn
   expect(askedFor('UpdateWebFunctionEndpoint')).toEqual([
     { functionName: 'visitors', endpointName: 'default', throttleConfig: { rateLimit: 0 } },
   ]);
-  expect(askedFor('GetMetricStatistics')).toHaveLength(9);
+  expect(askedFor('GetMetricStatistics')).toHaveLength(10);
+  const isQueue = ({ Namespace }: Input) => Namespace === 'AWS/SQS';
+  expect(askedFor('GetMetricStatistics').filter(isQueue)).toMatchObject([
+    {
+      ...{ MetricName: 'NumberOfMessagesSent', Statistics: ['Sum'], Period: 86_400 },
+      Dimensions: [{ Name: 'QueueName', Value: 'songs' }],
+    },
+  ]);
   const isDatabase = ({ Namespace }: Input) => Namespace === 'AWS/AuroraDSQL';
   expect(askedFor('GetMetricStatistics').filter(isDatabase)).toEqual([
     {
@@ -108,7 +116,9 @@ it('adds up the day in UTC, and turns off the function that cost too much', asyn
       Dimensions: [{ Name: 'ClusterId', Value: 'cluster' }],
     },
   ]);
-  for (const input of askedFor('GetMetricStatistics').filter((it) => !isDatabase(it))) {
+  for (const input of askedFor('GetMetricStatistics').filter(
+    (it) => !isDatabase(it) && !isQueue(it),
+  )) {
     expect(input).toMatchObject({
       Namespace: 'AWS/Lambda/Web',
       StartTime: new Date('2026-12-25T00:00:00Z'),

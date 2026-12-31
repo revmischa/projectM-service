@@ -12,6 +12,8 @@ import { newSeed, type PresetSelection, replacePresets, resolveSelection } from 
 import { type Account, lockOf, type Render, type Store } from './store.ts';
 import {
   ACCOUNTS_PER_DAY_PER_IP,
+  BILLED_UPLOADS_PER_DAY,
+  BILLED_UPLOADS_PER_DAY_PER_IP,
   creditCost,
   FAILED_RENDERS_PER_DAY,
   FAILED_RENDERS_PER_DAY_PER_IP,
@@ -23,6 +25,7 @@ import {
   MAX_UPLOAD_BYTES,
   NO_ROOM_PER_DAY,
   tierFor,
+  UPLOAD_LINKS_AT_ONCE,
   UPLOADS_PER_DAY,
   UPLOADS_PER_DAY_PER_IP,
 } from './tiers.ts';
@@ -35,7 +38,7 @@ export const LINK_MS = 60 * 60 * 1000;
  * How long someone has to start an upload. That is what gets checked, so a large file on a slow connection may take
  * longer to arrive. The page starts right away, and the rest is for an agent that asks a person for the file.
  */
-export const UPLOAD_LINK_MS = 15 * 60 * 1000;
+export const UPLOAD_LINK_MS = 5 * 60 * 1000;
 /** Stripe closes a payment page after a day. */
 const KEEP_CHECKOUTS_MS = DAY_MS;
 /** Stripe can send a message again for up to 30 days. */
@@ -72,6 +75,8 @@ export interface RenderServiceOptions {
   maxQuality?: Quality;
   budget?: RenderBudget;
   creditsForSale?: boolean;
+  /** Whether we pay for each request to the storage, also if it refuses the file. */
+  isUploadBilled?: boolean;
   /** Closes a payment page, so that nobody can pay there anymore. */
   expireCheckout?: ((checkout: string) => Promise<void>) | undefined;
   log?: Log;
@@ -100,6 +105,7 @@ export class RenderService {
   /** What can be ordered, the best last. */
   readonly qualities: readonly Quality[];
   readonly #budget: RenderBudget;
+  readonly #isUploadBilled: boolean;
   readonly #expireCheckout: (checkout: string) => Promise<void>;
   readonly #log: Log;
   readonly #isPaused: () => Promise<boolean>;
@@ -115,6 +121,7 @@ export class RenderService {
     this.#startingCredits = options.startingCredits ?? 0;
     this.qualities = qualitiesUpTo(options.maxQuality ?? '4k');
     this.#budget = options.budget ?? new RenderBudget(options.store);
+    this.#isUploadBilled = options.isUploadBilled ?? false;
     this.#expireCheckout = options.expireCheckout ?? (async () => {});
     this.#log = options.log ?? (() => {});
     this.#isPaused = options.isPaused ?? (async () => false);
@@ -250,6 +257,17 @@ export class RenderService {
     throw new ServiceError('conflict', 'This account was deleted, or moved into another one');
   }
 
+  /** Someone could use each link again and again until it ends. */
+  async #checkLinks(accountId: string, now: number): Promise<void> {
+    const refusal = await this.#budget.uploadRefusal(now);
+    if (refusal) throw new ServiceError('busy', refusal);
+    const live = await this.#store.uploadsSince({ accountId }, now - UPLOAD_LINK_MS);
+    if (live < UPLOAD_LINKS_AT_ONCE) return;
+    const minutes = UPLOAD_LINK_MS / 60_000;
+    const message = `You can upload ${UPLOAD_LINKS_AT_ONCE} songs in ${minutes} minutes. Wait a bit, then try again`;
+    throw new ServiceError('rate_limited', message);
+  }
+
   /** For a file of exactly this size. */
   async createUpload({ account, ip }: Pick<Caller, 'account' | 'ip'>, bytes: number) {
     if (bytes > MAX_UPLOAD_BYTES) {
@@ -265,13 +283,18 @@ export class RenderService {
     if (!this.creditsForSale && account.credits === 0) await this.#checkFree(account.id, ip);
     const id = newId('upl');
     await this.#store.transaction(async () => {
-      await this.#store.lock([lockOf.account(account.id), ...networkLocks(ip)], now);
+      const locks = [lockOf.account(account.id), ...networkLocks(ip), lockOf.uploads];
+      await this.#store.lock(locks, now);
       await this.#checkOpen(account);
-      if ((await this.#store.uploadsSince({ accountId: account.id }, since)) >= UPLOADS_PER_DAY) {
-        throw new ServiceError('rate_limited', `You can upload ${UPLOADS_PER_DAY} files a day`);
+      if (this.#isUploadBilled) await this.#checkLinks(account.id, now);
+      const [perAccount, perNetwork] = this.#isUploadBilled
+        ? [BILLED_UPLOADS_PER_DAY, BILLED_UPLOADS_PER_DAY_PER_IP]
+        : [UPLOADS_PER_DAY, UPLOADS_PER_DAY_PER_IP];
+      if ((await this.#store.uploadsSince({ accountId: account.id }, since)) >= perAccount) {
+        throw new ServiceError('rate_limited', `You can upload ${perAccount} files a day`);
       }
       if (
-        await isAtStoredLimit(ip, UPLOADS_PER_DAY_PER_IP, (network) =>
+        await isAtStoredLimit(ip, perNetwork, (network) =>
           this.#store.uploadsSince({ ip: network }, since),
         )
       ) {

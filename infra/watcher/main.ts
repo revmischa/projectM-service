@@ -24,6 +24,7 @@ const env = z
     PUBLIC_FUNCTION: z.string(),
     BACK_FUNCTION: z.string(),
     DATABASE_ID: z.string(),
+    UPLOADS_QUEUE: z.string(),
     STATE_PARAMETER: z.string(),
     TOKEN_PARAMETER: z.string(),
     ALERTS_TOPIC: z.string(),
@@ -115,6 +116,13 @@ const outside: Outside = {
     const dimensions = { ClusterId: env.DATABASE_ID };
     const options = { statistic: 'Sum', from, to, dimensions } as const;
     return readMetric('AWS/AuroraDSQL', 'TotalDPU', options);
+  },
+
+  async countUploads(from, to) {
+    const dimensions = { QueueName: env.UPLOADS_QUEUE };
+    const options = { statistic: 'Sum', from, to, dimensions } as const;
+    // There is no number while nobody sends anything.
+    return (await readMetric('AWS/SQS', 'NumberOfMessagesSent', options)) ?? 0;
   },
 
   async setRateLimit(role, rateLimit) {

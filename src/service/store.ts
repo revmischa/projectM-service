@@ -107,6 +107,8 @@ export const lockOf = {
   payment: (id: string) => `payment ${id}`,
   /** What everybody may render, and how many wait. */
   renders: 'renders',
+  /** How many songs everybody may send. */
+  uploads: 'uploads',
 };
 
 /** Limits are counted by account and by address, see `limitsFor`. */
@@ -785,6 +787,11 @@ export class Store {
       ...[id, accountId],
     );
     return row && { id, accountId, createdAt: Number(row.created_at) };
+  }
+
+  /** Of everybody. */
+  async allUploadsSince(since: number): Promise<number> {
+    return this.#count('uploads WHERE created_at > ?', since);
   }
 
   async uploadsSince(by: Whose, since: number): Promise<number> {

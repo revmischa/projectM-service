@@ -123,6 +123,9 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
    aws pricing-plan-manager create-subscription --region us-east-1 --plan-family CloudFront --plan-tier FREE \
      --resource-arns "$DISTRIBUTION" "$FIREWALL" "arn:aws:route53:::hostedzone/$ZONE"
    ```
+
+   For `dev`, leave out the hosted zone. AWS doesn't delete a distribution that has a plan, so before `pnpm site destroy dev`, end
+   it with `aws pricing-plan-manager cancel-subscription`. A free one ends at once.
 5. Switch on the tags, see [Spending](#spending).
 
 ## Costs
@@ -142,9 +145,9 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
   on the plan. `dev` adds only what `prod` doesn't have.
 - **The key** gets new material each year. That adds $1 a month after the first year, and $1 after the second, up to $3.
 - **Before the plan**, the firewall also costs $0.60 per million requests.
-- **Without the plan**, as `dev` always is, CloudFront has 1 TB, 10 million requests and 2 million runs of functions a month
+- **Without the plan**, CloudFront has 1 TB, 10 million requests and 2 million runs of functions a month
   for free, for the whole account. Each request runs up to two functions. After that it is from $0.085 per GB, $1 per
-  million requests and $0.10 per million runs, and **nothing stops it**. So the address of `dev` isn't for the public.
+  million requests and $0.10 per million runs, and **nothing stops it**. So put `dev` on a free plan too, and still don't give its address to the public.
 - **Requests to S3** come from CloudFront, once for each file and place that asks, and never for an address that the release
   doesn't have.
 - **After `pnpm site destroy dev`** nothing of `dev` costs anything, and its database, videos and secrets are gone. What only `dev` showed goes with the next
@@ -218,38 +221,34 @@ the firewall only counts, without samples of requests.
 Cache and header policies of our own, access logs, a store for the functions, and more than 5 behaviors or 5 firewall
 rules. So the functions in `infra/edge/` set the headers and the caching.
 
+Of rules for the firewall, it takes one that counts by address over five minutes. Tried on `dev` in December 2026, it refuses every
+one that compares text or a length, so none can be for a path. A change with such a rule fails, and so does putting a site on the plan
+that has one already.
+
 ## The API
 
 Only on `dev` for now. The service runs twice, with the same code: one function for visitors, and one for the worker, payments and
 the watcher. So a rush on the first doesn't stop videos in the making.
 
-| What                          | How it is set up                                                                                                                                                                                                                         |
-| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Functions                     | Two Lambda Web Functions, each with two copies at most and a [role of its own](#rights-of-the-two-functions). Only CloudFront can call them                                                                                              |
-| `/v1/back/*`                  | Goes to the back, and `/v1/*` and `/mcp` go to the one for visitors. With `/videos/*` and the default, those are the five rules that the plan has. Nothing is cached                                                                     |
-| Database                      | A cluster of Aurora DSQL. That of `prod` can't be deleted                                                                                                                                                                                |
-| Songs and videos of customers | A bucket for each stage. The service deletes what its database doesn't know, so with a common one, `dev` would delete the videos of `prod`                                                                                               |
-| `/videos/*`                   | Only shows videos, only from that bucket, and only with a link that the service signed. Nothing is cached. The link also has the name for saving a video. CloudFront keeps that from S3, so `infra/edge/name.js` puts it into the answer |
-| Uploads                       | Go straight to the bucket, with a link that is signed for one name and size. S3 only accepts them from the page of this stage                                                                                                            |
-| Queue                         | Keeps a message for an hour, since what it was about is in the database                                                                                                                                                                  |
-| Listener                      | A role that can receive and delete messages of this one queue. Only the back can take it, and hands it to the worker for an hour each time                                                                                               |
-| Alerts                        | A topic that sends emails. **AWS sends one with a link first, and nothing else arrives before somebody opens that**                                                                                                                      |
-| Watcher                       | Turns the service off before it costs too much, see [below](#the-limit-on-cost)                                                                                                                                                          |
+| What                          | How it is set up                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Functions                     | Two Lambda Web Functions, each with two copies at most and a [role of its own](#rights-of-the-two-functions). Only CloudFront can call them                                                                                                                                                                                                                                     |
+| `/v1/back/*`                  | Goes to the back, and `/v1/*` and `/mcp` go to the one for visitors. With `/videos/*` and the default, those are the five rules that the plan has. Nothing is cached                                                                                                                                                                                                            |
+| Database                      | A cluster of Aurora DSQL. That of `prod` can't be deleted                                                                                                                                                                                                                                                                                                                       |
+| Songs and videos of customers | A bucket for each stage. The service deletes what its database doesn't know, so with a common one, `dev` would delete the videos of `prod`                                                                                                                                                                                                                                      |
+| `/videos/*`                   | Only shows videos, only from that bucket, and only with a link that the service signed. Nothing is cached. The link also has the name for saving a video. CloudFront keeps that from S3, so `infra/edge/name.js` puts it into the answer                                                                                                                                        |
+| Uploads                       | Go through the same rule, to `/videos/upload/`, with a link that is signed for one name and size and ends after 5 minutes. An upload that has begun by then may take longer. `infra/edge/customer.js` takes only a file of that size, and keeps every header from S3 that could make it refuse the file, since S3 charges for that too. Nobody gets a link to S3 but the worker |
+| Queue                         | Keeps a message for an hour, since what it was about is in the database                                                                                                                                                                                                                                                                                                         |
+| Listener                      | A role that can receive and delete messages of this one queue. Only the back can take it, and hands it to the worker for an hour each time                                                                                                                                                                                                                                      |
+| Alerts                        | A topic that sends emails. **AWS sends one with a link first, and nothing else arrives before somebody opens that**                                                                                                                                                                                                                                                             |
+| Watcher                       | Turns the service off before it costs too much, see [below](#the-limit-on-cost)                                                                                                                                                                                                                                                                                                 |
 
-The page may also send songs to that bucket: its content security policy names the address. Videos come from the site's own.
-
-With a domain, the firewall blocks an address with a plain 403 while it sends more than this in five minutes:
-
-| Path               | Requests | Who needs them                                                               |
-| ------------------ | -------- | ---------------------------------------------------------------------------- |
-| `/v1/*` and `/mcp` | 2000     | A tab with five videos in the making sends 1300                              |
-| `/v1/back/*`       | 1000     | The worker sends about 150. Stripe, the watcher and health checks send a few |
-| `/videos/*`        | 3000     | A player asks for another part each time someone moves around in a video     |
-
-The service has a limit of its own of 600 in a minute, and says why, but each copy of it counts by itself. The three rules are part of
-the free plan, which allows five. AWS takes up to some minutes to notice, and counts only roughly. `dev` has no firewall. Outside
-the plan, [one costs](https://aws.amazon.com/waf/pricing/) $5 a month and $1 for each rule, and from February 2027 $7.30 a month whatever
-its rules. Both are by the hour, with $0.60 per million requests on top, so trying the rules there for an afternoon costs cents.
+With the API, the firewall blocks an address with a plain 403 while it sends more than 3000 requests in five minutes, for the page,
+the service and videos together. A tab with five videos in the making sends 1300, the worker about 150, and a player one each time
+someone moves around in a video. The service has a limit of its own of 600 in a minute, and says why, but each copy of it counts by
+itself. AWS takes up to some minutes to notice, and counts only roughly. Outside the plan,
+[a firewall costs](https://aws.amazon.com/waf/pricing/) $5 a month and $1 for each rule, and from February 2027 $7.30 a month whatever its
+rules. Both are by the hour, with $0.60 per million requests on top, so `dev` costs cents until it is on the plan.
 
 `infra/functions.ts` has the settings of the service, and the limits for everyone together. `PROXIES` is 2: CloudFront adds the
 visitor to `X-Forwarded-For`, and Lambda adds CloudFront. What a visitor puts there itself comes before both and doesn't count.
@@ -320,6 +319,9 @@ used since midnight in UTC, and multiplies that with [Lambda's prices](https://a
 It adds what the database has cost, at [$8 for a million DPUs](https://aws.amazon.com/rds/aurora/dsql/pricing/), to both, since AWS doesn't say which of them used
 it. So the three together stay below $3 a day. Visitors reach their limit first. By then,
 their use of the database can have taken up to about half of the $2 for videos and payments.
+
+To the visitors, it also adds each song that arrives in the bucket. A link can be used more than once, and S3 has no free count of its
+requests. So S3 sends a message to the queue `trackmelt-<stage>-uploads` for each one. Nobody reads it, but AWS counts what it gets.
 
 | When                                | Visitors, $1 a day                                 | Videos and payments, $2 a day |
 | ----------------------------------- | -------------------------------------------------- | ----------------------------- |

@@ -68,6 +68,17 @@ export class RenderBudget {
     return null;
   }
 
+  /**
+   * Whether everybody together has asked for as many links to send a song as a day has room for. Each can be used again
+   * until it ends, which costs something too.
+   */
+  async uploadRefusal(now: number): Promise<string | null> {
+    if (this.#perDay === Number.POSITIVE_INFINITY) return null;
+    const isFull =
+      (await this.#store.allUploadsSince(now - DAY_MS)) >= this.#perDay * SONGS_PER_RENDER;
+    return isFull ? 'We have reached our limit for today. Try again tomorrow' : null;
+  }
+
   async #hasFetchedAll(since: number, isNew: boolean): Promise<boolean> {
     if (this.#perDay === Number.POSITIVE_INFINITY) return false;
     const waiting = isNew ? await this.#store.queuedRenders() : 0;

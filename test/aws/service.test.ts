@@ -4,7 +4,12 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { CreateBucketCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
+import {
+  CreateBucketCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { CreateQueueCommand, ReceiveMessageCommand, SQSClient } from '@aws-sdk/client-sqs';
 import { PutParameterCommand, SSMClient } from '@aws-sdk/client-ssm';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -136,11 +141,17 @@ it.each([
   const [service, back = service] = isSplit
     ? await startHalves()
     : [await startService(dir, { ...env, ...secrets })];
-  // The page may send songs to the bucket, and play videos from CloudFront.
+  // The page may send songs to CloudFront, and play videos from there.
   const policy = (await fetch(service.url)).headers.get('content-security-policy');
-  expect(policy).toContain(`connect-src 'self' ${config.endpoint} https://videos.example`);
+  expect(policy).toContain(`connect-src 'self' https://videos.example`);
 
-  const user = client(service);
+  // Plays CloudFront, which puts the song into the bucket.
+  const user = client(service, async (link) => {
+    const { origin, pathname, searchParams } = new URL(link);
+    expect([origin, searchParams.get('bytes')]).toEqual(['https://videos.example', '4']);
+    const Key = pathname.replace('/videos/upload/', 'uploads/');
+    await s3.send(new PutObjectCommand({ Bucket, Key, Body: 'song' }));
+  });
   await user.signUp();
   const id = await user.render();
   const { Messages } = await sqs.send(new ReceiveMessageCommand({ QueueUrl, WaitTimeSeconds: 5 }));

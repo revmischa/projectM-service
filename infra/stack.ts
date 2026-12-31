@@ -12,7 +12,7 @@ import {
   createSources,
   videosBehavior,
 } from './api.ts';
-import { nameFunction, requestFunction, responseFunction } from './edge.ts';
+import { customerFunction, nameFunction, requestFunction, responseFunction } from './edge.ts';
 import { countOnly, firewallRules } from './firewall.ts';
 import { createFunctions, functionBehaviors, functionOrigins } from './functions.ts';
 import { createMail } from './mail.ts';
@@ -22,7 +22,6 @@ import { serviceSchema } from './service.ts';
 import { readSettings } from './settings.ts';
 import {
   APP,
-  fileOriginsOf,
   filesBucketName,
   type Part,
   STAGES,
@@ -130,9 +129,10 @@ const createService = Effect.fn(function* () {
   const functions = yield* createFunctions({
     ...{ stage, settings, database, queue, downloadsKeyId: linkKeys.keyId, ...rest },
   });
+  const asked = yield* AWS.CloudFront.Function('CustomerRequest', { code: customerFunction() });
   const name = yield* AWS.CloudFront.Function('VideoName', { code: nameFunction() });
   const customers = yield* createCustomerOrigin({ stage, settings });
-  const videos = videosBehavior(linkKeys.groupId, SECURITY_HEADERS_POLICY, name);
+  const videos = videosBehavior(linkKeys.groupId, SECURITY_HEADERS_POLICY, { asked, name });
   const { public: visitors, back } = functions;
   return {
     database,
@@ -158,14 +158,9 @@ const site = Effect.gen(function* () {
   const access = yield* AWS.CloudFront.OriginAccessControl('FilesAccess', { originType: 's3' });
   const request = yield* AWS.CloudFront.Function('Request', { code: requestFunction(release) });
   const response = yield* AWS.CloudFront.Function('Response', {
-    code: responseFunction(
-      fileOriginsOf(stage, {
-        account: settings.SITE_AWS_ACCOUNT_ID,
-        region: settings.SITE_AWS_REGION,
-      }),
-    ),
+    code: responseFunction(),
   });
-  const firewall = domain ? yield* createFirewall : undefined;
+  const firewall = yield* createFirewall;
   const certificate = domain ? yield* createCertificate(domain) : undefined;
   const api = hasApi ? yield* createService() : undefined;
 
@@ -198,7 +193,7 @@ const site = Effect.gen(function* () {
       ],
     },
     httpVersion: 'http2and3',
-    ...(firewall ? { webAclId: firewall.webAclArn } : {}),
+    webAclId: firewall.webAclArn,
     viewerCertificate: certificate
       ? {
           acmCertificateArn: certificate.certificateArn,
@@ -227,7 +222,7 @@ const site = Effect.gen(function* () {
     functions: [request.functionName, response.functionName],
     // For the plan, see docs/HOSTING.md.
     distribution: distribution.distributionArn,
-    ...(firewall ? { firewall: firewall.webAclArn } : {}),
+    firewall: firewall.webAclArn,
     ...(api ? { api: api.outputs } : {}),
   };
 });

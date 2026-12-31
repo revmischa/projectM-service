@@ -62,7 +62,7 @@ it('lists its tools', async () => {
 it('makes, retries and deletes a video', async () => {
   const upload = await call('create_upload', { bytes: 4 });
   await h.storage.receive(uploadKey(upload.id), new Blob(['song']).stream(), 4);
-  expect(Date.parse(upload.expiresAt)).toBe(h.clock.now + 15 * 60 * 1000);
+  expect(Date.parse(upload.expiresAt)).toBe(h.clock.now + 5 * 60 * 1000);
   expect(upload.expiresAt).toMatch(/Z$/);
   const { presets, total } = await call('search_presets', { category: 'A', limit: 2 });
   expect([presets.length, total]).toEqual([2, 10]);

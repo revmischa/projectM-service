@@ -2,6 +2,7 @@ import type { Log } from '../../src/log.ts';
 import {
   costOf,
   costOfDatabase,
+  costOfUploads,
   type Decision,
   dayOf,
   decide,
@@ -22,6 +23,8 @@ export interface Outside {
   measure(role: Role, from: Date, to: Date): Promise<Use>;
   /** In DPUs, the unit that it is billed in. Undefined if AWS has no number. */
   measureDatabase(from: Date, to: Date): Promise<number | undefined>;
+  /** How many songs arrived in the bucket, also if a link was used again. */
+  countUploads(from: Date, to: Date): Promise<number>;
   setRateLimit(role: Role, rateLimit: number): Promise<void>;
   /** Null before the first time. */
   readState(): Promise<unknown>;
@@ -92,6 +95,11 @@ export async function watch(
     ? await attempt(async () => ({ dpus: await outside.measureDatabase(startOfDay(now), until) }))
     : undefined;
   const database = costOfDatabase(measured?.dpus ?? 0);
+  // Visitors send them, and get no more links once their function is off.
+  const files = found.some(Boolean)
+    ? await attempt(() => outside.countUploads(startOfDay(now), until))
+    : undefined;
+  const uploads = costOfUploads(files ?? 0);
   const saved = await attempt(async () => stateSchema.parse((await outside.readState()) ?? {}));
   const state = saved ?? stateSchema.parse({});
   if (measured && measured.dpus === undefined) {
@@ -116,7 +124,7 @@ export async function watch(
     const look = found[i];
     if (!look) continue;
     const { rateLimit } = look;
-    const spent = look.spent + database;
+    const spent = look.spent + database + (role === 'public' ? uploads : 0);
     const decision = decide(role, spent, { rateLimit, off: state.off[role], today });
     steps.push({ role, spent, decision, isOff: (decision.rateLimit ?? rateLimit) === 0 });
     if (decision.off) state.off[role] = decision.off;
@@ -124,10 +132,12 @@ export async function watch(
     else if (decision.rateLimit === undefined) delete state.off[role];
   }
   const spentBy = Object.fromEntries(steps.map(({ role, spent }) => [role, spent]));
-  log('looked', { today, ...spentBy, database });
+  log('looked', { today, ...spentBy, database, uploads });
 
   // First, or one that is off and not noted would stay off.
+  const failedBefore = failures.length;
   if (steps.some(({ decision }) => decision.rateLimit === 0)) await attempt(save);
+  const isNoted = saved !== undefined && failures.length === failedBefore;
   for (const { role, spent, decision } of steps) {
     const { rateLimit } = decision;
     if (rateLimit === undefined) continue;
@@ -137,7 +147,7 @@ export async function watch(
     log('set the limit', { role, rateLimit, isDone });
     if (rateLimit === 0) {
       const isBackOff = steps.some((step) => step.role === 'back' && step.isOff);
-      const how = { isDone, isNoted: saved !== undefined, isBackOff };
+      const how = { isDone, isNoted, isBackOff };
       await attempt(() => outside.mail(offMail(role, { spent, name: names[role], ...how })));
       state.told[role] = today;
     } else if (isDone) {
