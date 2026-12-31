@@ -307,13 +307,55 @@ function drawPicked() {
   );
 }
 
+/** For so long nobody may scroll before the pictures are loaded, so that none are for what only flies by. */
+const SETTLED_MS = 100;
+/** The firewall blocks an address for some minutes after 3000 requests in five, so there are at most 1400 of these. */
+const PICTURES_AT_ONCE = 200;
+const PICTURE_EVERY_MS = 250;
+
+/** Pictures that are in sight or close to it, and not loaded yet. With their address. */
+const waiting = new Map();
+const addresses = new WeakMap();
+let picturesLeft = PICTURES_AT_ONCE;
+let countedAt = performance.now();
+let settling;
+
+function loadPictures() {
+  const now = performance.now();
+  picturesLeft = Math.min(PICTURES_AT_ONCE, picturesLeft + (now - countedAt) / PICTURE_EVERY_MS);
+  countedAt = now;
+  for (const [image, address] of waiting) {
+    if (picturesLeft < 1) {
+      settling = setTimeout(loadPictures, PICTURE_EVERY_MS);
+      return;
+    }
+    picturesLeft -= 1;
+    waiting.delete(image);
+    inSight.unobserve(image);
+    image.src = address;
+  }
+}
+
+function loadOnceSettled() {
+  clearTimeout(settling);
+  settling = setTimeout(loadPictures, SETTLED_MS);
+}
+
+const inSight = new IntersectionObserver(
+  (entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (isIntersecting) waiting.set(target, addresses.get(target));
+      else waiting.delete(target);
+    }
+    loadOnceSettled();
+  },
+  { root: $('presets'), rootMargin: '200px' },
+);
+
 function presetCard(preset) {
-  const image = el('img', {
-    className: 'thumb',
-    src: preset.thumbnailUrl,
-    alt: '',
-    loading: 'lazy',
-  });
+  const image = el('img', { className: 'thumb', alt: '' });
+  addresses.set(image, preset.thumbnailUrl);
+  inSight.observe(image);
   // Thumbnails only exist after screening the presets.
   image.onerror = () => image.replaceWith(el('span', { className: 'thumb' }));
   const card = el(
@@ -395,7 +437,10 @@ function fillPresets() {
     loadPresets(shownPresets).catch((error) => show(error.message));
   }
 }
-$('presets').onscroll = fillPresets;
+$('presets').onscroll = () => {
+  loadOnceSettled();
+  fillPresets();
+};
 $('shuffle').onclick = () => {
   seed = newSeed();
   run($('shuffle'), () => loadPresets(0));

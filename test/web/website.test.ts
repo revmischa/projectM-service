@@ -220,6 +220,61 @@ it('makes a video from chosen presets', async () => {
   expect(await shown(0)).toEqual(['p7', 'p12', 'p7', 'p12', 'p7']);
 });
 
+it('does not load a picture of every preset that flies by', async () => {
+  let asked = 0;
+  const gif = Buffer.from('R0lGODlhAQABAAAAACwAAAAAAQABAAA=', 'base64');
+  await page.route('**/picture/*', (route) => {
+    asked += 1;
+    return route.fulfill({ contentType: 'image/gif', body: gif });
+  });
+  await page.route('**/v1/presets?*', (route) => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset'));
+    const presets = Array.from({ length: 60 }, (_, i) => {
+      const id = String(offset + i);
+      return { id, name: `n${id}`, category: 'A', thumbnailUrl: `/picture/${id}` };
+    });
+    return route.fulfill({ json: { total: 9000, presets } });
+  });
+  await page.getByLabel('Pick my own').check();
+  const grid = page.locator('#presets');
+  /** How many of those in sight have no picture. */
+  const missing = () =>
+    grid.evaluate((element) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return [...element.querySelectorAll('img')].filter((image) => {
+        const at = image.getBoundingClientRect();
+        return at.bottom > top && at.top < bottom && image.naturalWidth === 0;
+      }).length;
+    });
+  const shown = () => grid.locator('.preset').count();
+  await grid.locator('.preset').first().waitFor();
+  await expect.poll(missing).toBe(0);
+
+  const before = asked;
+  await grid.evaluate(async (element) => {
+    for (let i = 0; i < 50; i++) {
+      element.scrollTop = element.scrollHeight;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  });
+  expect(await shown()).toBeGreaterThan(500);
+  expect(asked - before).toBeLessThan((await shown()) / 4);
+  await expect.poll(missing).toBe(0);
+
+  // Someone who looks at each screen of them for a moment gets 200 at once, and then 4 in a second.
+  await grid.evaluate((element) => element.scrollTo(0, 0));
+  const [stopped, started] = [asked, performance.now()];
+  await grid.evaluate(async (element) => {
+    for (let i = 0; i < 25; i++) {
+      element.scrollTop += element.clientHeight;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  });
+  const most = 200 + (performance.now() - started) / 250;
+  expect(asked - stopped).toBeGreaterThan(150);
+  expect(asked - stopped).toBeLessThanOrEqual(most);
+});
+
 it('shows more presets while scrolling, shuffles them and adds random ones', async () => {
   const limits: string[] = [];
   // Pages of a few, since the test has only a few presets.
