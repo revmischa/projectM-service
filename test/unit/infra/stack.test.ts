@@ -510,8 +510,8 @@ describe('the firewall', () => {
   });
 
   it('leaves room for a home with the worker, five videos in the making and a player', () => {
-    // In five minutes: 260 a minute for the videos, 30 for the worker.
-    expect(limit).toBeGreaterThan(5 * (260 + 30) * 2);
+    // In five minutes: 90 a minute for the videos, 30 for the worker, and 1000 for each of two people who click on everything.
+    expect(limit).toBeGreaterThan(5 * (90 + 30) + 2 * 1000);
   });
 
   it('keeps one address far from what turns a function off, all day long', () => {

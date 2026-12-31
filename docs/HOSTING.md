@@ -244,7 +244,7 @@ the watcher. So a rush on the first doesn't stop videos in the making.
 | Watcher                       | Turns the service off before it costs too much, see [below](#the-limit-on-cost)                                                                                                                                                                                                                                                                                                 |
 
 With the API, the firewall blocks an address with a plain 403 while it sends more than 3000 requests in five minutes, for the page,
-the service and videos together. A tab with five videos in the making sends 1300, the worker about 150, and a player one each time
+the service and videos together. A tab with five videos in the making sends 450, the worker about 150, and a player one each time
 someone moves around in a video. The service has a limit of its own of 600 in a minute, and says why, but each copy of it counts by
 itself. AWS takes up to some minutes to notice, and counts only roughly. Outside the plan,
 [a firewall costs](https://aws.amazon.com/waf/pricing/) $5 a month and $1 for each rule, and from February 2027 $7.30 a month whatever its
