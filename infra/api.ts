@@ -17,6 +17,7 @@ import {
   siteUrl,
   tagsFor,
 } from './stage.ts';
+import { RATE_LIMIT } from './watcher/decide.ts';
 import { siteName } from './watcher/mails.ts';
 
 /**
@@ -300,9 +301,11 @@ const createAlarms = (
   Effect.gen(function* () {
     const names = functionNames(stage);
     /** AWS writes the rest of the mail, and sends the same text when it is over. */
-    const describe = (what: string, toDo: string) =>
-      `${siteName(stage)}: ${what} If this mail says ALARM: ${toDo} If it says OK, it is over, and you have nothing to do.`;
+    const describe = (what: string, toDo: string, then = 'You have nothing to do.') =>
+      `${siteName(stage)}: ${what} If this mail says ALARM: ${toDo} If it says OK, it is over. ${then}`;
     const stopCost = `If that doesn't help, set the rate limit of ${names.public} and ${names.back} to 0 in AWS Lambda. That stops the cost, and only the page and the sample songs go on.`;
+    // The watcher leaves off what it didn't turn off itself.
+    const turnOn = `If you set the rate limits to 0, set both back to ${RATE_LIMIT}, or the service stays off. Otherwise you have nothing to do.`;
     const common = {
       Period: FIVE_MINUTES,
       AlarmActions: [topic.topicArn],
@@ -325,6 +328,7 @@ const createAlarms = (
       AlarmDescription: describe(
         'The check that turns the service off when it costs too much has failed at least twice in 15 minutes. The cost may have no limit.',
         `look at the log of ${APP}-${stage}-watcher. ${stopCost}`,
+        turnOn,
       ),
       MetricName: 'Errors',
       EvaluationPeriods: 3,
@@ -338,6 +342,7 @@ const createAlarms = (
       AlarmDescription: describe(
         "The check that turns the service off when it costs too much hasn't run for 15 minutes. The cost has no limit now.",
         `see if the schedule of ${APP}-${stage}-watcher is on. ${stopCost}`,
+        turnOn,
       ),
       MetricName: 'Invocations',
       EvaluationPeriods: 3,
