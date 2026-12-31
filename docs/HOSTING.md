@@ -1,8 +1,7 @@
 # Hosting the page
 
-`infra/` puts the page, its loops and the samples on trackmelt.com, without the API. `dev` also has
-[the API](#the-api), and `prod` gets it once `hasApi` is set for it in `infra/stage.ts`. The page gets `data-soon` on its
-`<html>`, and says that it opens soon. [Alchemy](https://alchemy.run) sets it up in AWS. The [plan](PLAN.md) has what
+`infra/` puts the page, its loops, the samples and [the API](#the-api) on trackmelt.com. A stage without `hasApi` in
+`infra/stage.ts` only has the page, which then gets `data-soon` on its `<html>` and says that it opens soon. [Alchemy](https://alchemy.run) sets it up in AWS. The [plan](PLAN.md) has what
 comes after.
 
 ## Settings
@@ -227,7 +226,7 @@ that has one already.
 
 ## The API
 
-Only on `dev` for now. The service runs twice, with the same code: one function for visitors, and one for the worker, payments and
+The service runs twice, with the same code: one function for visitors, and one for the worker, payments and
 the watcher. So a rush on the first doesn't stop videos in the making.
 
 | What                          | How it is set up                                                                                                                                                                                                                                                                                                                                                                |
