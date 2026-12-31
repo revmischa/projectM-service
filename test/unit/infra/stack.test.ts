@@ -105,7 +105,7 @@ describe('prod', () => {
     expect(origins.map(({ id }: { id: string }) => id)).toEqual(['files']);
     expect(orderedCacheBehaviors).toBeUndefined();
     expect(propsOf(prod, 'Files').cors).toBeUndefined();
-    expect(propsOf(prod, 'Firewall').rules).toEqual([]);
+    expect(propsOf(prod, 'Firewall').rules).toEqual(firewallRules);
     expect(propsOf(prod, 'Response').code).not.toContain('connect-src');
     // Songs go to the site's own address, so the page needs no other.
     expect(propsOf(dev, 'Response').code).not.toContain('connect-src');
@@ -187,7 +187,7 @@ describe('dev', () => {
     expect(dev.resources.Files).toBeUndefined();
   });
 
-  it('has the same firewall as prod will have, so that its rules can be tried', () => {
+  it('has the same firewall as prod, so that its rules can be tried', () => {
     expect(propsOf(dev, 'Firewall').rules).toEqual(firewallRules);
     expect(propsOf(dev, 'Site').webAclId).toBeDefined();
   });

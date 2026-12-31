@@ -65,7 +65,7 @@ const tags = (part: Part) => tagsFor(stage, part);
 const createFirewall = AWS.WAFv2.WebACL('Firewall', {
   scope: 'CLOUDFRONT',
   description: 'Trackmelt',
-  rules: hasApi ? firewallRules : [],
+  rules: firewallRules,
   visibilityConfig: countOnly(`${APP}-${stage}`),
   tags: tags('page'),
 });
