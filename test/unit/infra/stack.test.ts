@@ -11,6 +11,8 @@ import { firewallRules } from '../../../infra/firewall.ts';
 import { SECRETS, type Secret } from '../../../infra/secrets.ts';
 import type { Service } from '../../../infra/service.ts';
 import { functionNames, type Stage } from '../../../infra/stage.ts';
+import { costOf, LIMITS } from '../../../infra/watcher/decide.ts';
+import { type Quality, usualVideoBytes } from '../../../src/render/spec.ts';
 import { smallSite } from './cloudfront.ts';
 
 const ACCOUNT = '111122223333';
@@ -435,29 +437,90 @@ it('keeps no request of a visitor in the firewall, with or without the API', () 
   const settings = [propsOf(prod, 'Firewall'), ...firewallRules].map(
     (it) => it.visibilityConfig ?? it.VisibilityConfig,
   );
-  expect(settings).toHaveLength(2);
+  expect(settings).toHaveLength(firewallRules.length + 1);
   for (const it of settings) expect(it).toMatchObject({ SampledRequestsEnabled: false });
 });
 
-it('limits the requests of an address, but never those of the worker', () => {
-  const [rule, ...others] = JSON.parse(
-    JSON.stringify(firewallRules, (key, value) =>
-      key === 'SearchString' ? Buffer.from(Object.values(value) as number[]).toString() : value,
-    ),
-  );
-  expect(others).toEqual([]);
-  const { ScopeDownStatement: which, AggregateKeyType } = rule.Statement.RateBasedStatement;
-  expect(AggregateKeyType).toBe('IP');
-  const [api, notBack] = which.AndStatement.Statements;
-  const matchOf = ({ ByteMatchStatement: it }: { ByteMatchStatement: Record<string, unknown> }) => [
-    ...[it.PositionalConstraint, it.SearchString],
-    (it.TextTransformations as { Type: string }[])[0]?.Type,
-  ];
-  expect(api.OrStatement.Statements.map(matchOf)).toEqual([
-    ['STARTS_WITH', '/v1/', 'URL_DECODE'],
-    ['EXACTLY', '/mcp', 'URL_DECODE'],
-  ]);
-  expect(matchOf(notBack.NotStatement.Statement)).toEqual(['STARTS_WITH', '/v1/back/', 'NONE']);
+it('has limits for a day and a month that fit each other', () => {
+  const { env } = propsOf(dev, 'Public');
+  const perDay = Number(env.MAX_RENDERS_PER_DAY);
+  // Or the site would close for the rest of a month after some busy days.
+  expect(Number(env.MAX_RENDERS_PER_MONTH)).toBeGreaterThanOrEqual(perDay * 30);
+  // Videos get 90% of what is sent. That is enough to watch each of a full day once if all are free ones. In the best
+  // quality it is only enough for half of them, and the others have to wait for the next day.
+  const sent = Number(env.MAX_DOWNLOAD_GB_PER_DAY) * 1e9 * 0.9;
+  const bytesOf = (quality: Quality) => perDay * usualVideoBytes({ quality, fps: 30 });
+  expect(sent).toBeGreaterThan(bytesOf('720p'));
+  expect(sent).toBeGreaterThan(bytesOf(env.MAX_QUALITY) / 2);
+});
+
+describe('the firewall', () => {
+  type Matcher = (typeof firewallRules)[number]['Statement'];
+  const matches = (it: Matcher | undefined, address: string): boolean => {
+    if (it?.AndStatement)
+      return it.AndStatement.Statements?.every((each) => matches(each, address)) ?? false;
+    if (it?.OrStatement)
+      return it.OrStatement.Statements?.some((each) => matches(each, address)) ?? false;
+    if (it?.NotStatement) return !matches(it.NotStatement.Statement, address);
+    const { SearchString, TextTransformations, PositionalConstraint } =
+      it?.ByteMatchStatement ?? {};
+    const text = Buffer.from(SearchString as Uint8Array).toString();
+    const isDecoded = TextTransformations?.[0]?.Type === 'URL_DECODE';
+    const path = isDecoded ? decodeURIComponent(address) : address;
+    return PositionalConstraint === 'CONTAINS' ? path.includes(text) : path.startsWith(text);
+  };
+  /** How many requests to this path one address gets in five minutes. */
+  const limitOf = (address: string) => {
+    const limits = firewallRules.flatMap(({ Statement }) => {
+      const { ScopeDownStatement, Limit, EvaluationWindowSec, AggregateKeyType } =
+        Statement?.RateBasedStatement ?? {};
+      expect(AggregateKeyType).toBe('IP');
+      if (!Limit || !EvaluationWindowSec || !matches(ScopeDownStatement, address)) return [];
+      return [(Limit * 300) / EvaluationWindowSec];
+    });
+    return Math.min(...limits);
+  };
+  const DAY = 24 * 12;
+
+  it('limits everything that costs something', () => {
+    const paths = [
+      '/v1/offer',
+      '/mcp',
+      '/v1/back/health',
+      '/v1/back/worker/claim',
+      '/videos/a.mp4',
+    ];
+    for (const path of paths) expect(limitOf(path), path).toBeLessThan(Number.POSITIVE_INFINITY);
+    // However it is written. CloudFront tidies up a path to choose who gets it, and sends it on as it came.
+    for (const path of [
+      ...['/v1/%62ack/health', '/%76ideos/a.mp4', '/%761/offer'],
+      ...['/x/../v1/offer', '/./v1/offer', '/x/../v1/back/health', '/x/../mcp', '/./videos/a.mp4'],
+      ...['//v1/offer', '//v1/back/health', '//videos/a.mp4', '/x/%2e%2e/v1/offer'],
+      ...['/v1/back/../offer', '/v1/x/../back/health', '/v1//back/health'],
+    ]) {
+      expect(limitOf(path), path).toBeLessThan(Number.POSITIVE_INFINITY);
+    }
+    expect(limitOf('/')).toBe(Number.POSITIVE_INFINITY);
+    // The plan allows five.
+    expect(firewallRules.length).toBeLessThanOrEqual(5);
+  });
+
+  it('leaves room for people, and for the worker, which sends about 30 a minute', () => {
+    // Five videos in the making take 260 a minute.
+    expect(limitOf('/v1/renders/ren_1') / 5).toBeGreaterThan(260);
+    expect(limitOf('/v1/back/worker/renders/ren_1/renew') / 5).toBeGreaterThan(30 * 5);
+    expect(limitOf('/videos/a.mp4') / 5).toBeGreaterThan(500);
+  });
+
+  it('keeps one address far from what turns a function off, all day long', () => {
+    // Refusing or answering something small takes under a millisecond here, so this is a slow machine.
+    const costOfDay = (path: string) => {
+      const requests = limitOf(path) * DAY;
+      return costOf({ cpuMs: requests * 2, activeMs: 0, peakMb: 300, requests });
+    };
+    expect(costOfDay('/v1/offer')).toBeLessThan(LIMITS.public / 4);
+    expect(costOfDay('/v1/back/health')).toBeLessThan(LIMITS.back / 10);
+  });
 });
 
 describe('the watcher', () => {
@@ -494,7 +557,14 @@ describe('the watcher', () => {
     const { env } = propsOf(dev, 'Watcher');
     expect(env.TOKEN_PARAMETER).toBe('/trackmelt/dev/secrets/OPERATOR_TOKEN');
     expect(Object.keys(env).sort()).toEqual([
-      ...['ALERTS_TOPIC', 'BACK_FUNCTION', 'HAS_FUNCTIONS', 'PUBLIC_FUNCTION', 'SITE_URL'],
+      ...[
+        'ALERTS_TOPIC',
+        'BACK_FUNCTION',
+        'DATABASE_ID',
+        'HAS_FUNCTIONS',
+        'PUBLIC_FUNCTION',
+        'SITE_URL',
+      ],
       ...['STAGE', 'STATE_PARAMETER', 'TOKEN_PARAMETER'],
     ]);
   });
@@ -520,6 +590,7 @@ it('counts the renders that go wrong through no fault of the song, in the log of
   expect(Output.isOutput(logGroupName)).toBe(true);
   expect(filterPattern).toBe(
     '{ ($.message = "the renderer crashed, trying again") || ($.message = "worker gone during a render") || ' +
+      '($.message = "a song took too long to decode") || ' +
       '(($.message = "render gave up") && (($.code = "internal") || ($.code = "render_failed") || ($.code = "timeout"))) }',
   );
   const [{ metricName, metricNamespace, defaultValue }] = metricTransformations;

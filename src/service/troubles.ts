@@ -5,6 +5,8 @@ export const TROUBLES = {
   crashed: 'the renderer crashed, trying again',
   workerGone: 'worker gone during a render',
   gaveUp: 'render gave up',
+  /** Only once an hour for each account. From several, it isn't the songs. */
+  slowSong: 'a song took too long to decode',
 } as const;
 
 /** What a song or preset can't be blamed for. */

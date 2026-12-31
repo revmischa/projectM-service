@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { THUMBNAIL_BYTES } from '../../../src/render/pipeline.ts';
 import {
   CrashedError,
+  type RenderError,
   type RenderInput,
   renderTimeoutMs,
   renderVideo,
@@ -15,6 +16,7 @@ import {
   type SandboxResult,
   SandboxTimeoutError,
 } from '../../../src/render/sandbox.ts';
+import { OURS } from '../../../src/service/troubles.ts';
 
 const ok = (stdout: Buffer | string = ''): SandboxResult => ({
   exitCode: 0,
@@ -124,6 +126,18 @@ describe('renderVideo', () => {
     await expect(renderVideo(sandbox, input)).rejects.toThrow('Docker is gone');
   });
 
+  it('tells a song that takes too long to decode from a render that does', async () => {
+    const slow = () => {
+      throw new SandboxTimeoutError('slow');
+    };
+    sandbox.render = slow;
+    await expect(renderVideo(sandbox, input)).rejects.toMatchObject({ code: 'timeout' });
+    sandbox.normalize = slow;
+    const error = await renderVideo(sandbox, input).catch((it: RenderError) => it);
+    expect(error).toMatchObject({ code: 'slow_audio' });
+    expect(OURS.has((error as RenderError).code)).toBe(false);
+  });
+
   it('never switches away from a single preset', async () => {
     await renderVideo(sandbox, { ...input, choosePresets: () => [join(dir, 'a.milk')] });
     expect(renderCommand()?.argv).toContain('preset-duration=0');
@@ -179,7 +193,7 @@ describe('renderVideo', () => {
         sandbox.render = slow;
       },
     ],
-    ['timeout', () => (sandbox.normalize = slow)],
+    ['slow_audio', () => (sandbox.normalize = slow)],
     ['timeout', () => (sandbox.probeVideo = slow)],
   ])('fails with %s and leaves nothing behind', async (code, arrange) => {
     arrange();

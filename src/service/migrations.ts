@@ -201,4 +201,6 @@ export const MIGRATIONS = [
      amount bigint NOT NULL,
      until bigint NOT NULL
    )`,
+  // For the limit on songs that are fetched.
+  'CREATE INDEX IF NOT EXISTS renders_by_claim ON renders (claimed_at)',
 ];

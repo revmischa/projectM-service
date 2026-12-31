@@ -26,6 +26,7 @@ beforeEach(() => {
     STAGE: 'dev',
     PUBLIC_FUNCTION: 'visitors',
     BACK_FUNCTION: 'videos',
+    DATABASE_ID: 'cluster',
     STATE_PARAMETER: '/state',
     TOKEN_PARAMETER: '/token',
     ALERTS_TOPIC: 'arn:aws:sns:us-west-2:111122223333:alerts',
@@ -97,8 +98,17 @@ it('adds up the day in UTC, and turns off the function that cost too much', asyn
   expect(askedFor('UpdateWebFunctionEndpoint')).toEqual([
     { functionName: 'visitors', endpointName: 'default', throttleConfig: { rateLimit: 0 } },
   ]);
-  expect(askedFor('GetMetricStatistics')).toHaveLength(8);
-  for (const input of askedFor('GetMetricStatistics')) {
+  expect(askedFor('GetMetricStatistics')).toHaveLength(9);
+  const isDatabase = ({ Namespace }: Input) => Namespace === 'AWS/AuroraDSQL';
+  expect(askedFor('GetMetricStatistics').filter(isDatabase)).toEqual([
+    {
+      ...{ Namespace: 'AWS/AuroraDSQL', MetricName: 'TotalDPU', Statistics: ['Sum'] },
+      ...{ StartTime: new Date('2026-12-25T00:00:00Z'), Period: 86_400 },
+      EndTime: new Date('2026-12-26T00:00:00Z'),
+      Dimensions: [{ Name: 'ClusterId', Value: 'cluster' }],
+    },
+  ]);
+  for (const input of askedFor('GetMetricStatistics').filter((it) => !isDatabase(it))) {
     expect(input).toMatchObject({
       Namespace: 'AWS/Lambda/Web',
       StartTime: new Date('2026-12-25T00:00:00Z'),
@@ -125,6 +135,22 @@ it('adds up the day in UTC, and turns off the function that cost too much', asyn
   );
   const state = JSON.parse(String(askedFor('PutParameter').at(-1)?.Value));
   expect(state).toMatchObject({ off: { public: '2026-12-25' }, paused: '2026-12-25' });
+});
+
+it('tells no number for the database from none used', async () => {
+  answers = {
+    GetWebFunctionEndpoint: () => ({ throttleConfig: { rateLimit: 100 } }),
+    GetParameter: () => ({
+      // 40 minutes ago.
+      Parameter: {
+        Value: '{"cleanUp":{"tried":1798190400000,"done":1798190400000,"first":1798190400000}}',
+      },
+    }),
+    GetMetricStatistics: ({ Namespace }) =>
+      Namespace === 'AWS/AuroraDSQL' ? { Datapoints: [] } : {},
+  };
+  vi.setSystemTime(new Date(1798190400000 + 40 * 60_000));
+  await expect(run()).rejects.toThrow('No use of the database is measured');
 });
 
 it('takes any other answer than 200 for a failure', async () => {

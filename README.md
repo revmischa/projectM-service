@@ -114,7 +114,8 @@ Always set these as well when it runs on a public address:
 - `MAX_RENDERS_PER_DAY` and `MAX_RENDERS_PER_MONTH` limit everyone's videos together, in any 24 hours and
   in a calendar month in UTC. Rendering one again because it came out black or frozen counts again. Neither
   is ever exceeded: at the limit, new videos are refused, waiting ones wait until there is room, and one that
-  came out black fails and is refunded.
+  came out black fails and is refunded. A file that no video can be made from doesn't count, but has to be fetched
+  first. So the limit for a day also ends it after half as many songs again.
 - `MAX_STORED_GB` limits the room that finished videos take together, until they expire or are deleted. New ones are
   refused once it is full, or will be with those that are waiting, going by what such videos usually take. If they
   turn out larger, the last ones wait until there is room again, so at most one video goes over it. An account gets a

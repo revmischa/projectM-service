@@ -1005,6 +1005,11 @@ export class Store {
     return this.#count('render_tries WHERE started_at >= ?', since);
   }
 
+  /** How many songs a worker has fetched. One that was put back counts again once a worker has it. */
+  async songsSince(since: number): Promise<number> {
+    return this.#count("renders WHERE claimed_at >= ? AND status <> 'queued'", since);
+  }
+
   /** Renders that are sure to need another try. */
   async rendersBeforeTry(): Promise<number> {
     return this.#count(
@@ -1021,6 +1026,13 @@ export class Store {
          AND error::jsonb ->> 'code' NOT IN ('internal', 'canceled', 'busy', 'no_room')`,
       ...[...values, since],
     );
+  }
+
+  /** Whether a song of this account took too long to decode since then. */
+  async hasSlowSong(accountId: string, since: number): Promise<boolean> {
+    const isSlow = "status = 'failed' AND error::jsonb ->> 'code' = 'slow_audio'";
+    const isTheirs = 'account_id = ? AND finished_at > ?';
+    return (await this.#count(`renders WHERE ${isTheirs} AND ${isSlow}`, accountId, since)) > 0;
   }
 
   /** Renders that failed because we had no room for the video. */

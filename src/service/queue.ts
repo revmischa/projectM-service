@@ -18,6 +18,7 @@ export const LEASE_MS = 60_000;
 
 /** How long the disk gets to say how much is free, which takes a working one no time. */
 const DISK_MS = 10_000;
+const HOUR_MS = 60 * 60_000;
 
 /** What a worker needs to know about a render. Not whose it is. */
 export type Job = Pick<Render, 'id' | 'uploadId' | 'spec' | 'selection' | 'credits' | 'attempts'>;
@@ -104,6 +105,7 @@ export async function reservedBytes(
 
 export const FAILURES = {
   bad_audio: 'We could not find any audio in that file',
+  slow_audio: 'We could not read that file in time. Try another one',
   audio_too_long: 'The audio is too long for this kind of video',
   bad_picture: 'These presets came out black, white or frozen. Try others',
   timeout: 'This took too long. Try another file, other presets or a lower quality',
@@ -223,7 +225,7 @@ export class LocalQueue implements Queue {
       const now = this.#now();
       await this.#store.lock([lockOf.renders], now);
       if (await this.#store.hasTry(id, tryId)) return true;
-      const refusal = await this.#budget.refusal(now);
+      const refusal = await this.#budget.refusal(now, { isFetched: true });
       if (refusal) throw new LimitReachedError(refusal);
       return this.#store.startTry(id, owner, chosen, now, tryId);
     });
@@ -272,11 +274,14 @@ export class LocalQueue implements Queue {
     const render = await this.#store.renderOf(id, owner);
     if (!render) return false;
     const now = this.#now();
-    const refusal = code === 'busy' ? await this.#budget.refusal(now) : null;
+    const refusal = code === 'busy' ? await this.#budget.refusal(now, { isFetched: true }) : null;
     const until = code === 'busy' ? ` ${refusal ?? 'Try again later'}` : '';
     const failure = { code, message: FAILURES[code] + until };
-    const isDone = await this.#store.failRender(render, owner, failure, now);
     const { accountId, credits, attempts } = render;
+    const isFirstSlow =
+      code === 'slow_audio' && !(await this.#store.hasSlowSong(accountId, now - HOUR_MS));
+    const isDone = await this.#store.failRender(render, owner, failure, now);
+    if (isDone && isFirstSlow) this.#log(TROUBLES.slowSong, { level: 'error', id, accountId });
     if (isDone) this.#log(TROUBLES.gaveUp, { id, accountId, credits, attempts, code });
     return isDone;
   }

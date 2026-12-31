@@ -150,9 +150,10 @@ them too. Without loops in `DATA_DIR`, the few in the repository are used, so lo
 - **After `pnpm site destroy dev`** nothing of `dev` costs anything, and its database, videos and secrets are gone. What only `dev` showed goes with the next
   deploy of `prod`.
 
-The plan has 100 GB and a million requests a month. AWS sends an email at 50, 80 and 100 GB. More never costs anything.
+The plan has 100 GB and a million requests a month. AWS sends an email at 50, 80 and 100 GB. More costs nothing extra.
 A first peak of up to three times as much changes nothing that month. Lasting excess is judged over two to three months, and
-can make delivery slower.
+can make delivery slower, and AWS then recommends a larger plan. Our own limit is 10 GB a day, which used up
+every day would come to about 300 GB a month. It is enough to watch each video of a full day once in 720p, or about half of them in 1080p.
 
 ## Spending
 
@@ -237,10 +238,18 @@ the watcher. So a rush on the first doesn't stop videos in the making.
 
 The page may also send songs to that bucket: its content security policy names the address. Videos come from the site's own.
 
-With a domain, the firewall blocks an address after 900 requests in a minute to `/v1/*` and `/mcp`, with a plain 403. That leaves out
-`/v1/back/*`, where the worker and Stripe call. The service has a limit of its own of 600, and says why, but each copy of it counts by
-itself. `dev` has no firewall. One would be $5 a month and $1 for the rule, by the hour, and $0.60 per million requests, so
-trying the rule there for an afternoon costs cents.
+With a domain, the firewall blocks an address with a plain 403 while it sends more than this in five minutes:
+
+| Path               | Requests | Who needs them                                                               |
+| ------------------ | -------- | ---------------------------------------------------------------------------- |
+| `/v1/*` and `/mcp` | 2000     | A tab with five videos in the making sends 1300                              |
+| `/v1/back/*`       | 1000     | The worker sends about 150. Stripe, the watcher and health checks send a few |
+| `/videos/*`        | 3000     | A player asks for another part each time someone moves around in a video     |
+
+The service has a limit of its own of 600 in a minute, and says why, but each copy of it counts by itself. The three rules are part of
+the free plan, which allows five. AWS takes up to some minutes to notice, and counts only roughly. `dev` has no firewall. Outside
+the plan, [one costs](https://aws.amazon.com/waf/pricing/) $5 a month and $1 for each rule, and from February 2027 $7.30 a month whatever
+its rules. Both are by the hour, with $0.60 per million requests on top, so trying the rules there for an afternoon costs cents.
 
 `infra/functions.ts` has the settings of the service, and the limits for everyone together. `PROXIES` is 2: CloudFront adds the
 visitor to `X-Forwarded-For`, and Lambda adds CloudFront. What a visitor puts there itself comes before both and doesn't count.
@@ -308,7 +317,11 @@ aws ssm get-parameter --with-decryption --name /trackmelt/dev/secrets/WORKER_TOK
 used since midnight in UTC, and multiplies that with [Lambda's prices](https://aws.amazon.com/lambda/pricing/). It goes by the names `trackmelt-<stage>-public` and
 `trackmelt-<stage>-back`. If it can't find one of them, it has nothing to limit, so that sets off the alarm.
 
-| When                                | Visitors, $1 a day                                 | Videos and payments, $3 a day |
+It adds what the database has cost, at [$8 for a million DPUs](https://aws.amazon.com/rds/aurora/dsql/pricing/), to both, since AWS doesn't say which of them used
+it. So the three together stay below $3 a day. Visitors reach their limit first. By then,
+their use of the database can have taken up to about half of the $2 for videos and payments.
+
+| When                                | Visitors, $1 a day                                 | Videos and payments, $2 a day |
 | ----------------------------------- | -------------------------------------------------- | ----------------------------- |
 | Half of it is used                  | An email, and the service stops giving free videos | An email                      |
 | All of it is used                   | Off, with an email                                 | Off, with an email            |
@@ -339,6 +352,9 @@ used since midnight in UTC, and multiplies that with [Lambda's prices](https://a
 | `WorkWaits`      | A message is 15 minutes old. A worker listens, but doesn't take it                   |
 | `RendersFail`    | Three times in an hour, a render crashed or failed through no fault of the song      |
 | `MailFails`      | The function that passes on mail failed. The mail is still in its bucket             |
+
+For `RendersFail`, songs that take too long to decode count too, but only once an hour for each account: one such song is a bad file, and
+several from different people are not.
 
 Each sends an email when it starts and when it is over, except `MailFails`, which only shows in CloudWatch. Ten alarms are free in an
 account. Both stages with the API have eleven, which is $0.10 a month.
