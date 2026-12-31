@@ -29,8 +29,13 @@ import {
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** How long links to upload and to download work. */
+/** How long links to download work. */
 export const LINK_MS = 60 * 60 * 1000;
+/**
+ * How long someone has to start an upload. That is what gets checked, so a large file on a slow connection may take
+ * longer to arrive. The page starts right away, and the rest is for an agent that asks a person for the file.
+ */
+export const UPLOAD_LINK_MS = 15 * 60 * 1000;
 /** Stripe closes a payment page after a day. */
 const KEEP_CHECKOUTS_MS = DAY_MS;
 /** Stripe can send a message again for up to 30 days. */
@@ -274,7 +279,7 @@ export class RenderService {
       }
       await this.#store.createUpload({ id, accountId: account.id, ip, createdAt: now });
     });
-    const expiresAt = now + LINK_MS;
+    const expiresAt = now + UPLOAD_LINK_MS;
     const url = await this.#storage.uploadUrl(uploadKey(id), { bytes, expiresAt });
     this.#log('upload made', { id, accountId: account.id });
     return { id, url, expiresAt };
