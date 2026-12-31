@@ -122,7 +122,7 @@ it('adds up the day in UTC, and turns off the function that cost too much', asyn
   }
   expect(askedFor('Publish')).toEqual([
     expect.objectContaining({
-      Subject: 'Trackmelt dev: The function for visitors is turned off for today',
+      Subject: 'Trackmelt test site: closed to visitors until midnight UTC',
     }),
   ]);
   expect(fetched).toHaveBeenCalledWith(

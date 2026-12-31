@@ -17,6 +17,7 @@ import {
   siteUrl,
   tagsFor,
 } from './stage.ts';
+import { siteName } from './watcher/mails.ts';
 
 /**
  * What the service needs, besides the two functions that it runs in, see `infra/functions.ts`: the database, the
@@ -297,6 +298,11 @@ const createAlarms = (
   },
 ) =>
   Effect.gen(function* () {
+    const names = functionNames(stage);
+    /** AWS writes the rest of the mail, and sends the same text when it is over. */
+    const describe = (what: string, toDo: string) =>
+      `${siteName(stage)}: ${what} If this mail says ALARM: ${toDo} If it says OK, it is over, and you have nothing to do.`;
+    const stopCost = `If that doesn't help, set the rate limit of ${names.public} and ${names.back} to 0 in AWS Lambda. That stops the cost, and only the page and the sample songs go on.`;
     const common = {
       Period: FIVE_MINUTES,
       AlarmActions: [topic.topicArn],
@@ -316,7 +322,10 @@ const createAlarms = (
     };
     yield* AWS.CloudWatch.Alarm('WatcherFails', {
       ...ofWatcher,
-      AlarmDescription: 'What limits the cost of the service fails. Nothing else limits it.',
+      AlarmDescription: describe(
+        'The check that turns the service off when it costs too much has failed at least twice in 15 minutes. The cost may have no limit.',
+        `look at the log of ${APP}-${stage}-watcher. ${stopCost}`,
+      ),
       MetricName: 'Errors',
       EvaluationPeriods: 3,
       DatapointsToAlarm: 2,
@@ -326,7 +335,10 @@ const createAlarms = (
     });
     yield* AWS.CloudWatch.Alarm('WatcherStopped', {
       ...ofWatcher,
-      AlarmDescription: "What limits the cost of the service doesn't run. Nothing else limits it.",
+      AlarmDescription: describe(
+        "The check that turns the service off when it costs too much hasn't run for 15 minutes. The cost has no limit now.",
+        `see if the schedule of ${APP}-${stage}-watcher is on. ${stopCost}`,
+      ),
       MetricName: 'Invocations',
       EvaluationPeriods: 3,
       Threshold: 1,
@@ -336,7 +348,10 @@ const createAlarms = (
     // A worker always has a request open, and each ends after 20 seconds without a message.
     yield* AWS.CloudWatch.Alarm('NoWorker', {
       ...ofQueue,
-      AlarmDescription: 'No worker has listened for 15 minutes. Videos wait.',
+      AlarmDescription: describe(
+        "The computer that makes the videos hasn't asked for work for 15 minutes. Ordered videos wait until it is back.",
+        'see if it is on and connected, and start its worker again.',
+      ),
       MetricName: 'NumberOfEmptyReceives',
       Statistic: 'Sum',
       EvaluationPeriods: 3,
@@ -346,7 +361,10 @@ const createAlarms = (
     });
     yield* AWS.CloudWatch.Alarm('WorkWaits', {
       ...ofQueue,
-      AlarmDescription: 'Nobody has taken a message for 15 minutes, also if a worker listens.',
+      AlarmDescription: describe(
+        'Work has waited for 15 minutes, and nothing has started on it.',
+        'see if the computer that makes the videos is on, and start its worker again.',
+      ),
       MetricName: 'ApproximateAgeOfOldestMessage',
       Statistic: 'Maximum',
       EvaluationPeriods: 1,
@@ -364,8 +382,10 @@ const createAlarms = (
     // One can be bad luck, and the second try mostly works.
     yield* AWS.CloudWatch.Alarm('RendersFail', {
       ...common,
-      AlarmDescription:
-        'Three times in an hour, a render went wrong, probably through no fault of the song.',
+      AlarmDescription: describe(
+        'Making a video went wrong three times within an hour, probably not because of the songs.',
+        `look for errors in the log of ${names.back}.`,
+      ),
       Namespace: trouble.metricNamespace,
       MetricName: trouble.metricName,
       Statistic: 'Sum',

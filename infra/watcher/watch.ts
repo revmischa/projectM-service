@@ -6,7 +6,6 @@ import {
   dayOf,
   decide,
   endOfDay,
-  LIMITS,
   ROLES,
   type Role,
   type State,
@@ -14,6 +13,7 @@ import {
   stateSchema,
   type Use,
 } from './decide.ts';
+import { cleanUpMail, halfMail, type Mail, offMail, onMail } from './mails.ts';
 
 /** What it needs of AWS and the service. Everything here has to give up after some seconds. */
 export interface Outside {
@@ -26,7 +26,7 @@ export interface Outside {
   /** Null before the first time. */
   readState(): Promise<unknown>;
   writeState(state: State): Promise<void>;
-  mail(subject: string, text: string): Promise<void>;
+  mail(mail: Mail): Promise<void>;
   /** Calls the back function, and stops if it doesn't answer with 200. */
   call(path: string, options: { body?: object; timeoutMs: number }): Promise<void>;
 }
@@ -39,11 +39,6 @@ const CLEAN_UP_EVERY_MS = 58 * 60_000;
 const MEASURED_MS = 15 * 60_000;
 const CLEAN_UP_LATE_MS = 3 * 60 * 60_000;
 
-const NAMES: Record<Role, string> = {
-  public: 'The function for visitors',
-  back: 'The function for videos and payments',
-};
-const dollars = (amount: number) => `$${amount.toFixed(2)}`;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
@@ -57,11 +52,14 @@ export async function watch(
     now,
     log,
     isExpected,
+    names,
   }: {
     now: Date;
     log: Log;
     /** Whether both functions are there. One that isn't found has no limit, so then nothing would limit it. */
     isExpected: boolean;
+    /** What the functions are called at AWS. */
+    names: Record<Role, string>;
   },
 ): Promise<void> {
   const failures: unknown[] = [];
@@ -138,20 +136,20 @@ export async function watch(
     const isDone = failures.length === failed;
     log('set the limit', { role, rateLimit, isDone });
     if (rateLimit === 0) {
-      const { subject, text } = offMail(role, spent, { isDone, isNoted: saved !== undefined });
-      await attempt(() => outside.mail(subject, text));
+      const isBackOff = steps.some((step) => step.role === 'back' && step.isOff);
+      const how = { isDone, isNoted: saved !== undefined, isBackOff };
+      await attempt(() => outside.mail(offMail(role, { spent, name: names[role], ...how })));
       state.told[role] = today;
     } else if (isDone) {
       delete state.off[role];
-      await attempt(() => outside.mail(`${NAMES[role]} is on again`, 'A new day has begun.'));
+      await attempt(() => outside.mail(onMail(role)));
     }
   }
 
   for (const { role, spent, decision } of steps) {
     if (!decision.isHalf || state.told[role] === today || !saved) continue;
-    const text = `With the database, it has cost ${dollars(spent)} today, and is turned off at ${dollars(LIMITS[role])}.`;
     await attempt(async () => {
-      await outside.mail(`${NAMES[role]} has used half of its limit for today`, text);
+      await outside.mail(halfMail(role, spent));
       state.told[role] = today;
     });
   }
@@ -178,22 +176,6 @@ export async function watch(
   }
 }
 
-function offMail(
-  role: Role,
-  spent: number,
-  { isDone, isNoted }: { isDone: boolean; isNoted: boolean },
-) {
-  const cost = `With the database, it has cost ${dollars(spent)} today, and its limit is ${dollars(LIMITS[role])}.`;
-  if (!isDone) {
-    const text = `${cost} It is tried again in five minutes. Better do it by hand: set its rate limit to 0.`;
-    return { subject: `${NAMES[role]} could not be turned off`, text };
-  }
-  const then = isNoted
-    ? 'It comes back by itself after midnight in UTC.'
-    : 'This could not be noted, so it may have to be turned on by hand, with a rate limit of 100.';
-  return { subject: `${NAMES[role]} is turned off for today`, text: `${cost} ${then}` };
-}
-
 /** Once an hour, also if it failed, or a broken one would never sleep. An email only after three hours. */
 async function cleanUp(outside: Outside, state: State, { now, log }: { now: Date; log: Log }) {
   const tried = now.getTime();
@@ -207,10 +189,7 @@ async function cleanUp(outside: Outside, state: State, { now, log }: { now: Date
   } catch (error) {
     log('could not clean up', { level: 'error', error: messageOf(error) });
     if (tried - done < CLEAN_UP_LATE_MS || told === today) return;
-    await outside.mail(
-      'Old files and accounts are not being cleaned up',
-      `The last time was ${new Date(done).toISOString()}. ${messageOf(error)}`,
-    );
+    await outside.mail(cleanUpMail(done, messageOf(error)));
     state.cleanUp.told = today;
   }
 }
