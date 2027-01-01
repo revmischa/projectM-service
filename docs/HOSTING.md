@@ -259,12 +259,13 @@ Before a second person uses a stage, look whether a request with a made-up addre
 
 1. Makes the [secrets](#secrets) that are missing.
 2. Puts the service into `dist/api`, as it is in this checkout, with its packages and the list of presets from `DATA_DIR`.
-3. The first time only: makes the database, the roles and everything else, but sends nobody to the functions.
+3. The first time only: makes the database, the roles and everything else, but sends nobody to the functions. Like step 6, it
+   tries once more if AWS refuses something.
 4. Gives each function a login of its own to the database, linked to its role.
 5. `pnpm tables` updates the tables and gives both logins their rights. This and the step before are the only ones that sign in as `admin`.
 6. The back, and then the function for visitors. Each deploy makes a new version of both, also with the same commit. One that is
    turned off stays off. If AWS refuses something, it tries once more: CloudFront doesn't take a change to the site while one of
-   its origins changes.
+   its origins or functions changes.
 7. Asks both through the site, and directly, which has to fail, for five minutes at most. If an answer is still wrong, or step 6
    has failed twice, the deploy fails, and the last version that passed gets all visitors again. It first gives itself its rights to the tables, with its own
    `pnpm tables` from the package that Lambda has. As long as none has ever passed, both functions are turned off instead, and the next
