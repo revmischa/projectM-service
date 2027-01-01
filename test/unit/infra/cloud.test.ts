@@ -143,8 +143,7 @@ describe('the credentials', () => {
     let count = 0;
     answers = [['export-credentials', () => credentials(`ID${++count}`)], ...asAccount()];
     const site = new AwsSite('prod', await awsEnvironment(), join(dir, 'out'));
-    await site.deploy(null);
-    await site.deploy(smallSite().release);
+    for (let i = 0; i < 2; i++) await site.deploy(null);
     const alchemy = linesWith('alchemy deploy').map(({ env }) => env);
     expect(alchemy.map((env) => env.AWS_ACCESS_KEY_ID)).toEqual(['ID1', 'ID2']);
     expect(alchemy.map((env) => env.AWS_SESSION_TOKEN)).toEqual(['token-ID1', 'token-ID2']);
@@ -229,11 +228,11 @@ describe('the secrets', () => {
     expect(serviceIn('alchemy deploy')[0]?.downloadsKey).toContain('BEGIN PUBLIC KEY');
   });
 
-  it('are neither made by a preview nor for a stage without the API', async () => {
+  it('are neither made by a preview nor while there are only files', async () => {
     answers = asAccount();
     await stage().preview(release);
     expect(serviceIn('alchemy plan')[0]?.downloadsKey).toContain('BEGIN PUBLIC KEY');
-    await stage({ SITE_SERVICE: 'left over' }, 'prod').deploy(release);
+    await stage({ SITE_SERVICE: 'left over' }, 'prod').deploy(null);
     expect(linesWith('alchemy deploy')[0]?.env.SITE_SERVICE).toBeUndefined();
     expect(linesWith('put-parameter')).toEqual([]);
   });

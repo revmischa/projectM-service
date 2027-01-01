@@ -56,9 +56,7 @@ async function stackOf(stage: Stage, service: Partial<Service> = {}): Promise<St
     SITE_AWS_REGION: 'us-west-2',
     SITE_ALERT_EMAIL: 'alerts@example.com',
     SITE_CONTACT_EMAIL: 'owner@inbox.example',
-    // As in a deploy: `prod` gets none.
-    SITE_SERVICE:
-      stage === 'dev' ? JSON.stringify({ ...SERVICE, isOpen: true, ...service }) : undefined,
+    SITE_SERVICE: JSON.stringify({ ...SERVICE, isOpen: true, ...service }),
   };
   for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
   const { default: stack } = await import('../../../infra/stack.ts');
@@ -93,17 +91,20 @@ const propsOf = ({ resources }: Stack, name: string) => {
 };
 
 describe('prod', () => {
-  it('only has the page and its mail until the API is switched on', () => {
-    const site = ['Files', 'Budget', 'FilesAccess', 'Request', 'Response', 'Site'];
-    const domain = ['Firewall', 'Certificate', 'SiteA', 'SiteAAAA', 'WwwA', 'WwwAAAA'];
+  it('has all that dev has, and also its domain, its mail and the files of both', () => {
+    const domain = ['Files', 'Certificate', 'SiteA', 'SiteAAAA', 'WwwA', 'WwwAAAA'];
     const mail = [
       ...['Mail', 'MailCalls', 'MailDomain', 'MailFails', 'MailForwarder', 'MailKey0', 'MailKey1'],
       ...['MailKey2', 'MailRule', 'MailRules', 'MailRulesInUse', 'MailServer'],
     ];
-    expect(Object.keys(prod.resources).sort()).toEqual([...site, ...domain, ...mail].sort());
+    expect(Object.keys(prod.resources).sort()).toEqual(
+      [...Object.keys(dev.resources), ...domain, ...mail].sort(),
+    );
     const { origins, orderedCacheBehaviors } = propsOf(prod, 'Site');
-    expect(origins.map(({ id }: { id: string }) => id)).toEqual(['files']);
-    expect(orderedCacheBehaviors).toBeUndefined();
+    const ofDev = propsOf(dev, 'Site');
+    const names = (all: { id: string }[]) => all.map(({ id }) => id);
+    expect(names(origins)).toEqual(names(ofDev.origins));
+    expect(orderedCacheBehaviors).toHaveLength(ofDev.orderedCacheBehaviors.length);
     expect(propsOf(prod, 'Files').cors).toBeUndefined();
     expect(propsOf(prod, 'Firewall').rules).toEqual(firewallRules);
     expect(propsOf(prod, 'Response').code).not.toContain('connect-src');

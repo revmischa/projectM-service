@@ -10,8 +10,8 @@ export type Stage = z.infer<typeof stageSchema>;
  * What Alchemy knows about `dev` is in a folder on the computer that deploys it. A bucket for that
  * comes with a key, for $1 a month, and there are no secrets in it to encrypt.
  *
- * `hasApi` is for what the service needs there, see `infra/api.ts`. `prod` only has the page until that
- * is switched on.
+ * `hasApi` is for what the service needs there, see `infra/api.ts`. Without it, a stage only has the
+ * page.
  */
 export const STAGES = {
   /** At an address of CloudFront's, and gone again with `pnpm site destroy dev`. */
@@ -21,7 +21,7 @@ export const STAGES = {
   },
   prod: {
     ...{ domain: 'trackmelt.com', isProtected: true, ownsFiles: true },
-    ...{ hasLocalState: false, hasApi: false },
+    ...{ hasLocalState: false, hasApi: true },
   },
 } as const satisfies Record<
   Stage,
