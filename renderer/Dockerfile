@@ -8,7 +8,7 @@
 
 # Opens what people upload, so it only knows common audio formats, and it is newer than Ubuntu's, which
 # gets few fixes. No assembly: a little slower, and one thing less to trust.
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS ffmpeg
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS ffmpeg
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential ca-certificates curl xz-utils
 ARG FFMPEG_VERSION=9.0.3
@@ -29,7 +29,7 @@ RUN curl -fsSLo /ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSI
       --enable-encoder=pcm_s16le --enable-muxer=wav \
  && make -j"$(nproc)" ffmpeg && install -D ffmpeg /out/ffmpeg-audio
 
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       build-essential ca-certificates cmake git ninja-build pkg-config \
       libgl-dev libgles-dev libegl-dev \
@@ -71,7 +71,7 @@ ARG TEXTURES_COMMIT=6368812f27bc747b517218fbf89d21d59afce4d9
 RUN fetch-commit projectM-visualizer/presets-milkdrop-texture-pack "$TEXTURES_COMMIT" /src/textures \
  && cp -r /src/textures/textures /opt/projectm/textures
 
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ffmpeg \
       gstreamer1.0-tools gstreamer1.0-gl gstreamer1.0-libav \
