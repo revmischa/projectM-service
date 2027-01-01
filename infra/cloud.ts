@@ -94,6 +94,17 @@ const ifMissing = (error: NodeJS.ErrnoException) => {
   throw error;
 };
 
+/**
+ * CloudFront refuses a change to the site if one of its origins or functions changes at that moment, and Alchemy does
+ * both at once. The second time, only the site is left to change.
+ */
+async function tryTwice(deploy: () => Promise<void>) {
+  await deploy().catch(async (error: unknown) => {
+    process.stderr.write(`Trying once more, since this failed: ${error}\n`);
+    await deploy();
+  });
+}
+
 /** A stage at AWS, through Alchemy and the AWS CLI. */
 export class AwsSite implements Site {
   readonly stage: Stage;
@@ -163,7 +174,8 @@ export class AwsSite implements Site {
     const commit = await this.#package();
     const service = { downloadsKey, commit, deploy: new Date().toISOString() };
     // The first time, there is neither a database nor a role to make a login for. Nobody is sent to it yet.
-    if (!(await this.#api())) await this.#deployFunctions(release, { ...service, isOpen: false });
+    const make = () => this.#deployFunctions(release, { ...service, isOpen: false });
+    if (!(await this.#api())) await tryTwice(make);
     const before = await this.#api();
     if (!before) throw new Error('The deploy has made no functions');
     await this.#updateDatabase(before.api);
@@ -178,12 +190,7 @@ export class AwsSite implements Site {
     let now: Endpoints = {};
     let problems: string[];
     try {
-      // CloudFront refuses a change to the site if one of its origins changes at that moment, and Alchemy does both at
-      // once. The second time, only the site is left to change.
-      await open().catch(async (error: unknown) => {
-        process.stderr.write(`Trying once more, since this failed: ${error}\n`);
-        await open();
-      });
+      await tryTwice(open);
       do {
         now = await this.#endpoints();
         problems = await this.#findApiProblems(commit, offIn(now));

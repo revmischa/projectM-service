@@ -417,6 +417,16 @@ describe('a deploy with the service', () => {
     expect(savedAsPassed()).toEqual([{ public: 'new', back: 'new' }]);
   });
 
+  it('tries again in the first one too, before anybody is sent to the service', async () => {
+    let count = 0;
+    const refuseFirst = () =>
+      ++count === 1 ? new Error('PreconditionFailed') : saveOutputs(SERVICE);
+    answers = [['alchemy deploy', refuseFirst], ...asAccount()];
+    await stage().deploy(release);
+    const deploys = serviceIn('alchemy deploy');
+    expect(deploys.map(({ isOpen }) => isOpen)).toEqual([false, false, true]);
+  });
+
   it('is another one each time, or the same commit could not come back', async () => {
     answers = asAccount();
     await stage().deploy(release);
