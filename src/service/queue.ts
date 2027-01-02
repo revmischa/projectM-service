@@ -8,7 +8,6 @@ import { uploadKey, videoKey } from '../storage/storage.ts';
 import { RenderBudget } from './budget.ts';
 import type { Progress } from './progress.ts';
 import { lockOf, type Render, type RenderFailure, type Store } from './store.ts';
-import { tierFor } from './tiers.ts';
 import { TROUBLES } from './troubles.ts';
 
 /** How often a render is started when the process dies halfway, or Docker fails. */
@@ -207,6 +206,8 @@ export class LocalQueue implements Queue {
     await this.#storage.fetch(uploadKey(uploadId), path);
   }
 
+  #tierOf = ({ spec, credits }: Render) => this.#budget.tierFor(spec, credits);
+
   /** Counts once for each `tryId`, for a worker that asks again since it didn't get our answer. */
   async startTry(
     id: string,
@@ -217,6 +218,11 @@ export class LocalQueue implements Queue {
     const render = await this.#store.renderOf(id, owner);
     if (!render) return false;
     if (await this.#store.hasTry(id, tryId)) return true;
+    // A worker only knows the limit for the kind of account.
+    if (chosen.durationSeconds > this.#tierOf(render).maxDurationSeconds) {
+      await this.fail(id, owner, 'audio_too_long');
+      return false;
+    }
     const most = maxVideoBytes(render.spec, chosen.durationSeconds) * this.#copies;
     if (!(await this.#hasRoom(most))) {
       throw new NoRoomError('The service has no room for this video');
@@ -246,7 +252,7 @@ export class LocalQueue implements Queue {
     const render = await this.#store.transaction(async () => {
       const render = await this.#store.renderOf(id, owner);
       if (!render) return undefined;
-      const expiresAt = now + tierFor(render.credits).keepVideoMs;
+      const expiresAt = now + this.#tierOf(render).keepVideoMs;
       const isFinished = await this.#store.finishRender(id, owner, {
         video,
         now,

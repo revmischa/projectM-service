@@ -15,7 +15,7 @@ export const MAX_FRAME_CHARS = 200_000;
 export interface Unfinished {
   id: string;
   spec: RenderSpec;
-  isPaid: boolean;
+  goesFirst: boolean;
   createdAt: number;
   /** Null until someone looked at the song. */
   durationSeconds: number | null;
@@ -66,7 +66,7 @@ function ownSeconds(render: Unfinished, finished: Finished[], now: number): numb
 
 const isAhead = (one: Unfinished, of: Unfinished) =>
   one.rendering !== null ||
-  (one.isPaid === of.isPaid ? one.createdAt < of.createdAt : one.isPaid && !of.isPaid);
+  (one.goesFirst === of.goesFirst ? one.createdAt < of.createdAt : one.goesFirst);
 
 /** How long until this one is done, with one worker. Only a guess. */
 export function secondsLeft(

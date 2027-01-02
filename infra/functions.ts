@@ -34,7 +34,9 @@ const LIMITS = {
   MAX_RENDERS_PER_MONTH: '1500',
   MAX_STORED_GB: '40',
   MAX_DOWNLOAD_GB_PER_DAY: '10',
-  MAX_QUALITY: '1080p',
+  MAX_QUALITY: '4k',
+  // The worker has no graphics card yet, and a song of four minutes takes about half an hour.
+  MAX_4K_PER_DAY: '5',
 };
 
 export interface FunctionsOptions {

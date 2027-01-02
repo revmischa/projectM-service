@@ -4,7 +4,7 @@ import { FREE_SPEC, PAID_SPEC } from './harness.ts';
 
 const now = 1_000_000;
 const waiting = (id: string, more: Partial<Unfinished> = {}): Unfinished => ({
-  ...{ id, spec: FREE_SPEC, isPaid: false, createdAt: 0, durationSeconds: 100, rendering: null },
+  ...{ id, spec: FREE_SPEC, goesFirst: false, createdAt: 0, durationSeconds: 100, rendering: null },
   ...more,
 });
 const rendering = (id: string, seconds: number, tookSeconds: number, more = {}): Unfinished =>
@@ -47,7 +47,7 @@ it('adds what is ahead in line', () => {
     rendering('now', 50, 50),
     waiting('first', { createdAt: 1 }),
     waiting('second', { createdAt: 2 }),
-    waiting('paid', { createdAt: 3, isPaid: true }),
+    waiting('paid', { createdAt: 3, goesFirst: true }),
   ];
   expect(left('now', line)).toBe(55);
   expect(left('paid', line)).toBe(155);

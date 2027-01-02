@@ -97,7 +97,9 @@ that and `PAYMENTS=stripe`. Don't sell credits on the database of such a preview
 ones that were given out are still in there. Start with a new one.
 
 `MAX_QUALITY=1080p` takes 4K off the page and out of the API, for a machine that is too slow for it. Videos that were
-ordered before are still made.
+ordered before are still made. `MAX_4K_PER_DAY=5` offers it in small portions instead: that many videos a day for everybody
+together, of songs up to 5 minutes, at 30 frames per second, and kept for 3 days. Videos in 4K don't go ahead of free ones
+in the queue, with or without it.
 
 Always set these as well when it runs on a public address:
 
