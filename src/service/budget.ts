@@ -1,5 +1,6 @@
-import { usualVideoBytes } from '../render/spec.ts';
+import { type RenderSpec, usualVideoBytes } from '../render/spec.ts';
 import type { Store } from './store.ts';
+import { creditCost, FEW_4K, type Tier, tierFor } from './tiers.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /**
@@ -11,6 +12,8 @@ const SONGS_PER_RENDER = 1.5;
 export interface RenderLimits {
   /** In any 24 hours. */
   perDay?: number | undefined;
+  /** Of those, in 4K. With a limit, those also have to be shorter and aren't kept as long, see `FEW_4K`. */
+  perDayIn4k?: number | undefined;
   /** In a calendar month in UTC, like most bills. */
   perMonth?: number | undefined;
   /** All finished videos that are still there. */
@@ -22,17 +25,43 @@ export interface RenderLimits {
 export class RenderBudget {
   readonly #store: Store;
   readonly #perDay: number;
+  readonly #perDayIn4k: number;
   readonly #perMonth: number;
   readonly #storedBytes: number;
   readonly #storedBytesPerAccount: number;
 
   constructor(store: Store, limits: RenderLimits = {}) {
-    const { perDay, perMonth, storedBytes, storedBytesPerAccount } = limits;
+    const { perDay, perDayIn4k, perMonth, storedBytes, storedBytesPerAccount } = limits;
     this.#store = store;
     this.#perDay = perDay ?? Number.POSITIVE_INFINITY;
+    this.#perDayIn4k = perDayIn4k ?? Number.POSITIVE_INFINITY;
     this.#perMonth = perMonth ?? Number.POSITIVE_INFINITY;
     this.#storedBytes = storedBytes ?? Number.POSITIVE_INFINITY;
     this.#storedBytesPerAccount = storedBytesPerAccount ?? Number.POSITIVE_INFINITY;
+  }
+
+  #isFew({ quality }: Pick<RenderSpec, 'quality'>): boolean {
+    return quality === '4k' && this.#perDayIn4k !== Number.POSITIVE_INFINITY;
+  }
+
+  /** What a video can be like that costs this much. */
+  tierFor(spec: Pick<RenderSpec, 'quality' | 'fps'>, credits = creditCost(spec)): Tier {
+    const tier = tierFor(credits);
+    if (!this.#isFew(spec)) return tier;
+    const { maxDurationSeconds, keepVideoMs } = FEW_4K;
+    return { ...tier, maxDurationSeconds, keepVideoMs };
+  }
+
+  isOnOffer(spec: Pick<RenderSpec, 'quality' | 'fps'>): boolean {
+    return !this.#isFew(spec) || spec.fps === FEW_4K.fps;
+  }
+
+  /** The same as `refusal`, for what only some qualities have a limit for. */
+  async qualityRefusal(now: number, spec: Pick<RenderSpec, 'quality'>): Promise<string | null> {
+    if (!this.#isFew(spec)) return null;
+    const count = await this.#store.videosIn4kSince(now - DAY_MS + 1);
+    if (count < this.#perDayIn4k) return null;
+    return `We make ${this.#perDayIn4k} videos a day in 4K, and that many were ordered already. Try again tomorrow, or choose 1080p`;
   }
 
   /**

@@ -14,6 +14,9 @@ export const FREE: Tier = { maxDurationSeconds: 6 * 60, keepVideoMs: 3 * DAY_MS,
 /** A link to watch a video works for 15 minutes, and a longer one would need a new link while it plays. */
 export const PAID: Tier = { maxDurationSeconds: 15 * 60, keepVideoMs: 30 * DAY_MS, maxActive: 5 };
 
+/** Videos in 4K while only a few of them are made a day, see `MAX_4K_PER_DAY`. They take long and are large. */
+export const FEW_4K = { fps: 30, maxDurationSeconds: 5 * 60, keepVideoMs: 3 * DAY_MS } as const;
+
 export const FREE_RENDERS_PER_DAY = 3;
 /** Accounts cost nothing to make, so free renders are also counted by IP address. */
 export const FREE_RENDERS_PER_DAY_PER_IP = 10;
@@ -43,6 +46,15 @@ export function creditCost({ quality, fps }: Pick<RenderSpec, 'quality' | 'fps'>
   if (quality === '4k') return 3;
   return quality === '1080p' || fps === 60 ? 1 : 0;
 }
+
+/** Those in 4K wait for their turn like free ones, since each takes as long as several others. */
+export const goesFirst = ({
+  credits,
+  spec,
+}: {
+  credits: number;
+  spec: Pick<RenderSpec, 'quality'>;
+}) => credits > 0 && spec.quality !== '4k';
 
 export function tierFor(credits: number): Tier {
   return credits > 0 ? PAID : FREE;

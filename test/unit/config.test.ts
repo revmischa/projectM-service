@@ -43,7 +43,7 @@ describe('loadConfig', () => {
     expect({ ...config, linkSecret: '' }).toEqual({ ...loadConfig({}), linkSecret: '' });
     const unlimited = Number.POSITIVE_INFINITY;
     expect(config.renderLimits).toEqual({
-      ...{ perDay: undefined, perMonth: undefined },
+      ...{ perDay: undefined, perDayIn4k: undefined, perMonth: undefined },
       ...{ storedBytes: unlimited, storedBytesPerAccount: unlimited },
     });
     expect(loadConfig({ MAX_RENDERS_PER_DAY: '0' }).renderLimits.perDay).toBe(0);
@@ -124,6 +124,9 @@ describe('loadConfig', () => {
     expect(loadConfig({}).maxQuality).toBe('4k');
     expect(loadConfig({ MAX_QUALITY: '1080p' }).maxQuality).toBe('1080p');
     expect(() => loadConfig({ MAX_QUALITY: '1440p' })).toThrow('MAX_QUALITY');
+    expect(loadConfig({ MAX_4K_PER_DAY: '5' }).renderLimits.perDayIn4k).toBe(5);
+    // To offer none, there is MAX_QUALITY.
+    expect(() => loadConfig({ MAX_4K_PER_DAY: '0' })).toThrow('MAX_4K_PER_DAY');
   });
 
   it('listens where Lambda says', () => {

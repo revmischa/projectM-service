@@ -75,6 +75,7 @@ export interface Passkey {
 
 import type { Rendered } from './costs.ts';
 import type { Finished, Progress, Unfinished } from './progress.ts';
+import { goesFirst } from './tiers.ts';
 /** A way into an account. The id is the passkey's, or the provider's name. */
 export interface SignInMethod {
   id: string;
@@ -1012,6 +1013,16 @@ export class Store {
     return this.#count('render_tries WHERE started_at >= ?', since);
   }
 
+  /** How many videos in 4K were begun, each once, and those that still wait for that. */
+  async videosIn4kSince(since: number): Promise<number> {
+    return this.#count(
+      `renders WHERE spec::jsonb ->> 'quality' = '4k' AND (status = 'queued' OR
+         (status = 'rendering' AND NOT EXISTS (SELECT 1 FROM render_tries WHERE render_id = renders.id))
+         OR EXISTS (SELECT 1 FROM render_tries WHERE render_id = renders.id AND started_at >= ?))`,
+      since,
+    );
+  }
+
   /** How many songs a worker has fetched. One that was put back counts again once a worker has it. */
   async songsSince(since: number): Promise<number> {
     return this.#count("renders WHERE claimed_at >= ? AND status <> 'queued'", since);
@@ -1084,11 +1095,11 @@ export class Store {
   }
 
   /** How many renders are ahead of this one. */
-  async queuePosition({ credits, createdAt }: Render): Promise<number> {
+  async queuePosition(render: Render): Promise<number> {
     return this.#count(
       `renders WHERE status = 'queued'
-         AND ((credits > 0) > ? OR ((credits > 0) = ? AND created_at < ?))`,
-      ...[credits > 0, credits > 0, createdAt],
+         AND (${GOES_FIRST} > ? OR (${GOES_FIRST} = ? AND created_at < ?))`,
+      ...[goesFirst(render), goesFirst(render), render.createdAt],
     );
   }
 
@@ -1102,7 +1113,7 @@ export class Store {
   }
 
   /**
-   * Hands the next render to a worker, paid ones first. It belongs to that worker
+   * Hands the next render to a worker, by `goesFirst` and then by time. It belongs to that worker
    * until the lease runs out, and only the owner can change it. With
    * `alone`, there is none while any worker is rendering.
    */
@@ -1122,7 +1133,7 @@ export class Store {
            lease_until = ?, claimed_at = ?, video = id || '${VIDEO_OF}' || ?
          WHERE id = (
            SELECT id FROM renders WHERE status = 'queued'
-           ORDER BY credits > 0 DESC, created_at, id LIMIT 1
+           ORDER BY ${GOES_FIRST} DESC, created_at, id LIMIT 1
          ) RETURNING *`,
         ...[owner, leaseUntil, now, randomUUID()],
       );
@@ -1198,11 +1209,9 @@ export class Store {
     );
     const number = (value: Value | undefined) => (value == null ? null : Number(value));
     return rows.map((row) => ({
-      ...{
-        id: String(row.id),
-        spec: JSON.parse(String(row.spec)),
-        isPaid: Number(row.credits) > 0,
-      },
+      id: String(row.id),
+      spec: JSON.parse(String(row.spec)),
+      goesFirst: goesFirst({ credits: Number(row.credits), spec: JSON.parse(String(row.spec)) }),
       ...{ createdAt: Number(row.created_at), durationSeconds: number(row.duration_seconds) },
       rendering:
         row.status === 'rendering'
@@ -1413,6 +1422,8 @@ export class Store {
 
 /** Between the render and the claim in the name of a video. */
 const VIDEO_OF = '--';
+/** `goesFirst` in `tiers.ts`, as SQL. */
+const GOES_FIRST = "(credits > 0 AND spec::jsonb ->> 'quality' <> '4k')";
 /** An id can have it too, so this looks for the UUID at the end. What has none stays as it is. */
 const renderOfVideo = (video: string) => video.replace(/--[\da-f-]{36}$/, '');
 

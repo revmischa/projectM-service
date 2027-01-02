@@ -97,7 +97,7 @@ export async function handleMcp(
     'create_render',
     {
       description:
-        'Start making a video from an upload. 1080p, 4k and 60 fps cost credits, 720p at 30 fps is free',
+        'Start making a video from an upload. 1080p, 4k and 60 fps cost credits, 720p at 30 fps is free. 4k may be limited to 30 fps, 5 minute songs and a few videos a day, and is kept for 3 days then',
       inputSchema: createRenderSchema.extend({ idempotencyKey }),
     },
     ({ uploadId, presets: selection, idempotencyKey: key, ...spec }) =>

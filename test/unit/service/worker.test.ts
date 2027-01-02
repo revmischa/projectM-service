@@ -358,7 +358,7 @@ describe('Worker', () => {
   it('serves paid renders first', async () => {
     const free = await start();
     h.clock.now += 1000;
-    const paid = await start(PAID_SPEC);
+    const paid = await start({ ...PAID_SPEC, quality: '1080p' });
     expect(await h.service.queuePosition(await fresh(free))).toBe(1);
     expect(await h.service.queuePosition(await fresh(paid))).toBe(0);
     await h.worker.runOnce();
@@ -619,7 +619,7 @@ describe('when Docker fails', () => {
     });
     const second = await start();
     // Those that cost credits go first.
-    const first = await start(PAID_SPEC);
+    const first = await start({ ...PAID_SPEC, quality: '1080p' });
     const stop = new AbortController();
     const checking = nextCheck();
     const running = worker.run(stop.signal, 1);

@@ -59,6 +59,11 @@ const envSchema = z.object({
   STARTING_CREDITS: z.coerce.number().int().min(0).default(0),
   /** The best quality on offer, for a worker that is too slow for more. */
   MAX_QUALITY: renderSpecSchema.shape.quality.default('4k'),
+  /**
+   * Everyone's videos in 4K together, in any 24 hours. With this, those are also at most 5 minutes long, at 30 frames
+   * per second, and kept for 3 days.
+   */
+  MAX_4K_PER_DAY: z.coerce.number().int().min(1).optional(),
   /** Everyone's renders together, in any 24 hours. Set this wherever rendering costs money. */
   MAX_RENDERS_PER_DAY: z.coerce.number().int().min(0).optional(),
   /** The same for a calendar month in UTC. */
@@ -232,6 +237,7 @@ export function loadConfig(env: NodeJS.ProcessEnv) {
     maxQuality: values.MAX_QUALITY,
     renderLimits: {
       perDay: values.MAX_RENDERS_PER_DAY,
+      perDayIn4k: values.MAX_4K_PER_DAY,
       perMonth: values.MAX_RENDERS_PER_MONTH,
       storedBytes: stored * 1e9,
       storedBytesPerAccount: (values.MAX_STORED_GB_PER_ACCOUNT ?? stored / 10) * 1e9,

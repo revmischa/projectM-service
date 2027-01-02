@@ -15,7 +15,7 @@ export const MAX_FRAME_CHARS = 200_000;
 export interface Unfinished {
   id: string;
   spec: RenderSpec;
-  isPaid: boolean;
+  goesFirst: boolean;
   createdAt: number;
   /** Null until someone looked at the song. */
   durationSeconds: number | null;
@@ -33,7 +33,7 @@ export interface Finished {
 /** For a song nobody has looked at yet. */
 const USUAL_SECONDS = 4 * 60;
 /** How long a second of video takes when none was made yet, at 30 frames per second. */
-const USUAL_PACE = { '720p': 0.5, '1080p': 0.8, '4k': 2 };
+const USUAL_PACE = { '720p': 0.5, '1080p': 1.5, '4k': 4 };
 /** Below this, how fast it is says more about starting up than about the rest. */
 const ENOUGH_SECONDS = 10;
 /** Of the time for the frames, for what comes after the last one: checking and storing the video. */
@@ -66,7 +66,7 @@ function ownSeconds(render: Unfinished, finished: Finished[], now: number): numb
 
 const isAhead = (one: Unfinished, of: Unfinished) =>
   one.rendering !== null ||
-  (one.isPaid === of.isPaid ? one.createdAt < of.createdAt : one.isPaid && !of.isPaid);
+  (one.goesFirst === of.goesFirst ? one.createdAt < of.createdAt : one.goesFirst);
 
 /** How long until this one is done, with one worker. Only a guess. */
 export function secondsLeft(

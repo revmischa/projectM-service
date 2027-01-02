@@ -5,13 +5,7 @@ import { selectionSchema } from '../service/selection.ts';
 import type { RenderService } from '../service/service.ts';
 import type { SignIn } from '../service/sign-in.ts';
 import type { Account, Render } from '../service/store.ts';
-import {
-  creditCost,
-  FREE,
-  FREE_RENDERS_PER_DAY,
-  MAX_UPLOAD_BYTES,
-  PAID,
-} from '../service/tiers.ts';
+import { FREE, FREE_RENDERS_PER_DAY, MAX_UPLOAD_BYTES, PAID } from '../service/tiers.ts';
 
 export const errorSchema = z
   .object({
@@ -45,7 +39,13 @@ export const offerSchema = z
       description: 'What an account made from your address would start with',
     }),
     prices: z
-      .array(renderSpecSchema.pick({ quality: true, fps: true }).extend({ credits: z.number() }))
+      .array(
+        renderSpecSchema.pick({ quality: true, fps: true }).extend({
+          credits: z.number(),
+          maxSeconds: z.number().openapi({ description: 'How long a song can be for it' }),
+          keptDays: z.number().openapi({ description: 'The video is deleted after that' }),
+        }),
+      )
       .openapi({
         description: 'What a video costs. 0 is free. Only what is listed can be ordered',
       }),
@@ -285,9 +285,7 @@ export const toOffer = async (
 ): Promise<z.infer<typeof offerSchema>> => ({
   creditsForSale: service.creditsForSale,
   newAccount: { credits: await service.startingCredits(ip), freeRendersLeft: FREE_RENDERS_PER_DAY },
-  prices: service.qualities.flatMap((quality) =>
-    ([30, 60] as const).map((fps) => ({ quality, fps, credits: creditCost({ quality, fps }) })),
-  ),
+  prices: service.prices(),
   freeRendersPerDay: FREE_RENDERS_PER_DAY,
   maxSeconds: { free: FREE.maxDurationSeconds, paid: PAID.maxDurationSeconds },
   maxUploadBytes: MAX_UPLOAD_BYTES,

@@ -133,8 +133,9 @@ const isSaved = () => session.signIns.length > 0;
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
 /** Undefined if it isn't on offer. */
-const costOf = (quality, fps = 30) =>
-  offer.prices.find((price) => price.quality === quality && price.fps === fps)?.credits;
+const kindOf = (quality, fps = 30) =>
+  offer.prices.find((price) => price.quality === quality && price.fps === fps);
+const costOf = (quality, fps) => kindOf(quality, fps)?.credits;
 const canPay = (credits) => credits <= account.credits;
 
 /** While a tab holds the lock, the others wait. An answer that never comes must not hold it forever. */
@@ -213,8 +214,11 @@ function drawPrices() {
   const locked = [];
   for (const input of document.querySelectorAll('[name="quality"]')) {
     const cost = costOf(input.value, fps);
-    input.parentElement.hidden = cost === undefined;
+    const isSlower = cost === undefined && costOf(input.value, 30) !== undefined;
+    input.parentElement.hidden = cost === undefined && !isSlower;
     if (cost === undefined) {
+      input.disabled = true;
+      input.nextElementSibling.textContent = ', only at 30 frames per second';
       if (input.checked) document.querySelector('[name="quality"]').checked = true;
       continue;
     }
@@ -235,9 +239,18 @@ function drawPrices() {
       : canPay(cost)
         ? ''
         : tooFew(cost);
+  const { quality, maxSeconds, keptDays } = kindOf(checked('quality')[0], fps);
+  // Only what is different from what it says above the form.
+  const isShorter = maxSeconds < offer.maxSeconds.free;
+  $('kind-hint').textContent = isShorter
+    ? `In ${nameOf(quality)}, a song can have up to ${maxSeconds / 60} minutes. Save the video within ${plural(keptDays, 'day')}, it is deleted after that`
+    : '';
+  $('kind-hint').hidden = !isShorter;
   $('quality-hint').textContent = hint;
   $('quality-hint').hidden = !hint;
 }
+
+const nameOf = (quality) => (quality === '4k' ? '4K' : quality);
 
 const tooFew = (cost) =>
   `This costs ${plural(cost, 'credit')} and you have ${account.credits}. ${
@@ -528,12 +541,16 @@ function secondsOf(file) {
   }).finally(() => URL.revokeObjectURL(audio.src));
 }
 
-async function checkLength(file, paid) {
+async function checkLength(file, { quality, credits, maxSeconds: most }) {
   const seconds = await secondsOf(file);
-  const most = paid ? offer.maxSeconds.paid : offer.maxSeconds.free;
   // A second more may be rounding, so the service decides.
   if (seconds === null || seconds <= most + 1) return;
-  const limit = paid ? `${most / 60} minutes` : maxMinutes();
+  const limit =
+    most < offer.maxSeconds.free
+      ? `${most / 60} minutes for ${nameOf(quality)}, or another quality`
+      : credits > 0
+        ? `${most / 60} minutes`
+        : maxMinutes();
   throw new Error(`${file.name} is ${clock(seconds)} long. Choose a song of up to ${limit}`);
 }
 
@@ -558,7 +575,7 @@ async function submit() {
       throw new Error(`${options.quality} is not on offer at the moment. Choose another quality`);
     }
     await checkBudget(cost);
-    await checkLength(file, cost > 0);
+    await checkLength(file, kindOf(options.quality, options.fps));
     sending = true;
     await needAccount();
     const print = await fingerprint(file).catch(() => {
@@ -614,8 +631,12 @@ const clock = (seconds) =>
 const price = (credits) => (credits ? `, ${plural(credits, 'credit')}` : '');
 const isWorking = ({ status }) => status === 'queued' || status === 'rendering';
 
-function statusText({ status, error, videoUrl, expiresAt }) {
+function statusText({ status, error, videoUrl, expiresAt, quality, fps }) {
   if (error?.code === 'audio_too_long') {
+    const most = kindOf(quality, fps)?.maxSeconds ?? offer.maxSeconds.free;
+    if (most < offer.maxSeconds.free) {
+      return `The song is too long. In ${nameOf(quality)}, it can be up to ${most / 60} minutes`;
+    }
     return `The song is too long. It can be up to ${maxMinutes()}`;
   }
   if (status === 'failed') return error.message;
@@ -822,14 +843,15 @@ function finished(card, render) {
 
   const better = Object.entries({ '1080p': '1080p', '4k': '4K' })
     .filter(([quality]) => render.quality !== '4k' && quality !== render.quality)
-    .filter(([quality]) => costOf(quality, render.fps) !== undefined)
-    .map(([quality, name]) => {
-      const cost = costOf(quality, render.fps);
-      const textContent = `${name}${price(cost)}`;
+    .map(([quality, name]) => [kindOf(quality, render.fps) ?? kindOf(quality, 30), name])
+    .filter(([kind]) => kind && render.durationSeconds <= kind.maxSeconds)
+    .map(([{ quality, fps, credits: cost }, name]) => {
+      const slower = fps < render.fps ? ` at ${fps} frames per second` : '';
+      const textContent = `${name}${slower}${price(cost)}`;
       const button = el('button', { type: 'button', className: 'quiet', textContent });
       button.title = 'Looks alike, but not identical';
       const body = {
-        ...{ uploadId: render.uploadId, quality, fps: render.fps },
+        ...{ uploadId: render.uploadId, quality, fps },
         ...{ presetSeconds: render.presetSeconds, reaction: render.reaction },
         transitionSeconds: render.transitionSeconds,
         presets: { mode: 'list', ids: render.presets.map(({ id }) => id) },

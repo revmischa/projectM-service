@@ -8,6 +8,7 @@ import { fileRoutes, pageRoutes, presetFileRoutes } from '../../src/api/files.ts
 import { REQUESTS_PER_MINUTE } from '../../src/api/requests.ts';
 import { FakePayments } from '../../src/payments/fake.ts';
 import { RenderError } from '../../src/render/render.ts';
+import type { RenderLimits } from '../../src/service/budget.ts';
 import type { RenderServiceOptions } from '../../src/service/service.ts';
 import type { SignInOptions } from '../../src/service/sign-in.ts';
 import { freePort } from '../port.ts';
@@ -77,7 +78,8 @@ async function sync(from: Device, to: Device) {
   }
 }
 
-type StartOptions = Partial<RenderServiceOptions> & Pick<SignInOptions, 'google'>;
+type StartOptions = Partial<RenderServiceOptions> &
+  Pick<SignInOptions, 'google'> & { limits?: RenderLimits };
 
 /** Can be called again, for a service with other settings. */
 async function start(options: StartOptions) {
@@ -639,6 +641,41 @@ it('leaves out a quality that is not on offer', async () => {
   await make();
   await button('1080p, 1 credit').waitFor();
   expect(await button(/4K/).count()).toBe(0);
+});
+
+it('says what is different about 4K while only a few are made a day', async () => {
+  await start({ startingCredits: 10, limits: { perDayIn4k: 5 } });
+  h.clock.now += 365 * 24 * 60 * 60 * 1000;
+  await page.reload();
+  const in4k = page.locator('[name="quality"][value="4k"]');
+  const hint = page.getByText(
+    'In 4K, a song can have up to 5 minutes. Save the video within 3 days',
+  );
+  await page.getByLabel('4K, 3 credits').check();
+  await hint.waitFor();
+  await page.getByText('Advanced settings').click();
+  await page.getByLabel('60').check();
+  await page.getByText('4K, only at 30 frames per second').waitFor();
+  expect(await in4k.isDisabled()).toBe(true);
+  expect(await hint.isVisible()).toBe(false);
+
+  // A smooth one can still be had in 4K, at the rate that there is.
+  await page.getByLabel('1080p, 1 credit').check();
+  await make();
+  await button('4K at 30 frames per second, 3 credits').click();
+  await expect.poll(() => videos().count()).toBe(2);
+  await expect.poll(() => h.rendered.at(-1)?.input.spec).toMatchObject({ quality: '4k', fps: 30 });
+  await page.getByText('Credits: 6').waitFor();
+
+  // Nobody has to find out after they have sent it.
+  h.renderer.durationSeconds = 301;
+  await page.getByLabel('30', { exact: true }).check();
+  await page.getByLabel('1080p, 1 credit').check();
+  await make();
+  await videos().first().getByRole('button', { name: 'Delete' }).waitFor();
+  expect(await videos().count()).toBe(3);
+  expect(await videos().first().getByRole('button', { name: /^4K/ }).count()).toBe(0);
+  expect(await videos().last().getByRole('button', { name: /^4K/ }).count()).toBe(1);
 });
 
 it('offers no retry of a quality that is gone', async () => {

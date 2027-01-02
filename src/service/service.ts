@@ -17,6 +17,7 @@ import {
   creditCost,
   FAILED_RENDERS_PER_DAY,
   FAILED_RENDERS_PER_DAY_PER_IP,
+  FEW_4K,
   FREE_RENDERS_PER_DAY,
   FREE_RENDERS_PER_DAY_PER_IP,
   KEEP_UNUSED_UPLOAD_MS,
@@ -127,6 +128,17 @@ export class RenderService {
     this.#isPaused = options.isPaused ?? (async () => false);
     this.#ring = options.ring ?? (async () => {});
     this.#now = options.now ?? Date.now;
+  }
+
+  /** Everything that can be ordered, what it costs and what it is like. */
+  prices() {
+    return this.qualities
+      .flatMap((quality) => ([30, 60] as const).map((fps) => ({ quality, fps })))
+      .filter((spec) => this.#budget.isOnOffer(spec))
+      .map((spec) => {
+        const { maxDurationSeconds: maxSeconds, keepVideoMs } = this.#budget.tierFor(spec);
+        return { ...spec, credits: creditCost(spec), maxSeconds, keptDays: keepVideoMs / DAY_MS };
+      });
   }
 
   /** What a new account would get. Only the first one, or making more would be a way to get more. */
@@ -326,6 +338,10 @@ export class RenderService {
       const message = `${quality} is not on offer at the moment. The best is ${this.qualities.at(-1)}`;
       throw new ServiceError('invalid_request', message);
     }
+    if (!this.#budget.isOnOffer(request.spec)) {
+      const message = `${quality} is only on offer at ${FEW_4K.fps} frames per second at the moment`;
+      throw new ServiceError('invalid_request', message);
+    }
     if (creditCost(request.spec) === 0 || !this.creditsForSale) await this.#checkPause();
     await this.#checkUpload(account, request.uploadId);
     if (!(await this.#storage.exists(uploadKey(request.uploadId)))) {
@@ -346,6 +362,8 @@ export class RenderService {
         throw uploadMissing();
       }
       await this.#checkLimits(account.id, ip, credits);
+      const full = await this.#budget.qualityRefusal(this.#now(), request.spec);
+      if (full) throw new ServiceError('busy', full);
       const createdAt = this.#now();
       await this.#store.createRender({
         ...{ id, credits, ip, idempotencyKey, requestHash: asked, createdAt },

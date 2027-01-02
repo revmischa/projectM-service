@@ -524,7 +524,7 @@ describe('createRender', () => {
   it('takes only so many videos a day from someone that it has no room for', async () => {
     // Enough for a song, and for no video as long as this.
     h.disk.free = 6e9;
-    h.renderer.durationSeconds = 1200;
+    h.renderer.durationSeconds = 900;
     for (let i = 0; i < 10; i++) {
       expect((await finished(PAID_SPEC)).error?.code).toBe('no_room');
     }
@@ -895,4 +895,86 @@ it('takes no orders above the best quality on offer, and charges nothing', async
   expect(await credits()).toBe(4);
   const { prices } = await toOffer(h.service, '192.0.2.1');
   expect(new Set(prices.map(({ quality }) => quality))).toEqual(new Set(['720p', '1080p']));
+});
+
+describe('with only a few videos in 4K a day', () => {
+  const order = async (spec = PAID_SPEC) => {
+    const uploadId = await h.upload();
+    return h.service.createRender(h.caller, { uploadId, spec, selection: random });
+  };
+  beforeEach(async () => {
+    await h.close();
+    h = await harness({ startingCredits: 50, limits: { perDayIn4k: 5 } });
+  });
+
+  it('makes exactly as many, also when two ask for the last one at once', async () => {
+    for (let i = 0; i < 4; i++) expect((await finished(PAID_SPEC)).status).toBe('done');
+    const uploadIds = [await h.upload(), await h.upload()];
+    const asked = await Promise.allSettled(
+      uploadIds.map((uploadId) =>
+        h.service.createRender(h.caller, { uploadId, spec: PAID_SPEC, selection: random }),
+      ),
+    );
+    expect(asked.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(await credits()).toBe(50 - 5 * 3);
+    await h.worker.runOnce();
+    await expect(order()).rejects.toThrow('We make 5 videos a day in 4K');
+    expect(await credits()).toBe(50 - 5 * 3);
+    // Others go on.
+    expect((await finished({ ...PAID_SPEC, quality: '1080p' })).status).toBe('done');
+    h.clock.now += DAY + 1;
+    expect((await finished(PAID_SPEC)).status).toBe('done');
+  });
+
+  it("doesn't count what was canceled or turned out too long", async () => {
+    for (let i = 0; i < 5; i++) await h.service.deleteVideo(h.account, (await order()).id);
+    h.renderer.durationSeconds = 301;
+    for (let i = 0; i < 4; i++) expect((await finished(PAID_SPEC)).status).toBe('failed');
+    expect(await credits()).toBe(50);
+    h.renderer.durationSeconds = 90;
+    expect((await finished(PAID_SPEC)).status).toBe('done');
+  });
+
+  it('takes songs of exactly 5 minutes, and gives the credits back for longer ones', async () => {
+    h.renderer.durationSeconds = 300;
+    expect((await finished(PAID_SPEC)).status).toBe('done');
+    expect(await credits()).toBe(47);
+    h.renderer.durationSeconds = 300.1;
+    const long = await finished(PAID_SPEC);
+    expect(long).toMatchObject({ status: 'failed', error: { code: 'audio_too_long' } });
+    expect(await credits()).toBe(47);
+    // Longer ones are fine in another quality.
+    expect((await finished({ ...PAID_SPEC, quality: '1080p' })).status).toBe('done');
+  });
+
+  it('has them at 30 frames per second only', async () => {
+    await expect(order({ ...PAID_SPEC, fps: 60 })).rejects.toThrow('only on offer at 30 frames');
+    expect(await credits()).toBe(50);
+    const { prices } = await toOffer(h.service, '192.0.2.1');
+    expect(prices.filter(({ quality }) => quality === '4k')).toEqual([
+      { quality: '4k', fps: 30, credits: 3, maxSeconds: 300, keptDays: 3 },
+    ]);
+  });
+
+  it('keeps them for 3 days, and others for 30', async () => {
+    expect((await finished(PAID_SPEC)).expiresAt).toBe(h.clock.now + 3 * DAY);
+    const other = await finished({ ...PAID_SPEC, quality: '1080p' });
+    expect(other.expiresAt).toBe(h.clock.now + 30 * DAY);
+  });
+
+  it('makes them in turn, after others with credits', async () => {
+    const free = await order(FREE_SPEC);
+    h.clock.now += 1;
+    const in4k = await order();
+    h.clock.now += 1;
+    const paid = await order({ ...PAID_SPEC, quality: '1080p' });
+    const waiting = async ({ id }: { id: string }) =>
+      h.service.queuePosition(await h.service.getRender(h.account, id));
+    expect([await waiting(paid), await waiting(free), await waiting(in4k)]).toEqual([0, 1, 2]);
+    await h.worker.runOnce();
+    expect((await h.service.getRender(h.account, paid.id)).status).toBe('done');
+    await h.worker.runOnce();
+    expect((await h.service.getRender(h.account, free.id)).status).toBe('done');
+    expect((await h.service.getRender(h.account, in4k.id)).status).toBe('queued');
+  });
 });

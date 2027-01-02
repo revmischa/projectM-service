@@ -12,7 +12,8 @@ import { SECRETS, type Secret } from '../../../infra/secrets.ts';
 import type { Service } from '../../../infra/service.ts';
 import { functionNames, type Stage } from '../../../infra/stage.ts';
 import { costOf, LIMITS } from '../../../infra/watcher/decide.ts';
-import { type Quality, usualVideoBytes } from '../../../src/render/spec.ts';
+import { maxVideoBytes, type Quality, usualVideoBytes } from '../../../src/render/spec.ts';
+import { FEW_4K } from '../../../src/service/tiers.ts';
 import { smallSite } from './cloudfront.ts';
 
 const ACCOUNT = '111122223333';
@@ -391,7 +392,7 @@ describe('the two functions', () => {
         ...{ authType: 'IamAuth', maxEnvironments: 2, rateLimit: 100 },
       });
       expect(propsOf(dev, id).env).toMatchObject({
-        MAX_QUALITY: '1080p',
+        ...{ MAX_QUALITY: '4k', MAX_4K_PER_DAY: '3' },
         ROLE: role,
         SECRETS_PATH: `/${secrets.slice(10)}`,
       });
@@ -486,12 +487,15 @@ it('has limits for a day and a month that fit each other', () => {
   const perDay = Number(env.MAX_RENDERS_PER_DAY);
   // Or the site would close for the rest of a month after some busy days.
   expect(Number(env.MAX_RENDERS_PER_MONTH)).toBeGreaterThanOrEqual(perDay * 30);
-  // Videos get 90% of what is sent. That is enough to watch each of a full day once if all are free ones. In the best
-  // quality it is only enough for half of them, and the others have to wait for the next day.
+  // Videos get 90% of what is sent. That is enough to watch each of a full day once if all are free ones. In 1080p
+  // it is only enough for half of them, and the others have to wait for the next day.
   const sent = Number(env.MAX_DOWNLOAD_GB_PER_DAY) * 1e9 * 0.9;
   const bytesOf = (quality: Quality) => perDay * usualVideoBytes({ quality, fps: 30 });
   expect(sent).toBeGreaterThan(bytesOf('720p'));
-  expect(sent).toBeGreaterThan(bytesOf(env.MAX_QUALITY) / 2);
+  expect(sent).toBeGreaterThan(bytesOf('1080p') / 2);
+  // The few in 4K fit into it, also if each is as large as it can be.
+  const in4k = maxVideoBytes({ quality: '4k', fps: FEW_4K.fps }, FEW_4K.maxDurationSeconds);
+  expect(sent).toBeGreaterThan(Number(env.MAX_4K_PER_DAY) * in4k);
 });
 
 describe('the firewall', () => {
