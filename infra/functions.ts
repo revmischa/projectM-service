@@ -37,7 +37,7 @@ const LIMITS = {
   MAX_QUALITY: '4k',
   // The worker has no graphics card yet, and a song of four minutes takes about 17 minutes,
   // longer when the computer is busy.
-  MAX_4K_PER_DAY: '5',
+  MAX_4K_PER_DAY: '3',
 };
 
 export interface FunctionsOptions {

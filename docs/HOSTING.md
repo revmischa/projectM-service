@@ -156,7 +156,7 @@ The plan has 100 GB and a million requests a month. AWS sends an email at 50, 80
 A first peak of up to three times as much changes nothing that month. Lasting excess is judged over two to three months, and
 can make delivery slower, and AWS then recommends a larger plan. Our own limit is 10 GB a day, which used up
 every day would come to about 300 GB a month. It is enough to watch each video of a full day once in 720p, or about half of them in 1080p.
-In 4K, where a video can take 1.7 GB, there are at most 5 a day, see `MAX_4K_PER_DAY` in the [README](../README.md#previews).
+In 4K, one of 4 minutes took 1.2 GB, and the longest can take up to 1.7 GB. So there are at most 3 a day, see `MAX_4K_PER_DAY` in the [README](../README.md#previews).
 
 ## Spending
 
