@@ -33,7 +33,7 @@ export interface Finished {
 /** For a song nobody has looked at yet. */
 const USUAL_SECONDS = 4 * 60;
 /** How long a second of video takes when none was made yet, at 30 frames per second. */
-const USUAL_PACE = { '720p': 0.5, '1080p': 0.8, '4k': 2 };
+const USUAL_PACE = { '720p': 0.5, '1080p': 1.5, '4k': 4 };
 /** Below this, how fast it is says more about starting up than about the rest. */
 const ENOUGH_SECONDS = 10;
 /** Of the time for the frames, for what comes after the last one: checking and storing the video. */

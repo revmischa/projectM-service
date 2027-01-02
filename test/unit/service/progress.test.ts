@@ -21,7 +21,7 @@ it('goes by the latest videos of the same kind', () => {
   expect(left('a', [waiting('a')])).toBe(100);
   expect(left('a', [waiting('a')], now, [])).toBe(50);
   const large = waiting('a', { spec: PAID_SPEC });
-  expect(left('a', [large])).toBe(200);
+  expect(left('a', [large])).toBe(400);
   // Nobody knows yet how long the song is.
   expect(left('a', [waiting('a', { durationSeconds: null })])).toBe(240);
 });
